@@ -243,23 +243,37 @@ inline void Prover::chain_begin_request() {
   file_words.reserve(4 * g_slot_entered->tokens.size());
   for (int i = 0; i < NH; i++)
     for (int b = 0; b < 4; b++) words.push_back((blk::u8)(hd[(size_t)i] >> (8 * b)));
-  if (mi_on || mi_jspace_slots > 0) {
+  if (mi_on || mi_jspace_slots > 0 || mi_tap_slots > 0) {
     mi::MIRequestConfig req_cfg = mi_cfg;
     if (mi_jspace_slots > 0) {
       req_cfg.jspace_slots_policy = mi_jspace_slots;
       req_cfg.jspace_slots = g_slot_entered->mi_jspace_slots;
     }
+    if (mi_tap_slots > 0) {
+      req_cfg.tap_slots_policy = mi_tap_slots;
+      req_cfg.tap_slots = g_slot_entered->mi_tap_slots;
+    }
     const std::vector<blk::u8> mb = mi::mi_binding_bytes(req_cfg);
     words.insert(words.end(), mb.begin(), mb.end());
   }
-  if (mi_jspace_slots > 0) {
+  if (mi_jspace_slots > 0 || mi_tap_slots > 0) {
     Slot &s = *g_slot_entered;
     s.mi_req_digest = mi::mi_compute_request_digest(words);
-    s.mi_jspace_w_host.assign(mi_jspace_slots, {});
-    for (unsigned idx = 0; idx < mi_jspace_slots; idx++) {
-      if (!s.mi_jspace_slots[idx].active) continue;
-      const blk::E gamma = mi::mi_derive_jspace_gamma(s.mi_req_digest, idx);
-      s.mi_jspace_w_host[idx] = mi::mi_jspace_fold_weights(s.mi_jspace_slots[idx].basis, gamma);
+    if (mi_jspace_slots > 0) {
+      s.mi_jspace_w_host.assign(mi_jspace_slots, {});
+      for (unsigned idx = 0; idx < mi_jspace_slots; idx++) {
+        if (!s.mi_jspace_slots[idx].active) continue;
+        const blk::E gamma = mi::mi_derive_jspace_gamma(s.mi_req_digest, idx);
+        s.mi_jspace_w_host[idx] = mi::mi_jspace_fold_weights(s.mi_jspace_slots[idx].basis, gamma);
+      }
+    }
+    if (mi_tap_slots > 0) {
+      s.mi_tap_w_host.assign(mi_tap_slots, {});
+      for (unsigned idx = 0; idx < mi_tap_slots; idx++) {
+        if (!s.mi_tap_slots[idx].active) continue;
+        const blk::E gamma = mi::mi_derive_tap_gamma(s.mi_req_digest, idx);
+        s.mi_tap_w_host[idx] = mi::mi_tap_fold_weights(s.mi_tap_slots[idx].basis, gamma);
+      }
     }
   }
   for (uint32_t word : g_slot_entered->tokens)

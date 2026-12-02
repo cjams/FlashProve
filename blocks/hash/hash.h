@@ -71,6 +71,7 @@ template <class Fn = HashFn> BLK_HD constexpr u64 mode_calls(u64 bytes) { return
 // for. Specified in docs/format/FORMAT.md, R7.3.
 constexpr size_t SALT_FLOOR_BYTES = 40, SALT_MOST_BYTES = 64;
 BLK_HD constexpr bool salt_length_fits(u64 salt_bytes) { return salt_bytes >= SALT_FLOOR_BYTES && salt_bytes <= SALT_MOST_BYTES && salt_bytes % 8 == 0; }
+BLK_HD constexpr bool salt_length_fits_non_zk(u64 salt_bytes) { return salt_bytes == 0 || salt_length_fits(salt_bytes); }
 // leaf_salt_at(): the offset of a leaf's salt in the hashed string. leaf_bytes(): the string's
 // length. Both count the label. The salt is entirely within the last block: if it would cross a
 // block boundary, zero padding ("fill" in messages) extends the string to that boundary first.
@@ -102,10 +103,11 @@ template <class Fn> struct TagT {
   // The tag of a tree's leaves. symbols: the count of 8-byte words in a leaf's content. With it and
   // the salt's length in the label, two leaves of different shapes never hash the same string.
   // Not checked: symbols >= 1 (required by docs/format/FORMAT.md, R2.3).
-  BLK_FN TagT(Domain d, u32 tree, const Digest &from, u64 symbols, u64 salt_bytes)
+  BLK_FN TagT(Domain d, u32 tree, const Digest &from, u64 symbols, u64 salt_bytes, bool allow_zero_salt = false)
       : word((u64)d | (u64)tree << 16 | symbols << 32 | (salt_bytes / 8) << 56) {
     BLK_HASH_REQUIRE(domain_is_leaf(d) && tree < (1u << 16), "only leaves have a shape in their tag; a tree's number is below 65536");
-    BLK_HASH_REQUIRE(symbols < (1u << 24) && salt_length_fits(salt_bytes), "a leaf has fewer than 2^24 symbols and a salt of 40 to 64 bytes, a multiple of 8");
+    BLK_HASH_REQUIRE(symbols < (1u << 24) && (allow_zero_salt ? salt_length_fits_non_zk(salt_bytes) : salt_length_fits(salt_bytes)),
+                     "a leaf has fewer than 2^24 symbols and a salt of 40 to 64 bytes, a multiple of 8");
     BLK_HASH_REQUIRE(from != Digest{}, "a start of zeros: it was not set");
     BLK_UNROLL
     for (int i = 0; i < 8; i++) start.w[i] = from.w[i];
@@ -500,7 +502,7 @@ template <class Fn = HashFn> BLK_FN Digest run_value(u64 label, const Digest &pa
 template <class Fn> BLK_FN Digest leaf_end(HasherT<Fn> &h, const TagT<Fn> &tag, size_t count, const u8 *salt, size_t salt_bytes) {
   BLK_HASH_REQUIRE(domain_is_leaf(tag.number()) && count == tag.symbols() && salt_bytes == tag.salt_bytes(), "a leaf of another shape than its tag says");
   for (u64 at = LABEL_BYTES + 8 * count; at < leaf_salt_at<Fn>(count, salt_bytes); at += 8) h.push_u64(0);
-  h.push(salt, salt_bytes);
+  if (salt_bytes > 0) h.push(salt, salt_bytes);
   return h.finish();
 }
 template <class Fn = HashFn>

@@ -802,11 +802,13 @@ inline VerifierContext lin_go_on(VerifierContext &&old, VerifierRounds &ch) { re
 struct LinBindingShape {
   unsigned log_leaves = 0;
   size_t salt_bytes = 40;
+  bool non_zk = false;  // true only when policy.txt sets non_zk 1 (allows salt_bytes == 0)
 };
 inline void public_bytes(Writer &w, const LinBindingShape &s) { public_bytes(w, s.log_leaves), public_bytes(w, s.salt_bytes); }
 inline const char *public_fault(const LinBindingShape &s) {
   if (s.log_leaves > 48) return "the binding tree is too deep";  // as every tree (tree/tree.h)
-  if (!salt_length_fits(s.salt_bytes)) return "the binding tree's salts have no admitted length";
+  if (!(s.non_zk ? salt_length_fits_non_zk(s.salt_bytes) : salt_length_fits(s.salt_bytes)))
+    return "the binding tree's salts have no admitted length";
   return nullptr;
 }
 // A leaf is bound to its place; a vertex hashes its two children only, under the binding tree's own
@@ -817,7 +819,7 @@ inline Digest lin_binding_vertex(const Digest &configuration, const Digest &left
   return vertex(Tag(Domain::BINDING_NODE, 0, configuration), left, right);
 }
 inline Digest lin_binding_leaf(const LinBindingShape &s, const Digest &configuration, u64 place, const Digest &seal, const u8 *salt) {
-  return leaf(Tag(Domain::LEAF_BINDING, 0, configuration, 4, s.salt_bytes), tree_index(s.log_leaves, place), seal, salt, s.salt_bytes);  // a leaf of one digest: four words
+  return leaf(Tag(Domain::LEAF_BINDING, 0, configuration, 4, s.salt_bytes, s.non_zk), tree_index(s.log_leaves, place), seal, salt, s.salt_bytes);  // a leaf of one digest: four words
 }
 
 // The prover's binding tree. Order: put() once for each request, then root() or write_path(). These
@@ -826,7 +828,7 @@ class LinBinding {
  public:
   LinBinding(const LinBindingShape &s, const Digest &configuration, Coins &coins)
       : s_(s), configuration_(configuration), level_(s.log_leaves + 1), salt_((size_t(1) << s.log_leaves) * s.salt_bytes) {
-    coins.bytes(salt_.data(), salt_.size());
+    if (!salt_.empty()) coins.bytes(salt_.data(), salt_.size());
     level_[s.log_leaves].resize(size_t(1) << s.log_leaves);
     for (Digest &d : level_[s.log_leaves]) {
       u8 b[DIGEST_BYTES];
@@ -838,7 +840,7 @@ class LinBinding {
   void put(u64 place, const Digest &seal) {
     BLK_REQUIRE(!closed_ && place < taken_.size() && !taken_[place], "binding tree: the place is taken, or the tree is closed");
     taken_[place] = true;
-    level_[s_.log_leaves][place] = lin_binding_leaf(s_, configuration_, place, seal, &salt_[place * s_.salt_bytes]);
+    level_[s_.log_leaves][place] = lin_binding_leaf(s_, configuration_, place, seal, s_.salt_bytes ? &salt_[place * s_.salt_bytes] : nullptr);
   }
   LinBindingRoot root() {
     if (!closed_)
@@ -854,7 +856,7 @@ class LinBinding {
     root();
     BLK_REQUIRE(place < taken_.size() && taken_[place], "binding tree: no request stands there");
     w.put_u64(place);
-    w.put_bytes(&salt_[place * s_.salt_bytes], s_.salt_bytes);
+    if (s_.salt_bytes) w.put_bytes(&salt_[place * s_.salt_bytes], s_.salt_bytes);
     for (unsigned d = s_.log_leaves; d > 0; d--) w.put(level_[d][(place >> (s_.log_leaves - d)) ^ 1]);
   }
 
@@ -873,8 +875,8 @@ class LinBinding {
 inline bool lin_binding_root(Reader &r, const LinBindingShape &s, const Digest &configuration, const Digest &seal, LinBindingRoot &out) {
   u64 place = 0;
   if (!r.get_u64(place) || (place >> s.log_leaves) != 0) return r.refuse(), false;
-  const u8 *salt = r.take(s.salt_bytes);
-  if (!salt) return false;
+  const u8 *salt = s.salt_bytes ? r.take(s.salt_bytes) : nullptr;
+  if (s.salt_bytes && !salt) return false;
   Digest root = lin_binding_leaf(s, configuration, place, seal, salt);
   for (unsigned d = s.log_leaves; d > 0; d--, place >>= 1) {
     Digest sibling;

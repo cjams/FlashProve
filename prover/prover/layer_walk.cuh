@@ -789,6 +789,28 @@ inline int Prover::g_walk_stack(int g) {
       }
     }
   }
+  if (mi_tap_slots > 0) {
+    const Ten &XA = L.t[X_a];
+    const Ten &XM = L.t[X_m];
+    const Ten &XO = L.qa[3];
+    for (unsigned s = 0; s < mi_tap_slots; s++) {
+      if (s < mi_tap_bases.size() && (int)(mi_tap_bases[s].layer / (unsigned)Lam) == g) {
+        const int slot_lam = (int)(mi_tap_bases[s].layer % (unsigned)Lam);
+        const uint32_t sid = mi_tap_bases[s].site_id;
+        const size_t dim = (size_t)mi_tap_bases[s].site_dim;
+        const char *tab_u = sid == mi::MI_SITE_ATTN_OUT ? "Uq" : "UD";
+        const Ten &XT = sid == mi::MI_SITE_RESID_ATTN_IN ? XA : sid == mi::MI_SITE_RESID_MLP_IN ? XM : XO;
+        AF tap_a;
+        for (int l = 0; l < 2; l++) {
+          const size_t base = off3(tab_u, "z") + (size_t)(XT.off + ((long long)l * XT.cnt + slot_lam) * XT.J);
+          tap_a = tap_a + rng(3, base, 1, dim, mi_tap_w_devs[s], 1, Sy(l == 0 ? hE(1) : hE(256)));
+        }
+        W.lin(tap_a);
+      } else {
+        W.lin(AF{});
+      }
+    }
+  }
   return 0;
 }
 // Prepares the row jobs for gs::Fork's run (`RowJob`: each row's inner product with each phi): in

@@ -94,10 +94,15 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
     for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++)
       max_active_g = std::max(max_active_g, (int)(mi_jspace_bases[idx].layer / (unsigned)Lam));
   }
+  if (mi_tap_slots > 0) {
+    for (size_t idx = 0; idx < mi_tap_bases.size(); idx++)
+      max_active_g = std::max(max_active_g, (int)(mi_tap_bases[idx].layer / (unsigned)Lam));
+  }
 
   for (Slot *sp : at_place) {
     if (mi_bank_mode) sp->mi_scores.assign(mi_bank_size, std::vector<int64_t>((size_t)NT, 0));
     if (mi_jspace_slots > 0) sp->mi_jspace_coords.assign(mi_jspace_slots, {});
+    if (mi_tap_slots > 0) sp->mi_tap_coords.assign(mi_tap_slots, {});
   }
   if (max_active_g < 0) return;
 
@@ -107,7 +112,8 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   std::vector<std::vector<ResidualInt>> pre_x(n, std::vector<ResidualInt>(res_elems));
   std::vector<i8> a_lo(nbytes), a_hi(nbytes);
   std::vector<int32_t> a_td;
-  if (mi_jspace_slots > 0 && !mi_jspace_bases.empty()) a_td.resize((size_t)NT * (size_t)d);
+  if ((mi_jspace_slots > 0 && !mi_jspace_bases.empty()) || (mi_tap_slots > 0 && !mi_tap_bases.empty()))
+    a_td.resize((size_t)NT * (size_t)d);
 
   for (auto &K : FK) K.g.raise_flags_in(errf);
   CK(cudaMemsetAsync(errf, 0, 4, cudaStreamPerThread));
@@ -148,41 +154,104 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
                 (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) == lam)
               need_jspace = true;
         }
-        if (!need_bank && !need_jspace) continue;
-        CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_a, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-        CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-        CK(cudaStreamSynchronize(cudaStreamPerThread));
-        if (need_bank) {
-          for (unsigned p = 0; p < mi_bank_size; p++) {
-            const mi::MISlot &slot = mi_cfg.slots[p];
-            if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g ||
-                (int)(slot.dir.layer % (unsigned)Lam) != lam)
+        bool need_tap_a = false, need_tap_m = false, need_tap_o = false;
+        if (mi_tap_slots > 0) {
+          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+            if ((int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
+                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
               continue;
-            std::vector<int64_t> &st = s.mi_scores[p];
+            if (mi_tap_bases[idx].site_id == mi::MI_SITE_RESID_ATTN_IN) need_tap_a = true;
+            else if (mi_tap_bases[idx].site_id == mi::MI_SITE_RESID_MLP_IN) need_tap_m = true;
+            else if (mi_tap_bases[idx].site_id == mi::MI_SITE_ATTN_OUT) need_tap_o = true;
+          }
+        }
+        if (need_bank || need_jspace || need_tap_a) {
+          CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_a, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaStreamSynchronize(cudaStreamPerThread));
+          if (need_bank) {
+            for (unsigned p = 0; p < mi_bank_size; p++) {
+              const mi::MISlot &slot = mi_cfg.slots[p];
+              if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g ||
+                  (int)(slot.dir.layer % (unsigned)Lam) != lam)
+                continue;
+              std::vector<int64_t> &st = s.mi_scores[p];
+              for (int j = 0; j < d; j++) {
+                const int64_t vj = slot.dir.v[(size_t)j];
+                if (!vj) continue;
+                const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
+                const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
+                for (int t = 0; t < NT; t++) {
+                  const int64_t a_val = (int64_t)lo_j[t] + 256 * (int64_t)hi_j[t];
+                  st[(size_t)t] += vj * a_val;
+                }
+              }
+            }
+          }
+          if (need_jspace || need_tap_a) {
             for (int j = 0; j < d; j++) {
-              const int64_t vj = slot.dir.v[(size_t)j];
-              if (!vj) continue;
               const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
               const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
-              for (int t = 0; t < NT; t++) {
-                const int64_t a_val = (int64_t)lo_j[t] + 256 * (int64_t)hi_j[t];
-                st[(size_t)t] += vj * a_val;
+              for (int t = 0; t < NT; t++)
+                a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
+            }
+            if (need_jspace) {
+              for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++) {
+                if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) != g ||
+                    (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) != lam)
+                  continue;
+                s.mi_jspace_coords[idx] = mi::mi_jspace_compute_coords(mi_jspace_bases[idx], a_td.data(), (uint32_t)NT);
+              }
+            }
+            if (need_tap_a) {
+              for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+                if (mi_tap_bases[idx].site_id != mi::MI_SITE_RESID_ATTN_IN ||
+                    (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
+                    (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
+                  continue;
+                s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], a_td.data(), (uint32_t)NT);
               }
             }
           }
         }
-        if (need_jspace) {
+        if (need_tap_m) {
+          CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_m, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_m, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaStreamSynchronize(cudaStreamPerThread));
           for (int j = 0; j < d; j++) {
             const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
             const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
             for (int t = 0; t < NT; t++)
               a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
           }
-          for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++) {
-            if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) != g ||
-                (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) != lam)
+          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+            if (mi_tap_bases[idx].site_id != mi::MI_SITE_RESID_MLP_IN ||
+                (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
+                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
               continue;
-            s.mi_jspace_coords[idx] = mi::mi_jspace_compute_coords(mi_jspace_bases[idx], a_td.data(), (uint32_t)NT);
+            s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], a_td.data(), (uint32_t)NT);
+          }
+        }
+        if (need_tap_o) {
+          const int dq_o = (int)((uint64_t)policy["H"] * (uint64_t)policy["dh"]);
+          const size_t nbytes_o = (size_t)dq_o * (size_t)NT;
+          std::vector<i8> o_lo(nbytes_o), o_hi(nbytes_o);
+          std::vector<int32_t> o_td((size_t)NT * (size_t)dq_o);
+          CK(cudaMemcpyAsync(o_lo.data(), K.g.qcell(3, 0, lam), nbytes_o, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaMemcpyAsync(o_hi.data(), K.g.qcell(3, 1, lam), nbytes_o, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+          CK(cudaStreamSynchronize(cudaStreamPerThread));
+          for (int j = 0; j < dq_o; j++) {
+            const i8 *lo_j = o_lo.data() + (size_t)j * (size_t)NT;
+            const i8 *hi_j = o_hi.data() + (size_t)j * (size_t)NT;
+            for (int t = 0; t < NT; t++)
+              o_td[(size_t)t * (size_t)dq_o + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
+          }
+          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+            if (mi_tap_bases[idx].site_id != mi::MI_SITE_ATTN_OUT ||
+                (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
+                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
+              continue;
+            s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], o_td.data(), (uint32_t)NT);
           }
         }
       }
@@ -226,6 +295,36 @@ inline void Prover::mi_prepare_jspace_request(Slot &s) {
            mi::mi_digest_hex(js.basis.digest).c_str(), mi::mi_digest_hex(js.C_digest).c_str());
   }
   s.mi_jspace_bytes = mi::mi_jspace_coords_serialize(s.mi_jspace_slots);
+}
+
+// Finalizes per-request MI_LINEAR_TAP slots, applies optional -mi-tap-corrupt test shift,
+// computes C_digest for each active slot, and serializes FPLC bytes before chain_begin_request().
+inline void Prover::mi_prepare_tap_request(Slot &s) {
+  s.mi_tap_slots.assign(mi_tap_slots, mi::MITapSlot{});
+  const u64 r = s.tokens[(size_t)NT];
+  for (unsigned idx = 0; idx < mi_tap_slots; idx++) {
+    if (idx >= mi_tap_bases.size()) continue;
+    mi::MITapSlot &ts = s.mi_tap_slots[idx];
+    ts.active = true;
+    ts.T = (uint32_t)NT;
+    ts.t_start = 0;
+    ts.t_end = (uint32_t)NT;
+    ts.basis = mi_tap_bases[idx];
+    ts.C = s.mi_tap_coords[idx];
+    if (mi_tap_corrupt) {
+      const size_t pos = (size_t)r * (size_t)ts.basis.rows;
+      const uint64_t B_max = mi::mi_tap_bmax(ts.basis.site_dim, ts.basis.max_abs_v, ts.basis.max_abs_wire);
+      const int64_t delta = (ts.C[pos] < (int64_t)B_max) ? 1 : -1;
+      ts.C[pos] += delta;
+      printf("# MI_LINEAR_TAP [CORRUPT]: slot=%u layer=%u site=%u shifted C[r=%llu, 0] by %+lld\n",
+             idx, ts.basis.layer, ts.basis.site_id, (unsigned long long)r, (long long)delta);
+    }
+    ts.C_digest = mi::mi_compute_tap_coords_digest(ts.C);
+    printf("# MI_LINEAR_TAP slot=%u (layer=%u, site=%u, repr=%u, dim=%u, rows=%u, T=%u): basis=%s coords=%s\n",
+           idx, ts.basis.layer, ts.basis.site_id, ts.basis.repr_kind, ts.basis.site_dim, ts.basis.rows, ts.T,
+           mi::mi_digest_hex(ts.basis.digest).c_str(), mi::mi_digest_hex(ts.C_digest).c_str());
+  }
+  s.mi_tap_bytes = mi::mi_tap_coords_serialize(s.mi_tap_slots);
 }
 
 // Runs the Link-0 MI_BANK fanout sub-proof right after chain_begin_request() in begin_request(s),
@@ -768,6 +867,25 @@ inline int Prover::g_walk(int g) {
       CK(cudaStreamSynchronize(cudaStreamPerThread));
     }
   }
+  if (mi_tap_slots > 0) {
+    const Slot &req = *g_slot_entered;
+    for (unsigned s = 0; s < mi_tap_slots; s++) {
+      if (s >= mi_tap_bases.size() || (int)(mi_tap_bases[s].layer / (unsigned)Lam) != g) continue;
+      const size_t dim = (size_t)mi_tap_bases[s].site_dim;
+      const std::vector<blk::E> &w_e = req.mi_tap_w_host[s];
+      std::vector<T> hw(dim);
+      for (size_t j = 0; j < dim; j++) {
+        const blk::E &e = w_e[j];
+        T x{};
+        set_coord(x, 0, e.c[0].v);
+        set_coord(x, 1, e.c[1].v);
+        set_coord(x, 2, e.c[2].v);
+        hw[j] = x;
+      }
+      CK(cudaMemcpyAsync(mi_tap_w_devs[s], hw.data(), dim * sizeof(T), cudaMemcpyHostToDevice, cudaStreamPerThread));
+      CK(cudaStreamSynchronize(cudaStreamPerThread));
+    }
+  }
   CK(cudaMemsetAsync(Q.Lall, 0, Q.nLall * sizeof(T)));
   Q.door.clear_async();
   Q.W.finish(tr, Q.door.LS0);
@@ -815,7 +933,7 @@ inline int Prover::g_equations_and_columns(int g) {
     const std::vector<blk::E> zt_msb = chain_fetch(K.zx_last(lt), (size_t)lt, cudaStreamPerThread);
     const unsigned n_slots = mi_bank_mode ? mi_bank_size : 1u;
     const std::vector<blk::E> kaps =
-        chain_fetch(Q.W.kap + (Q.W.nclaim - n_slots - mi_jspace_slots), n_slots, cudaStreamPerThread);
+        chain_fetch(Q.W.kap + (Q.W.nclaim - n_slots - mi_jspace_slots - mi_tap_slots), n_slots, cudaStreamPerThread);
     for (unsigned p = 0; p < n_slots; p++) {
       const mi::MISlot &slot = mi_cfg.slots[p];
       if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g) continue;

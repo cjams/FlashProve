@@ -1055,7 +1055,7 @@ private:
   enum Kind { STAGING, SPOOL_STAGING, RESPONSE, NO_KIND };
   // Whether cp_prove creates a file of this name in a directory of this kind.
   static bool lays_a_file(Kind kind, const std::string &name) {
-    return kind == RESPONSE && (name == "y" || name == "proof" || name == "failed" || name == "jspace");
+    return kind == RESPONSE && (name == "y" || name == "proof" || name == "failed" || name == "jspace" || name == "tap");
   }
   // The kind of the directory of this name that cp_prove creates in a directory of this kind, or
   // NO_KIND if it creates none.
@@ -1120,7 +1120,7 @@ private:
   uint32_t V = 0;
   int root = -1, in = -1, work = -1, out = -1, tmp = -1;
   bool plain = false; // true for a single batch (`open_one_batch`)
-  static constexpr const char *ENDS[5] = {".y", ".jspace", ".tag", ".proof", ".failed"}; // of a response's files in out/
+  static constexpr const char *ENDS[6] = {".y", ".jspace", ".tap", ".tag", ".proof", ".failed"}; // of a response's files in out/
   bool is_answered(const std::string &id) const {
     for (const char *end : ENDS)
       if (is_there(out, id + end)) return true;
@@ -1242,7 +1242,7 @@ private:
       const int folder = openat(tmp, id.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (folder < 0) return fault("a response's folder cannot be opened");
       bool good = true;
-      for (const char *file : {"y", "jspace", "tag", "failed", "proof"}) { // y, [jspace], tag, proof; or tag, failed
+      for (const char *file : {"y", "jspace", "tap", "tag", "failed", "proof"}) { // y, [jspace], [tap], tag, proof; or tag, failed
         if (!good) break; // after a step that failed nothing more is named, so the response stays incomplete
         if (!strcmp(file, "tag")) {
           if (!plain && !lay_the_tag(id, answer, time_ms >= 0 ? both : nullptr)) good = false;
@@ -1250,6 +1250,7 @@ private:
         }
         if (answer.failed != !strcmp(file, "failed")) continue;
         if (!strcmp(file, "jspace") && !is_there(folder, "jspace")) continue; // optional: written only when policy has mi_jspace
+        if (!strcmp(file, "tap") && !is_there(folder, "tap")) continue;       // optional: written only when policy has mi_linear_tap
         if (time_ms >= 0 && utimensat(folder, file, both, 0)) {
           good = false;
           break;

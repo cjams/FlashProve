@@ -92,6 +92,7 @@ struct State {
   std::vector<std::uint64_t> shape;        // the shape words in a weight table's name: public
   unsigned log_rows = 0;                   // a weight table has 2^log_rows rows,
   std::uint64_t masks_a_row = 0;           // each with so many masks: public
+  bool zero_salt = false;                  // non_zk mode with salt_bytes == 0
   std::uint64_t salts_held[3] = {0, 0, 0}; // salts compared in the current run, by table
   // Comparisons of all pads of a table. [NO_TABLE]: of the table being built; the other two: since
   // the last run's end, by table.
@@ -173,9 +174,9 @@ static coins::Key key_of(const std::uint8_t bytes[32]) {
 // ---- a table's size, and the seed ----
 // The size of every weight table of this commitment, as cp_commit has taken it from the parameter
 // file.
-static void a_table_has(unsigned log_rows, std::uint64_t masks_a_row) {
+static void a_table_has(unsigned log_rows, std::uint64_t masks_a_row, bool zero_salt = false) {
   State &s = state();
-  s.log_rows = log_rows, s.masks_a_row = masks_a_row;
+  s.log_rows = log_rows, s.masks_a_row = masks_a_row, s.zero_salt = zero_salt;
 }
 // words: the seed as cp_commit has it in memory; the self-check [own-test-key] (hf_commit_keys.h)
 // relates that copy to the seed's file when the key file is created. configuration: the
@@ -293,7 +294,7 @@ static std::uint64_t stored_answers() { return state().shape.size() > 4 ? state(
 // all its pads twice.
 static void the_table_ends() {
   State &s = state();
-  if (s.table == NO_TABLE || s.rows_held != (std::uint64_t)1 << s.log_rows) s.not_by_the_list = true;
+  if (s.table == NO_TABLE || (s.masks_a_row > 0 && s.rows_held != (std::uint64_t)1 << s.log_rows)) s.not_by_the_list = true;
   if (s.pads_compared[NO_TABLE] < 2) s.not_by_the_list = true;
   stop_if_noted();
   forget_the_table();
@@ -424,7 +425,7 @@ static void a_run_ends(bool a_copy_too) {
   State &s = state();
   {
     std::lock_guard<std::mutex> hold(s.lock);
-    if (!s.salts_held[ANCHOR] || (a_copy_too && !s.salts_held[LEAF])) s.not_by_the_list = true;
+    if (!s.zero_salt && (!s.salts_held[ANCHOR] || (a_copy_too && !s.salts_held[LEAF]))) s.not_by_the_list = true;
     if (!s.pads_compared[ANCHOR] || (a_copy_too && !s.pads_compared[LEAF])) s.not_by_the_list = true;
     s.salts_held[ANCHOR] = s.salts_held[LEAF] = s.pads_compared[ANCHOR] = s.pads_compared[LEAF] = 0;
   }

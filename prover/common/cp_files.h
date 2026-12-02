@@ -624,7 +624,7 @@ struct IskText {
   int keep = 0;
   std::string weights; // "generated", "made-up-blocks" or a directory
   std::string ranges;  // h_par in hex, as digest_hex() writes it; empty: the line is absent
-  bool test_seed = false, public_seed = false; // whether the line "seed test" or the line "seed public" is present; never both
+  bool test_seed = false, public_seed = false, non_zk_seed = false; // at most one of "seed test", "seed public", "seed non-zk"
 };
 // Whether the line weights names synthetic weights (`made_up` in identifiers), which the programs
 // generate without reading a file. Any other value names a directory with a model's files.
@@ -642,7 +642,8 @@ static inline std::string digest_hex(const uint32_t *words, size_t n) {
 static inline std::string isk_text(const IskText &t) {
   return "version " + std::to_string(t.version) + "\nM " + std::to_string(t.M) +
          (t.first ? "\nfirst " + std::to_string(t.first) : std::string()) + "\nkeep " + std::to_string(t.keep) + "\nweights " +
-         t.weights + "\n" + (t.ranges.empty() ? std::string() : "ranges " + t.ranges + "\n") + (t.test_seed ? "seed test\n" : t.public_seed ? "seed public\n" : "")
+         t.weights + "\n" + (t.ranges.empty() ? std::string() : "ranges " + t.ranges + "\n") +
+         (t.test_seed ? "seed test\n" : t.public_seed ? "seed public\n" : t.non_zk_seed ? "seed non-zk\n" : "")
       ;
 }
 // Returns false unless (1) the text is exactly what isk_text() gives for the values read, (2)
@@ -668,6 +669,7 @@ static inline bool cut_isk_text(const std::string &text, IskText &t) {
   }
   t.test_seed = !text.compare(rest, std::string::npos, "seed test\n");
   t.public_seed = !text.compare(rest, std::string::npos, "seed public\n");
+  t.non_zk_seed = !text.compare(rest, std::string::npos, "seed non-zk\n");
   return !t.weights.empty() && (!t.first || t.first < t.M) && isk_text(t) == text;
 }
 static inline bool read_isk_text(const std::string &path, IskText &t) {

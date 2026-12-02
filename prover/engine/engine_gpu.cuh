@@ -430,8 +430,11 @@ public:
         const Main &m = main(p.main);
         BLK_REQUIRE(m.len == p.code.ell && p.code.log_n == shape.log_n && code_ok(p.code),
                     "commit: a main row does not fit its code or its tree");
-        draw(tail, m.rows * p.code.r * m.deg, coins, card);
-        if (look) tail_stream[i] = look->last_stream();
+        const size_t tail_entries = m.rows * p.code.r * m.deg;
+        if (tail_entries > 0) {
+          draw(tail, tail_entries, coins, card);
+          if (look) tail_stream[i] = look->last_stream();
+        }
         main_rows = m.rows * m.deg;
       }
       if (p.mask.rows) {
@@ -446,10 +449,11 @@ public:
       c->tail.push_back(std::move(tail));
     }
     const size_t salt_words = shape.salt_bytes / 8;
-    c->coins = streams;
-    draw_bytes(c->salt, ((size_t)1 << shape.log_n) * salt_words, coins, card); // a salt for each leaf
-    const u32 salt_stream = look ? look->last_stream() : 0;
-    if (streams) c->salt_stream = salt_stream;
+    const size_t total_salt_words = ((size_t)1 << shape.log_n) * salt_words;
+    c->coins = total_salt_words ? streams : nullptr;
+    if (total_salt_words > 0) draw_bytes(c->salt, total_salt_words, coins, card); // a salt for each leaf
+    const u32 salt_stream = (look && total_salt_words > 0) ? look->last_stream() : 0;
+    if (c->coins) c->salt_stream = salt_stream;
     lay(*c);
     root = c->root = make(*c, true);
     // Self-check of the randomness in GPU memory (prover/engine/stream_coins.cuh explains it), only
@@ -467,11 +471,11 @@ public:
         if (parts[i].main == NO_ID) continue;
         const size_t entries = shape.main_symbols[i] * parts[i].code.r;
         BLK_REQUIRE(c->tail[i].size() == entries, "commit: main rows have another number of random entries than shape and code say");
-        look->held_card(tail_stream[i], true, c->tail[i].get(), entries, stream_);
+        if (entries > 0) look->held_card(tail_stream[i], true, c->tail[i].get(), entries, stream_);
       }
       const size_t salts = salt_words << shape.log_n;
       BLK_REQUIRE(c->salt.size() == salts, "commit: the salts have another number of words than the shape says");
-      look->held_card(salt_stream, false, c->salt.get(), salts, stream_);
+      if (salts > 0) look->held_card(salt_stream, false, c->salt.get(), salts, stream_);
     }
     // Released only now: after the queued comparison, in the order that stream_ keeps with Card's.
     if (c->coins) c->salt.release();
@@ -505,9 +509,13 @@ public:
         for (CommitId t : fold_reads_[f].trees) BLK_REQUIRE(t != id, "leave_card: a fold that has not ended reads this tree's rows");
     settle();
     auto down = [](Card<u64> &from, std::vector<u64> &to) {
-      to.resize(from.size());
-      from.to_host(to.data());
-      from.release();
+      if (from.size()) {
+        to.resize(from.size());
+        from.to_host(to.data());
+        from.release();
+      } else {
+        to.clear();
+      }
     };
     c.tail_off.resize(c.tail.size());
     for (size_t i = 0; i < c.tail.size(); i++) down(c.tail[i], c.tail_off[i]);
@@ -524,13 +532,17 @@ public:
     BLK_REQUIRE(id < commits_.size() && commits_[id] && commits_[id]->off, "back_on_card: no such tree, or one that has not left");
     Committed &c = *commits_[id];
     auto up = [](std::vector<u64> &from, Card<u64> &to) {
-      to.from_host(from.data(), from.size());
-      wipe(from.data(), 8 * from.size());
-      from.clear();
+      if (!from.empty()) {
+        to.from_host(from.data(), from.size());
+        wipe(from.data(), 8 * from.size());
+        from.clear();
+      } else {
+        to.release();
+      }
     };
     for (size_t i = 0; i < c.tail.size(); i++) up(c.tail_off[i], c.tail[i]);
     up(c.salt_off, c.salt);
-    if (c.coins) {
+    if (c.coins && c.shape.salt_bytes > 0) {
       c.salt.resize((c.shape.salt_bytes / 8) << c.shape.log_n);
       c.coins->again_words_card(c.salt_stream, 0, c.salt.get(), c.salt.size(), stream_);
     }
@@ -595,8 +607,10 @@ public:
     const Main &m = main(c.parts[part].main);
     Table t(m.deg, m.rows, c.parts[part].code.r);
     BLK_REQUIRE(t.a.size() == kept(c).tail[part].size(), "tail: the kept randomness has another size");
-    ENGINE_CK(cudaStreamSynchronize(stream_));
-    kept(c).tail[part].to_host(reinterpret_cast<u64 *>(t.a.data()));
+    if (!t.a.empty()) {
+      ENGINE_CK(cudaStreamSynchronize(stream_));
+      kept(c).tail[part].to_host(reinterpret_cast<u64 *>(t.a.data()));
+    }
     return t;
   }
   void close(CommitId id) override {
@@ -886,7 +900,7 @@ private:
           for (size_t b = 0; b < band.rows; b++, row++)
             for (unsigned d = 0; d < m.deg; d++)
               c.rows.push_back(RowSource{(const u8 *)band.cells + (b * m.len * m.deg + d) * cell_bytes(band.cell),
-                                         c.tail[i].get() + row * p.code.r * m.deg + d, m.deg, m.deg, band.cell, p.code.ell, p.code.r,
+                                         c.tail[i].size() ? (c.tail[i].get() + row * p.code.r * m.deg + d) : nullptr, m.deg, m.deg, band.cell, p.code.ell, p.code.r,
                                          p.code.message_at(), p.code.tail_at()});
       }
       if (p.mask.rows) {
@@ -984,6 +998,10 @@ private:
   void salts_at(const Committed &c, const std::vector<u64> &positions, size_t most, std::vector<u8> &salts) {
     const size_t t = positions.size(), salt_words = c.shape.salt_bytes / 8;
     BLK_REQUIRE(t <= most, "engine: more positions than the room that is taken for them");
+    if (salt_words == 0 || t == 0) {
+      salts.clear();
+      return;
+    }
     Card<u64> at(most), picked(most * salt_words);
     if (t) ENGINE_CK(cudaMemcpy(at.get(), positions.data(), t * sizeof(u64), cudaMemcpyHostToDevice));
     if (c.coins)

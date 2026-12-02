@@ -176,6 +176,7 @@ struct IndexShape {
   // Bytes of salt in a leaf of the tree over the columns. The tree's number is not a member:
   // index_tree() sets it to 0 for every table, and tables are distinguished by their roots.
   size_t salt_bytes = SALT_FLOOR_BYTES;
+  bool non_zk = false;  // true only when policy.txt sets non_zk 1 (allows salt_bytes == 0)
   // The distances at which the tests on the table are sized: the one-time test (the committer's
   // own) and later tests (a batch's). Not bound to any hash chain (a Fiat-Shamir transcript,
   // blocks/chain/chain.h) or name: public_bytes() and index_name() leave this member out. The error
@@ -211,7 +212,8 @@ inline const char *index_fault(const IndexShape &s) {
   if (!code_ok(s.code)) return "the table's numbers are not a code";
   if (s.v > 40) return "the table has too many rows";
   if (s.pads() >= s.code.ell) return "a row has no room beside its pads";
-  if (!salt_length_fits(s.salt_bytes)) return "the leaves of the table's tree have no admitted salt";
+  if (!(s.non_zk ? salt_length_fits_non_zk(s.salt_bytes) : salt_length_fits(s.salt_bytes)))
+    return "the leaves of the table's tree have no admitted salt";
   if (s.answers < 1) return "the table's number of answers is below 1";
   return nullptr;
 }
@@ -314,6 +316,7 @@ inline OracleTreeShape index_tree(const IndexShape &s, const Digest &configurati
   t.log_n = s.code.log_n;
   t.main_symbols.push_back(s.rows()), t.mask_symbols.push_back(0);
   t.tree_number = 0, t.salt_bytes = s.salt_bytes;
+  t.allow_zero_salt = s.non_zk;
   t.stored = true, t.parameters = configuration;
   return t;
 }

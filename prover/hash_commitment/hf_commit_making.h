@@ -929,7 +929,7 @@ static int text_moves_on(const std::string &isk, const ::cp::IskText &next) {
   text = ::cp::isk_text(next);
   int rc;
   if (!read || now.M > next.M || now.first > next.first || now.version != next.version || now.keep != next.keep || now.weights != next.weights ||
-      now.ranges != next.ranges || now.test_seed != next.test_seed)
+      now.ranges != next.ranges || now.test_seed != next.test_seed || now.non_zk_seed != next.non_zk_seed)
     rc = refuse("cp-commit-text-moved", ::cp::isk_txt(isk) + " has changed since this call read it" +
                                             (read ? ", and says M = " + std::to_string(now.M) + ", first = " + std::to_string(now.first) : std::string()) +
                                             ": this call's text would take that back, so it stays. The leaves that were made stand" +
@@ -1081,7 +1081,7 @@ static int judge_says(const std::string &judge, std::vector<const char *> words,
 // ended with `NOT CHECKED` (5) has said nothing about the bytes, which may have taken hours to
 // produce: it is run once more.
 static bool judge_passes(const std::string &judge, const std::string &config, const std::string &key_bytes,
-                         const std::string *entry_bytes, int bits, bool made_here = true) {
+                         const std::string *entry_bytes, int bits, bool made_here = true, bool allow_non_zk = false) {
   const bool entry = entry_bytes != nullptr;
   const std::string threads = std::to_string(std::min(256u, std::max(1u, std::thread::hardware_concurrency()))),
                     asked = std::to_string(bits);
@@ -1092,6 +1092,7 @@ static bool judge_passes(const std::string &judge, const std::string &config, co
   // of the child process that read the bytes, and prints only which check failed (cpStagesRun()
   // in verifier/src/cp_verify.cpp).
   for (const char *w : {"-bits", asked.c_str(), "-j", threads.c_str(), "-q"}) words.push_back(w);
+  if (allow_non_zk) words.push_back("-allow-non-zk");
   const int wanted = bits < BAR ? 14 : 3;
   std::vector<const std::string *> inputs = {&key_bytes};
   if (entry) inputs.push_back(entry_bytes);

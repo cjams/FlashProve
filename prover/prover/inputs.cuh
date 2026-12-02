@@ -94,7 +94,7 @@ inline int Prover::read_inputs() {
   umask(077);
   static Prover *const the_prover = this;
   g_end_wipe = [] {
-    const bool zeroed = fork_memory.wipe();
+    const bool zeroed = the_prover->policy.frame.non_zk ? true : fork_memory.wipe();
     hz::key32_wipe();
     slot_pads_second.wipe_the_key();
     the_prover->wipe_the_seed();
@@ -132,7 +132,13 @@ inline int Prover::read_inputs() {
     printf("refused (cp-isk): isk.txt has the version word %u and its parameter file %u\n", isk_version_word, s8::ver());
     return refused("cp-isk");
   }
-  {
+  if (!policy.frame.non_zk && (isk_leaves == 0 || isk_non_zk_seed)) {
+    printf("refused (cp-isk): isk is anchor-only (M = 0) or non-zk, but policy.txt does not set non_zk 1\n");
+    return refused("cp-isk");
+  }
+  if (policy.frame.non_zk) {
+    printf("WARNING: non-zk mode (weights and activations are NOT hidden)\n");
+  } else {
     // The conditions that the arguments for hiding put on a parameter file
     // (blocks/frame/hiding_conditions.h). Only the part on the weight table is checked here, which
     // follows from the file alone; chain_make() (prover/prover/chain_frame.cuh) runs the complete
@@ -304,6 +310,73 @@ inline int Prover::read_inputs() {
              mi::mi_digest_hex(mi_jspace_bases[s].digest).c_str());
     }
   }
+  mi_tap_slots = policy.has("mi_linear_tap") ? (unsigned)policy["mi_linear_tap"] : 0u;
+  mi_tap_corrupt = args.mi_tap_corrupt;
+  if (mi_tap_slots == 0) {
+    if (!args.mi_tap_paths.empty() || args.mi_tap_corrupt) {
+      printf("policy: MI_LINEAR_TAP CLI flags given, but policy.txt has no mi_linear_tap\n");
+      return 2;
+    }
+  } else {
+    std::string ov_err;
+    if (!mi::mi_tap_check_no_overflow((uint32_t)d, (uint32_t)(1u << lt), 1u, 1u, 2047u, ov_err)) {
+      printf("policy: %s\n", ov_err.c_str());
+      return 2;
+    }
+    if (args.mi_tap_paths.size() > (size_t)mi_tap_slots) {
+      printf("policy: more -mi-tap flags (%zu) than policy mi_linear_tap slots (%u)\n",
+             args.mi_tap_paths.size(), mi_tap_slots);
+      return 2;
+    }
+    mi_cfg.tap_slots_policy = mi_tap_slots;
+    mi_cfg.tap_slots.assign(mi_tap_slots, mi::MITapSlot{});
+    mi_tap_bases.resize(args.mi_tap_paths.size());
+    printf("# MI_LINEAR_TAP enabled: %u slots across all %d layers (%zu active)%s\n",
+           mi_tap_slots, Lr, args.mi_tap_paths.size(), mi_tap_corrupt ? " [CORRUPT-TEST]" : "");
+    for (size_t s = 0; s < args.mi_tap_paths.size(); s++) {
+      std::string perr;
+      if (!mi::mi_tap_basis_read(args.mi_tap_paths[s], (uint32_t)Lr, 0u, mi_tap_bases[s], perr)) {
+        printf("policy: invalid MI_LINEAR_TAP basis: %s\n", perr.c_str());
+        return 2;
+      }
+      mi::MITapSiteInfo sinfo;
+      const uint32_t model_dq = (uint32_t)((uint64_t)policy["H"] * (uint64_t)policy["dh"]);
+      if (!mi::mi_resolve_site(mi_tap_bases[s].site_id, (uint32_t)d, (uint32_t)f, true, sinfo, perr, model_dq)) {
+        printf("policy: invalid MI_LINEAR_TAP site: %s\n", perr.c_str());
+        return 2;
+      }
+      if (!sinfo.wired_in_g) {
+        printf("policy: MI_LINEAR_TAP site_id=%u (%s) is not wired at short point zt_g in G_g\n",
+               mi_tap_bases[s].site_id, sinfo.name);
+        return 2;
+      }
+      if (mi_tap_bases[s].site_dim != sinfo.site_dim) {
+        printf("policy: MI_LINEAR_TAP site_dim (%u) != site %s dim (%u)\n",
+               mi_tap_bases[s].site_dim, sinfo.name, sinfo.site_dim);
+        return 2;
+      }
+      if (mi_tap_bases[s].max_abs_wire < sinfo.default_max_abs_wire) {
+        printf("policy: MI_LINEAR_TAP max_abs_wire (%u) < circuit wire bound (%u)\n",
+               mi_tap_bases[s].max_abs_wire, sinfo.default_max_abs_wire);
+        return 2;
+      }
+      if (!mi::mi_tap_check_no_overflow(mi_tap_bases[s].site_dim, (uint32_t)(1u << lt), mi_tap_bases[s].rows,
+                                        mi_tap_bases[s].max_abs_v, mi_tap_bases[s].max_abs_wire, perr)) {
+        printf("policy: %s\n", perr.c_str());
+        return 2;
+      }
+      mi_cfg.tap_slots[s].active = true;
+      mi_cfg.tap_slots[s].T = (uint32_t)(1u << lt);
+      mi_cfg.tap_slots[s].t_start = 0;
+      mi_cfg.tap_slots[s].t_end = (uint32_t)(1u << lt);
+      mi_cfg.tap_slots[s].basis = mi_tap_bases[s];
+      printf("#   tap slot %zu: layer=%u (G%u, lam=%u), site=%u (%s), repr=%u, dim=%u, rows=%u, max_v=%u, max_w=%u, digest=%s\n",
+             s, mi_tap_bases[s].layer, mi_tap_bases[s].layer / (unsigned)Lam,
+             mi_tap_bases[s].layer % (unsigned)Lam, mi_tap_bases[s].site_id, sinfo.name, mi_tap_bases[s].repr_kind,
+             mi_tap_bases[s].site_dim, mi_tap_bases[s].rows, mi_tap_bases[s].max_abs_v, mi_tap_bases[s].max_abs_wire,
+             mi::mi_digest_hex(mi_tap_bases[s].digest).c_str());
+    }
+  }
   // The Lr layers form NGr layer groups of Lam layers. Sub-proof numbers run from 0 to 2 * NGr + 1:
   // a layer and an attention sub-proof for each group, one for the output head, and number 0, whose
   // randomness streams belong to the request's pad tree CP. The format allows 59 numbers, 0 to 58:
@@ -343,6 +416,16 @@ inline int Prover::read_inputs() {
       if (s < mi_jspace_bases.size()) {
         CK(cudaMalloc(&mi_jspace_w_devs[s], (size_t)d * sizeof(T)));
         CK(cudaMemset(mi_jspace_w_devs[s], 0, (size_t)d * sizeof(T)));
+      }
+    }
+  }
+  if (mi_tap_slots > 0) {
+    mi_tap_w_devs.assign(mi_tap_slots, nullptr);
+    for (unsigned s = 0; s < mi_tap_slots; s++) {
+      if (s < mi_tap_bases.size()) {
+        const size_t dim = (size_t)mi_tap_bases[s].site_dim;
+        CK(cudaMalloc(&mi_tap_w_devs[s], dim * sizeof(T)));
+        CK(cudaMemset(mi_tap_w_devs[s], 0, dim * sizeof(T)));
       }
     }
   }

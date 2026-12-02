@@ -179,6 +179,7 @@ inline void Prover::begin_request(Slot &s) {
   // Starts the request's first chain: its hash chain up to its seal (the digest that ends it). What
   // ForkMemory allocates in the call is labelled the request's own: not restored before a turn.
   if (mi_jspace_slots > 0) mi_prepare_jspace_request(s);
+  if (mi_tap_slots > 0) mi_prepare_tap_request(s);
   fork_memory.purpose = MemoryAsSetUp::A_REQUESTS_OWN;
   chain_begin_request();
   fork_memory.purpose = "other buffers of the prover";

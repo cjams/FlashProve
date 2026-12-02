@@ -97,6 +97,7 @@ struct Parameters {
   unsigned ranges_part = 0;
   unsigned table_rows_log = 0, table_log_n = 0, block_log = 0;
   u64 table_data = 0, table_random = 0;
+  bool non_zk = false;  // optional line `non_zk <0|1>` (default 0): soundness-only mode (allows salt 0, r=0, anchor-only)
   std::string rest;
 };
 
@@ -146,6 +147,12 @@ class StrictLines {
     }
     if (count >= 0 && v.size() != (size_t)count) refuse("parameter-line-values: " + head);
     return v;
+  }
+  bool peek_head(const std::string &head) const {
+    if (!ok()) return false;
+    const size_t end = t_.find('\n', at_);
+    if (end == std::string::npos) return false;
+    return end - at_ > head.size() && t_.compare(at_, head.size() + 1, head + " ") == 0;
   }
   std::string rest() const { return t_.substr(at_); }
 
@@ -204,8 +211,8 @@ inline bool read_parameters(const std::string &text, Parameters &p, std::string 
       if (w[(size_t)s] > 58 || w[(size_t)s] >= p.sec) in.refuse(std::string("parameter-range: ") + kind[k]);  // a nonce has 8 bytes
     }
   }
-  p.salt = (unsigned)one("salt", 40, 64);  // the floor: what the leaves' hiding term needs as the protocol's text has it
-  if (p.salt % 8) in.refuse("parameter-range: salt");
+  p.salt = (unsigned)one("salt", 0, 64);  // 40..64 (or 0 when non_zk 1); floor enforced after optional non_zk line
+  if (p.salt % 8 || (p.salt != 0 && p.salt < 40)) in.refuse("parameter-range: salt");
   one("listed", 0, 0);
   read_group(in, "link", p.link);
   read_group(in, "folded", p.folded);
@@ -229,6 +236,8 @@ inline bool read_parameters(const std::string &text, Parameters &p, std::string 
   // longer code would lie on several cosets; key files, leaf files and proofs for one are untested.
   if (in.ok() && (t[0] > 20 || t[1] > 32 || t[2] == 0 || t[2] + t[3] >= (u64)1 << t[1] || t[4] != 0 || t[5] > 40 || t[5] < t[0]))
     in.refuse("parameter-table-shape");
+  if (in.ok() && in.peek_head("non_zk")) p.non_zk = one("non_zk", 0, 1) != 0;
+  if (in.ok() && !p.non_zk && p.salt < 40) in.refuse("parameter-range: salt");
   p.rest = in.rest();
   why = in.why();
   return in.ok();

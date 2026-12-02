@@ -99,7 +99,7 @@ inline CardPlan card_plan(const Codes &codes, const ReqShape &s, const CardKeep 
       if (o.main_rows) now.trees += o.main_rows * o.main_deg * codes.base[o.code].r * F_BYTES;
       if (o.mask_rows) now.trees += o.mask_rows * E_BYTES * (codes.mask[o.mask_code].ell + codes.mask[o.mask_code].r);
     }
-    for (const OracleTreeShape &t : lay_trees(codes, sent, salt_bytes).shapes) {
+    for (const OracleTreeShape &t : lay_trees(codes, sent, salt_bytes, salt_bytes == 0).shapes) {
       now.trees += card_tree_bytes(t, keep);
       now.shapes.push_back(t);
       plan.add(CardStep{where + ": a tree of 2^" + std::to_string(t.has_main() ? t.log_n : t.log_n_zk) + " leaves of " +

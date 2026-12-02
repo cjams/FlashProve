@@ -192,8 +192,10 @@ inline Configured configure(const std::vector<std::string> &files, ShapesOf shap
      is argued. How often the one-time test and the LINK proofs were begun on a table is not in the
      files (this call takes the default `TableUse`): the code that stores the table counts that. */
   {
-    const std::string missed = hiding_conditions_missed(c.sized_, sub, s.range_checks);
-    if (!missed.empty()) return c.refused_ = "hiding: " + missed, c;
+    if (!par.non_zk) {
+      const std::string missed = hiding_conditions_missed(c.sized_, sub, s.range_checks);
+      if (!missed.empty()) return c.refused_ = "hiding: " + missed, c;
+    }
     c.range_checks_ = s.range_checks;
   }
   RequestFixed &f = c.fixed_;
@@ -201,7 +203,7 @@ inline Configured configure(const std::vector<std::string> &files, ShapesOf shap
   if (const char *fault = key_fault(key_fixed(c.sized_, f.configuration))) return c.refused_ = std::string("key: ") + fault, c;  // rejected here, before a table is committed, with the reason from `key_fault`
   f.codes = c.sized_.proof_codes, f.lin = c.sized_.batch.S, f.shape = c.sized_.request;
   f.layout = std::move(s.layout), f.identifiers = std::move(s.identifiers), f.pending_rows = sub.pending_rows;
-  f.binding.log_leaves = ceil_log2(par.slots), f.binding.salt_bytes = c.sized_.d.set.salt_bytes;
+  f.binding.log_leaves = ceil_log2(par.slots), f.binding.salt_bytes = c.sized_.d.set.salt_bytes, f.binding.non_zk = par.non_zk;
   // Conditions on several of these values together.
   if (f.identifiers.size() != f.shape.link.size()) return c.refused_ = "the links' identifiers are not one for each link", c;
   if (f.shape.at_start.size() != 1) return c.refused_ = "a request's first message holds one message of masks for its rows on the table", c;

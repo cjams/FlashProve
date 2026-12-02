@@ -251,8 +251,9 @@ static void hold_the_coins_key(const uint8_t key[32]) {
   exit(4);
 }
 // The first form's seed: 32 bytes from the operating system's generator (seed_draw()), or derived
-// from -public-weights' file, or (test builds) -test-seed's file. Returns 0, or 2 with a message.
-static int take_the_seed(const Opt &O) {
+// from -public-weights' file, or (when non_zk == 1) a deterministic public seed derived from the
+// configuration digest, or (test builds) -test-seed's file. Returns 0, or 2 with a message.
+static int take_the_seed(const Opt &O, const blk::Digest &configuration, bool non_zk) {
   Seed &seed = the_seed();
 #ifdef SERVING_BUILD
   if (O.public_seed) {
@@ -272,7 +273,20 @@ static int take_the_seed(const Opt &O) {
     return 0;
   }
 #endif
+  if (non_zk) {
+    blk::Hasher h(blk::Tag(blk::Domain::STATEMENT), 0x46504e5a53454544ull);
+    static const uint8_t tag[11] = {'F', 'P', 'N', 'O', 'N', 'Z', 'K', 'S', 'E', 'E', 'D'};
+    h.push(tag, sizeof(tag));
+    uint8_t cfg_bytes[blk::DIGEST_BYTES];
+    blk::digest_to_bytes(configuration, cfg_bytes);
+    h.push(cfg_bytes, sizeof(cfg_bytes));
+    const blk::Digest d = h.finish();
+    memcpy(seed.w, d.w, 32);
+    if (seed_is_zero(seed)) seed.w[0] = 1;
+    return 0;
+  }
   (void)O;
+  (void)configuration;
   const SeedEnd end = seed_draw(seed_machine_source, seed);
   return end == SeedEnd::TAKEN ? 0 : making::refuse(seed_stop(end), seed_says(end));
 }
@@ -826,10 +840,20 @@ static int cp_commit_main(int argc, char **argv) {
   static PolC &PO = *new PolC;
   static rf::HfShape &shape = *new rf::HfShape;
   if (int rc = read_shape(O, policy_file, PO, shape)) return rc;
+  const bool non_zk = PO.file.frame.non_zk;
+  if (O.from_weights && !non_zk && (!O.M_given || O.M < 1))
+    return making::refuse("usage", "-M must be at least 1 unless policy.txt sets non_zk 1");
+  if (O.from_weights && non_zk && O.M > 0)
+    return making::refuse("usage", "non_zk 1 uses a permanent single-anchor commitment and requires -M 0 (or omit -M)");
+  if (O.from_weights && non_zk) {
+    if (!O.public_seed && !O.test_seed) frame.non_zk_seed = true;
+    printf("cp_commit: WARNING: non-zk mode (weights and activations are NOT hidden); M = %u leaves\n", O.M);
+  }
 #ifndef SERVING_BUILD // a production build rejects such a file in `read_shape`
   // A file that misses a condition for hiding (blocks/frame/hiding_conditions.h) is accepted only
-  // with -test-seed.
-  if (const std::string missed = blk::hiding_conditions_missed_by_the_file(PO.file.frame); !missed.empty() && !frame.test_seed)
+  // with -test-seed or non_zk 1.
+  if (!non_zk)
+    if (const std::string missed = blk::hiding_conditions_missed_by_the_file(PO.file.frame); !missed.empty() && !frame.test_seed)
     return making::refuse("prover-only-hiding-conditions", "the parameter file misses conditions for hiding (their names and what each asks: blocks/frame/hiding_conditions.h): " + missed +
                                                                ". Make a new commitment, under a parameter file that meets them. A file that misses one is taken for tests alone: by a call that makes "
                                                                "a new commitment, with -test-seed; by a call on a standing one, where isk.txt says \"seed test\", as it does on a commitment made "
@@ -881,7 +905,9 @@ static int cp_commit_main(int argc, char **argv) {
   // The limits, in columns: a row's masks ("random entries" in messages) allow t.bears opened
   // columns of a table in all. A leaf table needs its LINK proof and one batch; the anchor needs
   // the key file's one-time test and -M LINK proofs: -M counts retired and given-up numbers too.
-  {
+  if (non_zk) {
+    printf("cp_commit: non-zk mode: unlimited openings, no column budget, no count.bin (M = %u leaves)\n", O.M);
+  } else {
     const blk::Configured::TableColumns t = configured->table_columns();
     const u64 most = ~(u64)0, links = t.link_on_the_first && (u64)O.M > most / t.link_on_the_first ? most : (u64)O.M * t.link_on_the_first; // saturates where the product would wrap
     const u64 on_the_anchor = links > most - t.one_time ? most : t.one_time + links;
@@ -916,7 +942,7 @@ static int cp_commit_main(int argc, char **argv) {
                                                     SERVING_OR("", "; a test's run, with -test-bits, goes on"));
   // The second form reads the anchor's record from the public directory. So cp_verify -key checks
   // key.bin's bytes first: no LINK proof opens a column of either table under another record.
-  if (!O.from_weights && !making::judge_passes(judge, config, key_bytes, nullptr, O.asked, false))
+  if (!O.from_weights && !making::judge_passes(judge, config, key_bytes, nullptr, O.asked, false, non_zk))
     return making::refuse("cp-commit-key-bent", "no link is made under a key.bin that cp_verify -key does not pass. If " + ::cp::ivk_key(O.ivk) +
                                                     " is not as the first call left it, bring that file back: " + ::cp::isk_key(O.isk) + " is a copy of it");
   vector<u32> KL(kl_bytes.size() / 4); // KL.bin as words, for the worst-case check
@@ -944,7 +970,7 @@ static int cp_commit_main(int argc, char **argv) {
   const u32 *const units = units_digest.data();
   // log2 of a table's rows, and its masks per row (first and fourth numbers of the line `table`):
   // for the second implementation's comparison of masks.
-  ::derivation_check::a_table_has(PO.file.frame.table_rows_log, PO.file.frame.table_random);
+  ::derivation_check::a_table_has(PO.file.frame.table_rows_log, PO.file.frame.table_random, PO.file.frame.salt == 0);
 
   // ---- the weights, and their check ----
   rf::worst_case::Check check;
@@ -1124,7 +1150,8 @@ static int cp_commit_main(int argc, char **argv) {
               commit_lie::walking(0, commit_lie::TABLE);
               make_the_table(PO, shape, plan, weights, key, anchor.heap.data());
               record_status = make_the_record(O, PO, shape, weights, key, 0, table_shape, anchor.heap.data() + DW, anchor.record);
-            }))
+            },
+            non_zk))
       return rc;
     if (record_status) return record_status;
     memcpy(anchor.RT, anchor.heap.data() + DW, 4 * DW);
@@ -1137,9 +1164,10 @@ static int cp_commit_main(int argc, char **argv) {
     hold_the_tier(record, anchor_key());
     // The anchor's count of opened columns (cp::count_first_table_columns()): created empty,
     // under its final name, before the first opening. once_make() and entry_make() raise it.
-    if (!making::make_folder(::cp::isk_anchor_dir(O.isk)) || !making::write_new(::cp::isk_anchor_count(O.isk), "", 0)) return 4;
+    if (!making::make_folder(::cp::isk_anchor_dir(O.isk))) return 4;
+    if (!non_zk && !making::write_new(::cp::isk_anchor_count(O.isk), "", 0)) return 4;
     id = the_id_under(anchor.RT, anchor.record);
-    RunKeys::take_the_key_files(id, SERVING_OR(O.public_seed != nullptr, O.test_seed != nullptr), kept_for_the_audit(::cp::AUDIT_KEY_FILE));
+    RunKeys::take_the_key_files(id, non_zk || SERVING_OR(O.public_seed != nullptr, O.test_seed != nullptr), kept_for_the_audit(::cp::AUDIT_KEY_FILE));
     RunKeys::hold_the_key_files(id);
     blk::Writer key_file;
     {
@@ -1171,7 +1199,7 @@ static int cp_commit_main(int argc, char **argv) {
     key_bin.assign((const char *)key_file.data(), key_file.size()); // make_key()'s bytes and nothing else
     const std::string ivk_key = ::cp::ivk_key(O.ivk), isk_anchor = ::cp::isk_anchor_dir(O.isk);
     // key.bin and the anchor's nodes are written only after cp_verify -key accepts the bytes.
-    const bool passed = making::judge_passes(judge, making::beside(isk_config), key_bin, nullptr, O.asked);
+    const bool passed = making::judge_passes(judge, making::beside(isk_config), key_bin, nullptr, O.asked, true, non_zk);
     phase_line("anchor-judge", begin);
     if (!passed && !commit_lie::passes("own-judge")) { // cleanup removes both working directories
       fprintf(stderr, "cp_commit: the anchor is not made. The refused key.bin, %zu bytes, is written nowhere%s\n",
@@ -1208,7 +1236,7 @@ static int cp_commit_main(int argc, char **argv) {
     const std::string nodes_file = ::cp::isk_anchor_nodes(O.isk);
     if (!read_whole_file(nodes_file, anchor.heap.data() + heap_words / 2, nodes_bytes))
       return making::refuse(HF_STOP_NODES_ROOT, nodes_file + " does not hold the 2^(fln - keep) digests of the stored level");
-    kept_rebuild(anchor.heap.data(), P.ln, s, TreeTags(P.configuration, HF_NUM_F, (u32)P.R));
+    kept_rebuild(anchor.heap.data(), P.ln, s, TreeTags(P.configuration, HF_NUM_F, (u32)P.R, (u32)P.salt_bytes));
     if (memcmp(anchor.heap.data() + DW, record.RT(), 4 * DW))
       return making::refuse(HF_STOP_NODES_ROOT, nodes_file + "'s nodes do not hash up to the root of the anchor's record");
     if (!part_zero_is_the_kept_one(PO, shape, plan, weights, anchor_key(), anchor.heap.data()))
@@ -1279,7 +1307,7 @@ static int cp_commit_main(int argc, char **argv) {
       if (!making::there(::cp::isk_leaf_fresh(O.isk, k)) || !making::there(::cp::isk_leaf_count(O.isk, k)) || // without them cp_prove cannot serve the leaf, and nothing makes them again
           !::cp::read_file(making::kept_entry(folder), kept_bytes) || !::cp::read_file(::cp::isk_leaf_record(O.isk, k), kept_record) ||
           kept_record.empty() || kept_bytes.compare(0, kept_record.size(), kept_record) || // the entry begins with this leaf's record
-          !making::judge_passes(judge, isk_config, key_bytes, &kept_bytes, O.asked, false))
+          !making::judge_passes(judge, isk_config, key_bytes, &kept_bytes, O.asked, false, non_zk))
         return making::refuse("cp-commit-kept-entry", folder + " stands, ivk has no entry for the leaf, and " + making::kept_entry(folder) +
                                                           " cannot be read, does not begin with the leaf's record or does not pass cp_verify "
                                                           "-leaf, or the folder has no " + ::cp::LEAF_FRESH_FILE + " or no " + ::cp::LEAF_COUNT_FILE + ". No call makes this leaf again or "
@@ -1303,7 +1331,7 @@ static int cp_commit_main(int argc, char **argv) {
     printf("cp_commit: leaf %u begins\n", k); // the log lines from here to the leaf's last phase line belong to this leaf
     begin = now();
     if (int rc = plan_a_table()) return rc;
-    const bool repeatable = SERVING_OR(O.public_seed != nullptr, O.test_seed != nullptr);
+    const bool repeatable = non_zk || SERVING_OR(O.public_seed != nullptr, O.test_seed != nullptr);
     heap.assign(heap_words, 0);
     blk::IndexRecord copy_record;
     int record_status = 0;
@@ -1377,7 +1405,7 @@ static int cp_commit_main(int argc, char **argv) {
     // the anchor's count stays raised.
     // Once cp_verify accepts, the table's 32 system bytes are stored too (isk/leaf/<k>/fresh.bin):
     // cp_prove derives the table's making key from them and the seed, to regenerate the masks.
-    const bool passed = making::judge_passes(judge, isk_config, key_bytes, &entry_bytes, O.asked);
+    const bool passed = making::judge_passes(judge, isk_config, key_bytes, &entry_bytes, O.asked, true, non_zk);
     phase_line(name + "-judge", begin);
     if (!passed && !commit_lie::passes("own-judge")) { // cleanup removes leaf/<k>.making, count too
       fprintf(stderr, "cp_commit: leaf %u is not made. The refused entry, %zu bytes, is written nowhere\n", k, entry_bytes.size()); // no advice to call again: no call regenerates one leaf table
@@ -1460,12 +1488,13 @@ static int cp_commit_main(int argc, char **argv) {
                              : stand != live        ? ": it is handed out only when all of them stand, and no call of this program can bring that about: for a commitment to hand out, make a new one, whole"
                              : O.keep_for_the_audit ? ", AND IS HANDED OUT ONLY WHEN THE AUDIT WITH THE KEY HAS SAID YES: until then nothing of this commitment leaves, not its ID either (this run's own output holds it: keep that, and every log of it, on this machine), and no cp_prove is started on the secret folder "
                                                       "(docs/operators-duties.md, \"The audit with the key\")"
+                             : frame.non_zk_seed    ? ", and hides nothing: non_zk 1 soundness-only mode (weights and activations are NOT hidden)"
                              : frame.public_seed    ? ", and hides nothing: it was made with -public-weights (isk.txt says \"seed public\"), and with this option the weights are NOT hidden: whoever has the 32-byte file can work out every mask. "
                                                       "The public files carry no mark of it: key, entries, ID and proofs look like any other commitment's. Never use this option on weights that are to stay hidden"
                                                     : " and can be handed out");
   // Behind "can be handed out", if read_shape() has printed its note on a record.
-  const char *const noted = !a_tests && stand == live && !O.weights_are_made_up() && !O.public_seed ? ". It holds a record (see the note above)" : "";
-  const std::string secret = frame.public_seed ? std::string() : ". " + O.isk + " is secret"; // under -public-weights nothing in that folder is secret
+  const char *const noted = !a_tests && stand == live && !O.weights_are_made_up() && !O.public_seed && !frame.non_zk_seed ? ". It holds a record (see the note above)" : "";
+  const std::string secret = (frame.public_seed || frame.non_zk_seed) ? std::string() : ". " + O.isk + " is secret"; // under -public-weights or non_zk nothing in that folder is secret
   // Printed in a test run, so that the test can tell that the fill byte was used.
   SERVING_OR(, if (blk::card_test_byte >= 0) printf("cp_commit: a test's byte %02x (LENT_POISON) was laid over the GPU engine's buffers %llu times, %llu bytes in all\n", (unsigned)blk::card_test_byte, blk::card_fills.load(), blk::card_bytes_filled.load()));
   if (!frame.first)

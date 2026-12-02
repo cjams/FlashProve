@@ -299,6 +299,7 @@ static inline HfUnits hf_side_units(HfPass *pass) {
 // coef: host. v_masks: GPU or host. Returns OWN_GOOD, OWN_MASKS, OWN_KEY_FILE (copy null or zero).
 static inline int hf_side_fold_own_test(const hf::HfParams &P, const HfHeld &held, const Ext *coef, const Ext *v_masks,
                                         uint64_t portion) {
+  if (P.nm == 0) return hf::OWN_GOOD;
   constexpr int PLACES = 8;
   uint8_t bytes[32];
   if (!hf::key_again_bytes(held.key_again, bytes)) return hf::OWN_KEY_FILE;
@@ -321,6 +322,7 @@ static inline int hf_side_fold_own_test(const hf::HfParams &P, const HfHeld &hel
 // The masks' part of u under o's key, to v_masks (nm elements), self-checked. eg: fold on the GPU.
 static inline void hf_side_u_masks(HfSide &o, const Ext *fold, const Ext *eg, Ext *v_masks, HfSideLap &lap) {
   const hf::HfParams &P = *o.P;
+  if (P.nm == 0) return;
   const cudaStream_t st = cudaStreamPerThread;
   const size_t all = hf_side_fold_room_bytes(P);
   void *room = nullptr;
@@ -443,12 +445,12 @@ static inline void hf_side_symbols(const hf::HfParams &P, const HfSideRow &row, 
   const int m = P.lcl;
   const u32 R = (u32)P.R;
   hf::short_runs_encode(g, tw, m, (int)R, runs, false, g, st);
-  hf::short_runs_encode(g2, tw, m, (int)R, runs, false, g2, st);
+  if (P.nm > 0) hf::short_runs_encode(g2, tw, m, (int)R, runs, false, g2, st);
   hfs::k_run_scales<<<hfp::grid((size_t)runs << m), 256, 0, st>>>(D, m, h, runs, row.data_at, row.masks_at, P.lc, scale);
   CK(cudaGetLastError());
   hfs::k_join_runs<<<hfp::grid(((size_t)runs * R) << m), 256, 0, st>>>(g, g2, scale, runs, R, m);
   CK(cudaGetLastError());
-  CK(cudaMemsetAsync(g2, 0, (size_t)runs * P.k * 8, st));
+  if (P.nm > 0) CK(cudaMemsetAsync(g2, 0, (size_t)runs * P.k * 8, st));
 }
 
 // ---- make_columns. I: host; tcols positions as drawn, repeats kept.
@@ -520,7 +522,7 @@ static inline void hf_side_make_columns(HfSide &o, const uint64_t *I, int tcols)
       pass.end();
     }
     lap("a walk for the drawn columns");
-    {
+    if (P.nm > 0) {
       const size_t all = hf_side_columns_room_bytes(P, runs);
       void *room = nullptr;
       CK(cudaMalloc(&room, all));
@@ -548,7 +550,7 @@ static inline void hf_side_make_columns(HfSide &o, const uint64_t *I, int tcols)
     void *room = nullptr;
     CK(cudaMalloc(&room, room_bytes));
     int which = -1;
-    o.end = hf::show_columns(o.held.seed, o.held.key_again, I + a0, count, fib, R, P.ln, s, M.c, hf::TreeTags(P.configuration, HF_NUM_F, (u32)P.R), o.held.nodes,
+    o.end = hf::show_columns(o.held.seed, o.held.key_again, I + a0, count, fib, R, P.ln, s, M.c, hf::TreeTags(P.configuration, HF_NUM_F, (u32)P.R, (u32)P.salt_bytes), o.held.nodes,
                              o.words.data() + (size_t)a0 * column, room, room_bytes, st, &which, a0 == 0);
     if (o.end != hf::OWN_GOOD)
       fprintf(stderr, "%s: an own test on the drawn columns of the weight table has failed%s; nothing of them is shown\n",

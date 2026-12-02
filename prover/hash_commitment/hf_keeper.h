@@ -48,7 +48,8 @@ inline blk::IndexShape hf_index_shape(const HfTableParams &P) {
   blk::IndexShape s;
   s.code = blk::Code{(unsigned)P.ln, (size_t)P.i0, (size_t)P.nm};
   s.v = (unsigned)P.b, s.answers = (unsigned)P.answers;
-  s.salt_bytes = 4 * SALTW;  // bytes; SALTW counts 32-bit words
+  s.salt_bytes = (size_t)P.salt_bytes;  // bytes; 40 by default, or 0 in non_zk mode
+  s.non_zk = P.non_zk;
   static_assert(HF_NUM_F == 0, "the blocks hash a stored tree under the tree number 0, and so must T's");
   // Only blk::Code defines where a row's coefficients are: mask j at tail_at() + j, data cell i at
   // message_at() + i. The masks start at coefficient 0 and the message at coefficient nm.
@@ -63,7 +64,7 @@ inline blk::IndexShape hf_index_shape(const HfTableParams &P) {
 // before any weight is read: a committer that finds a misfit later has built T for nothing.
 inline const char *hf_lin_misfit(const HfTableParams &P, const blk::LinShape &S) {
   const blk::IndexShape s = hf_index_shape(P);
-  if (S.fold.index.salt_bytes != s.salt_bytes) return "the parameter file's salt has another length than the leaves of the weight table's tree have in this build (40 bytes)";
+  if (S.fold.index.salt_bytes != s.salt_bytes) return "the parameter file's salt has another length than the leaves of the weight table's tree";
   if (!(S.fold.index.code == s.code) || S.fold.index.v != s.v || S.fold.index.answers != s.answers || S.k_lo != (unsigned)P.lcl || S.matrix_rows != P.m0)
     return "the lines describe a test on another table than T";
   return nullptr;
@@ -215,7 +216,8 @@ class HfKeeper : public blk::IndexHolder {
         card_.fetch(to.data() + at, cells, count * sizeof(blk::E));
       }
     };
-    run(shape_.code.message_at(), message), run(shape_.code.tail_at(), tail);
+    run(shape_.code.message_at(), message);
+    if (P_.nm > 0) run(shape_.code.tail_at(), tail);
     card_.give(cells);
   }
 
@@ -280,7 +282,9 @@ class HfKeeper : public blk::IndexHolder {
       const std::vector<blk::E> zeros(std::min<uint64_t>(window_, to - from), blk::E::zero());
       for (uint64_t at = from; at < to; at += window_) card_.store(static_cast<blk::E *>(table_) + at, zeros.data(), std::min<uint64_t>(window_, to - at) * sizeof(blk::E));
     };
-    run(shape_.code.message_at(), ell, 0), zero(ell, B), run(shape_.code.tail_at(), r, B), zero(B + r, all);
+    run(shape_.code.message_at(), ell, 0), zero(ell, B);
+    if (r > 0) run(shape_.code.tail_at(), r, B);
+    zero(B + r, all);
     // The folded row is sent as an oracle message. The pad that masks the answer of that message's
     // out-of-domain sample stays 0 here: the step SEND, which sends the message, draws the pad and
     // sets it through the engine, which writes it again at moved().

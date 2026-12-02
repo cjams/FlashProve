@@ -71,7 +71,7 @@ struct CodeSize {
    Plain Reed-Solomon: r and t. Circle code: an even number of random coordinates hides one position
    less. */
 inline u64 hidden_positions(const Setting &s, const CodeSize &c) { return s.circle && c.r && c.r % 2 == 0 ? c.r - 1 : c.r; }
-inline u64 tail_for(const Setting &s, u64 t) { return s.circle && t && t % 2 == 0 ? t + 1 : t; }
+inline u64 tail_for(const Setting &s, u64 t) { return s.non_zk ? 0 : (s.circle && t && t % 2 == 0 ? t + 1 : t); }
 
 /* Where the count comes from (`CountSource`, setting.h).
      THIRD    3 floor(delta n) < d, d the minimum distance: count = floor(delta n) + 1, for every additive code and so for

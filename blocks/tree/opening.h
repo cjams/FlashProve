@@ -58,6 +58,7 @@ struct OracleTreeShape {
   // start from `parameters` too; `run` is not used. index_name() in blocks/iop/foldeq.h puts the
   // root and the numbers that fix this shape into the table's name.
   bool stored = false;
+  bool allow_zero_salt = false;
   Digest run{}, parameters{};
 
   static size_t sum(const std::vector<size_t> &v) {
@@ -76,7 +77,7 @@ struct OracleTreeShape {
     if (!has_main() && !has_mask()) return false;
     if (has_mask() && log_n_zk > log_n) return false;
     if (!has_main() && log_n != log_n_zk) return false;
-    if (!salt_length_fits(salt_bytes) || width() >> 24) return false; // both go into the leaf tag
+    if (!(allow_zero_salt ? salt_length_fits_non_zk(salt_bytes) : salt_length_fits(salt_bytes)) || width() >> 24) return false; // both go into the leaf tag
     if (parameters == Digest{} || (!stored && run == Digest{})) return false; // a start left unset
     return tree_number < (1u << 16) && tree().valid();
   }
@@ -91,7 +92,7 @@ struct LeafHash {
   unsigned log_n;
   size_t salt_bytes;
   explicit LeafHash(const OracleTreeShape &s)
-      : tag(s.stored ? Domain::LEAF_STORED_MAIN : Domain::LEAF_MAIN, s.tree_number, s.stored ? s.parameters : s.run, s.width(), s.salt_bytes), log_n(s.log_n),
+      : tag(s.stored ? Domain::LEAF_STORED_MAIN : Domain::LEAF_MAIN, s.tree_number, s.stored ? s.parameters : s.run, s.width(), s.salt_bytes, s.allow_zero_salt), log_n(s.log_n),
         salt_bytes(s.salt_bytes) {}
   Digest operator()(u64 x, const F *column, size_t count, const u8 *salt) const {
     return leaf(tag, tree_index(log_n, x), column, count, salt, salt_bytes);
@@ -133,7 +134,7 @@ inline void write_opening(Writer &w, const OracleTreeShape &s, const PositionLis
               "opening: its pieces have not the sizes that shape and list ask for");
   for (size_t i = 0; i < list.size(); i++) {
     for (size_t j = 0; j < s.width(); j++) w.put(o.columns[i * s.width() + j]);
-    w.put_bytes(o.salts.data() + i * s.salt_bytes, s.salt_bytes);
+    if (s.salt_bytes > 0) w.put_bytes(o.salts.data() + i * s.salt_bytes, s.salt_bytes);
   }
   for (const Digest &d : o.given) w.put(d);
 }
@@ -152,9 +153,11 @@ inline void write_opening(Writer &w, const OracleTreeShape &s, const PositionLis
   for (size_t i = 0; i < list.size(); i++) {
     for (size_t j = 0; j < s.width(); j++)
       if (!r.get(o.columns[i * s.width() + j])) return false;
-    const u8 *q = r.take(s.salt_bytes);
-    if (!q) return false;
-    std::copy(q, q + s.salt_bytes, o.salts.begin() + i * s.salt_bytes);
+    if (s.salt_bytes > 0) {
+      const u8 *q = r.take(s.salt_bytes);
+      if (!q) return false;
+      std::copy(q, q + s.salt_bytes, o.salts.begin() + i * s.salt_bytes);
+    }
   }
   for (Digest &d : o.given)
     if (!r.get(d)) return false;
@@ -172,7 +175,8 @@ inline void write_opening(Writer &w, const OracleTreeShape &s, const PositionLis
   if (o.columns.size() != list.size() * s.width() || o.salts.size() != list.size() * s.salt_bytes) return false;
   const LeafHash leaf(s);
   std::vector<Digest> leaves(list.size());
-  for (size_t i = 0; i < list.size(); i++) leaves[i] = leaf(list[i], o.columns.data() + i * s.width(), s.width(), o.salts.data() + i * s.salt_bytes);
+  for (size_t i = 0; i < list.size(); i++)
+    leaves[i] = leaf(list[i], o.columns.data() + i * s.width(), s.width(), s.salt_bytes > 0 ? o.salts.data() + i * s.salt_bytes : nullptr);
   return tree_check(root, s.tree(), list, leaves, o.given, seen, clash);
 }
 
@@ -220,7 +224,7 @@ public:
     BLK_REQUIRE(s_.valid(), "oracle tree: not a shape");
     const size_t n = (size_t)1 << s_.log_n;
     salt_.resize(n * s_.salt_bytes); // a salt for each leaf
-    coins.bytes(salt_.data(), salt_.size());
+    if (!salt_.empty()) coins.bytes(salt_.data(), salt_.size());
     // No verifier can see whether each leaf has a salt of its own, or whether the salts are zeros: a
     // test must look at the prover's own salts and `coins`, as blocks/tests/hiding/salts_test.cpp does.
     leaves_.resize(n);
@@ -230,7 +234,7 @@ public:
   void set_leaf(u64 x, const F *column, size_t count) {
     BLK_REQUIRE(!tree_, "oracle tree: a leaf is set after the tree was finished");
     BLK_REQUIRE((x >> s_.log_n) == 0 && count == s_.width(), "oracle tree: not a leaf of this tree");
-    leaves_[x] = leaf_(x, column, count, salt_.data() + x * s_.salt_bytes);
+    leaves_[x] = leaf_(x, column, count, s_.salt_bytes ? salt_.data() + x * s_.salt_bytes : nullptr);
     set_[x] = true;
   }
   // Returns the root.
@@ -255,7 +259,8 @@ public:
       fetch(list[i], column);
       BLK_REQUIRE(column.size() == s_.width(), "oracle tree: a fetched column has not the leaf's size");
       o.columns.insert(o.columns.end(), column.begin(), column.end());
-      o.salts.insert(o.salts.end(), salt_.begin() + list[i] * s_.salt_bytes, salt_.begin() + (list[i] + 1) * s_.salt_bytes);
+      if (s_.salt_bytes)
+        o.salts.insert(o.salts.end(), salt_.begin() + list[i] * s_.salt_bytes, salt_.begin() + (list[i] + 1) * s_.salt_bytes);
     }
     o.given = tree_->open(list);
   }

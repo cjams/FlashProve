@@ -74,12 +74,16 @@ static_assert(DW == 8 && SLABR == 16 && SALTW == 2 * HF_SALT_SYMBOLS && 8 * HF_S
 // tree and start.
 struct TreeTags {
   blk::Tag leaf, vertex;
+  u32 salt_bytes;
   // configuration: the configuration digest. num: the tree's number, HF_NUM_F (0) for every weight
   // table. R: symbols per column. `blk::Tag` rejects an all-zero digest, num >= 2^16 and R >= 2^24
   // through BLK_REQUIRE (blocks/base.h), which ends the process.
-  TreeTags(const blk::Digest &configuration, u32 num, u32 R)
-      : leaf(blk::Domain::LEAF_STORED_MAIN, num, configuration, R, 8 * HF_SALT_SYMBOLS), vertex(blk::Domain::TREE_NODE, 0, configuration) {}
-  TreeTags(const u32 configuration[8], u32 num, u32 R) : TreeTags(as_digest(configuration), num, R) {} // HfTableParams::configuration
+  TreeTags(const blk::Digest &configuration, u32 num, u32 R, u32 salt_bytes_ = 8 * HF_SALT_SYMBOLS)
+      : leaf(blk::Domain::LEAF_STORED_MAIN, num, configuration, R, salt_bytes_, salt_bytes_ == 0),
+        vertex(blk::Domain::TREE_NODE, 0, configuration),
+        salt_bytes(salt_bytes_) {}
+  TreeTags(const u32 configuration[8], u32 num, u32 R, u32 salt_bytes_ = 8 * HF_SALT_SYMBOLS)
+      : TreeTags(as_digest(configuration), num, R, salt_bytes_) {} // HfTableParams::configuration
 
 private:
   static blk::Digest as_digest(const u32 w[8]) {
@@ -118,7 +122,8 @@ HD void chain_steps(u64 cv[TCL], u64 open[2], const u64 *sym, u64 stride, u32 b0
 // Writes the column's tree leaf to out, from its state after the last slab; cv is overwritten.
 // few: eight words, never null. They are hashed only if R = 8: they are then the column's symbols,
 // because such a column has no whole slab.
-HD void leaf_end(u32 *out, u64 cv[TCL], const u64 open[2], const u64 few[8], const u64 salt[HF_SALT_SYMBOLS], u32 R) {
+HD void leaf_end(u32 *out, u64 cv[TCL], const u64 open[2], const u64 few[8], const u64 salt[HF_SALT_SYMBOLS], u32 R,
+                 u32 salt_bytes = 8 * HF_SALT_SYMBOLS) {
   u64 m[SLABR];
   F2B_UNROLL
   for (int i = 0; i < SLABR; i++) { // every index is known to the compiler, so that m stays in registers
@@ -126,7 +131,7 @@ HD void leaf_end(u32 *out, u64 cv[TCL], const u64 open[2], const u64 few[8], con
     const u64 behind_few = i < 2 ? open[i & 1] : i < 10 ? few[i >= 2 && i < 10 ? i - 2 : 0] : i < 10 + HF_SALT_SYMBOLS ? salt[i >= 10 && i < 10 + HF_SALT_SYMBOLS ? i - 10 : 0] : 0;
     m[i] = R == 8 ? behind_few : behind_slabs;
   }
-  const blk::Digest d = blk::leaf_last(cv, m, (u32)blk::leaf_bytes(R, 8 * HF_SALT_SYMBOLS));
+  const blk::Digest d = blk::leaf_last(cv, m, (u32)blk::leaf_bytes(R, salt_bytes));
   F2B_UNROLL
   for (int i = 0; i < DW; i++) out[i] = d.w[i];
 }
@@ -172,9 +177,10 @@ HD void chain_leaf_thread(u32 *leaves, const u64 *state, u64 count, const hf_key
   for (int w = 0; w < TCL; w++) cv[w] = few[w] = state[w * count + j];
   if (R == 8) blk::leaf_begin(cv, tag);
   const u64 I = run_position(base, lrun, I0, j);
-  u64 salt[HF_SALT_SYMBOLS];
-  hf_salt5(key, I, salt);
-  leaf_end(leaves + j * DW, cv, open, few, salt, R); // few for every R: a choice between it and null at run time would keep the array in local memory
+  const u32 sb = (u32)tag.salt_bytes();
+  u64 salt[HF_SALT_SYMBOLS] = {};
+  if (sb > 0) hf_salt5(key, I, salt);
+  leaf_end(leaves + j * DW, cv, open, few, salt, R, sb); // few for every R: a choice between it and null at run time would keep the array in local memory
 }
 // Thread j < count: the tree leaf of column x = j mod 2^lrun of fibre a = j >> lrun, hashed in one
 // go, so no state is stored. A fibre is a run of 2^lrun adjacent columns (section 4). base[a]: the
@@ -193,11 +199,12 @@ HD void fibre_leaf_thread(u32 *heaps, u64 *salts, const u64 *sym, const hf_key32
     for (int w = 0; w < 8; w++) few[w] = column[w * stride];
   } else
     chain_steps(cv, open, column, stride, 0, R / SLABR);
-  u64 salt[HF_SALT_SYMBOLS];
-  hf_salt5(key, I, salt);
+  const u32 sb = (u32)tag.salt_bytes();
+  u64 salt[HF_SALT_SYMBOLS] = {};
+  if (sb > 0) hf_salt5(key, I, salt);
   F2B_UNROLL
   for (int i = 0; i < HF_SALT_SYMBOLS; i++) salts[HF_SALT_SYMBOLS * j + i] = salt[i];
-  leaf_end(heaps + ((a << (lrun + 1)) + ((u64)1 << lrun) + x) * DW, cv, open, few, salt, R);
+  leaf_end(heaps + ((a << (lrun + 1)) + ((u64)1 << lrun) + x) * DW, cv, open, few, salt, R, sb);
 }
 
 // ---- 2. Nodes ----
@@ -432,9 +439,13 @@ static inline std::vector<u64> fibres_taken(const hf_key32 *key, const uint8_t *
   CK(cudaMemcpyAsync(taken.data(), take, taken.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaMemcpyAsync(salts_home.data(), salts, salts_home.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));
-  salts_end = no_second_making ? (int)OWN_KEY_FILE : salts_own_test(key_again, salts_home.data(), (size_t)columns, [&](size_t j) {
-    return lists[fibres + (j >> s)] + (j & (((u64)1 << s) - 1));
-  });
+  if (tags.salt_bytes == 0) {
+    salts_end = OWN_GOOD;
+  } else {
+    salts_end = no_second_making ? (int)OWN_KEY_FILE : salts_own_test(key_again, salts_home.data(), (size_t)columns, [&](size_t j) {
+      return lists[fibres + (j >> s)] + (j & (((u64)1 << s) - 1));
+    });
+  }
   volatile u64 *wipe = salts_home.data(); // the salts of columns that are not shown are hidden
   for (size_t w = 0; w < salts_home.size(); w++) wipe[w] = 0;
   return taken;

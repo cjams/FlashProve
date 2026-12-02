@@ -45,7 +45,7 @@ inline int prove_wave(Prover &P, const Wave &w) {
     if (w.batch->slot[w.first + j].state != SlotState::Empty) at_place.push_back(&w.batch->slot[w.first + j]);
   const int n = (int)at_place.size(), groups = P.NGr, turns = (groups + 1) * n;
   if (!n) return 0;
-  if (P.mi_bank_mode || P.mi_jspace_slots > 0) P.mi_bank_prepass_wave(at_place);
+  if (P.mi_bank_mode || P.mi_jspace_slots > 0 || P.mi_tap_slots > 0) P.mi_bank_prepass_wave(at_place);
   for (int turn = 0; turn < turns; turn++) {
     const int g = turn / n, place = turn % n;
     const bool first_of_round = place == 0, last_of_round = place == n - 1;

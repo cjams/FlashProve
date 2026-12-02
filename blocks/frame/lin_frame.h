@@ -100,7 +100,7 @@ inline LinSized lin_sized(const Setting &s, const LinLines &L, const TableSize &
   // They do not depend on the numbers of positions.
   IndexShape &I = S.fold.index;
   I.code = Code{T.code.log_n, (size_t)T.code.ell, (size_t)T.code.r}, I.v = T.v, I.answers = s.samples;
-  I.salt_bytes = s.salt_bytes, I.distances = T.distances;
+  I.salt_bytes = s.salt_bytes, I.non_zk = s.non_zk, I.distances = T.distances;
   S.k_lo = L.k_lo, S.matrix_rows = L.matrix_rows;
   S.fold.rows_high = S.omega_rows_high = S.w_rows_high = L.rows_high;
   S.masks_ahead = L.masks_ahead, S.choice.masks_ride = L.masks_ride;

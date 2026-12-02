@@ -172,7 +172,8 @@ static int entry_make(const Committed &c, const LinkAnchor &anchor, const blk::C
     held[t].u_host = host[t].u, held[t].u_host_elements = host[t].u ? hf_side_u_elements(P) : 0;
   }
   // The columns of one weight table that may be opened in all: what a row's masks are to hide.
-  const uint64_t bears = blk::hiding_positions(S.table.code);
+  const bool non_zk = configured.parameters().non_zk;
+  const uint64_t bears = non_zk ? ~(uint64_t)0 : blk::hiding_positions(S.table.code);
   const std::string isk = c.O.isk;
   // The count's directory is opened relative to the descriptor that the run keeps of its secret
   // working directory (making::via(), hf_commit_making.h). So whoever renames that directory during

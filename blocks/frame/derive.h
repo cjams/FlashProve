@@ -59,6 +59,7 @@ inline Setting setting_of(const Parameters &p) {
   s.target = p.sec;
   s.samples = p.answers;
   s.salt_bytes = p.salt;
+  s.non_zk = p.non_zk;
   for (int k = 0; k < 5; ++k)
     for (int i = 0; i < 3; ++i) s.work[k][i] = p.work[k][i];
   return s;

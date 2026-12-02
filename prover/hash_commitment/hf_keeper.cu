@@ -263,7 +263,7 @@ void Unit::load_the_nodes() {
                      ends_at(file, half);
   if (file >= 0) ::close(file);
   const Clock::time_point read = Clock::now();
-  if (whole) ::hf::kept_rebuild(heap, W.P.ln, kept.s, ::hf::TreeTags(W.P.configuration, HF_NUM_F, (u32)W.P.R));
+  if (whole) ::hf::kept_rebuild(heap, W.P.ln, kept.s, ::hf::TreeTags(W.P.configuration, HF_NUM_F, (u32)W.P.R, (u32)W.P.salt_bytes));
   nodes_end = !whole ? NODES_FILE : memcmp(kept.root(), root, 4 * DW) ? NODES_ROOT : NODES_GOOD;
   loader_read = seconds(begun, read), loader_rebuild = seconds(read, Clock::now());
 }
@@ -346,7 +346,7 @@ int Unit::plan(const ::hf::HfShown &shown, size_t folded_row_bytes) {
   if (kept.s > P.ln - shown.c) return fprintf(stderr, "%s: the stored level %d lies above the top layer of an opening of %d columns\n", HF_STOP_KEEP_LEVEL, kept.s, shown.tcols), 2;
   // One opening by itself must not show more columns of a leaf table than a row has masks
   // [hc-mask-budget]. The caller counts the columns of all openings (HfKeeperHooks::count).
-  if (P.nm < (u64)shown.tcols) return fprintf(stderr, "%s: an opening would show more columns of the table than a row has masks\n", HF_STOP_MASK_BUDGET), 2;
+  if (!P.non_zk && P.nm < (u64)shown.tcols) return fprintf(stderr, "%s: an opening would show more columns of the table than a row has masks\n", HF_STOP_MASK_BUDGET), 2;
   mode = ::hf::HfOpen();  // `side` reads only its HfShown part (tcols, c) and `once`
   static_cast<::hf::HfShown &>(mode) = shown;
   // The GPU memory that the caller lends:

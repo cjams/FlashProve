@@ -108,7 +108,8 @@ struct TreeLay {
   std::vector<unsigned> tree, part;    // for each oracle message: its tree within the prover message, its part in that tree
   std::vector<OracleTreeShape> shapes; // for each tree (its number in the proof is still to be set)
 };
-inline TreeLay lay_trees(const Codes &codes, const std::vector<OracleNotice> &sent, size_t salt_bytes = 0 /* for counting trees */) {
+inline TreeLay lay_trees(const Codes &codes, const std::vector<OracleNotice> &sent, size_t salt_bytes = 0 /* for counting trees */,
+                         bool allow_zero_salt = false) {
   TreeLay lay;
   lay.tree.assign(sent.size(), 0), lay.part.assign(sent.size(), 0);
   std::vector<unsigned> leaf_class;
@@ -141,6 +142,7 @@ inline TreeLay lay_trees(const Codes &codes, const std::vector<OracleNotice> &se
   }
   for (OracleTreeShape &t : lay.shapes) {
     t.salt_bytes = salt_bytes;
+    t.allow_zero_salt = allow_zero_salt;
     if (!t.has_main()) t.log_n = t.log_n_zk;
     BLK_REQUIRE(!t.has_mask() || t.log_n_zk <= t.log_n, "trees: mask rows longer than the main rows above them");
   }
@@ -202,8 +204,8 @@ public:
   };
   // run: Rounds::run() of the chain that sends the roots; a new tree's leaf hashes start from it.
   // configuration: a hash of the public configuration files; inner vertices' hashes start from it.
-  TreeBook(size_t salt_bytes, const Digest &run, const Digest &configuration)
-      : salt_bytes_(salt_bytes), run_(run), configuration_(configuration) {}
+  TreeBook(size_t salt_bytes, const Digest &run, const Digest &configuration, bool non_zk = false)
+      : salt_bytes_(salt_bytes), non_zk_(non_zk), run_(run), configuration_(configuration) {}
   // Move-only, like its context: a copy would share the counts of what has been opened.
   TreeBook(const TreeBook &) = delete;
   TreeBook &operator=(const TreeBook &) = delete;
@@ -215,6 +217,7 @@ public:
   // Continues on a later chain: existing trees keep their `run`, new ones take the later chain's.
   void goes_on(const Digest &run) { run_ = run; }
   size_t salt_bytes() const { return salt_bytes_; }
+  bool non_zk() const { return non_zk_; }
   // Makes tree t, just created by enter(), the tree `from` that another chain of this session has
   // sent: t takes `from`'s shape (with its number and `run`), root and shared counts.
   // A leaf is opened whole, so a tree is adopted with all its parts: a part unknown to this
@@ -252,7 +255,7 @@ public:
   // Adds the oracle messages of one prover message to the statement and creates their trees, still
   // without roots (set_root()). Returns the number of the first new tree.
   u32 enter(Statement &st, const std::vector<OracleNotice> &sent, std::vector<OracleId> &ids) {
-    const TreeLay lay = lay_trees(st.codes(), sent, salt_bytes_);
+    const TreeLay lay = lay_trees(st.codes(), sent, salt_bytes_, non_zk_);
     const u32 first = (u32)trees_.size();
     for (const OracleTreeShape &s : lay.shapes) {
       trees_.emplace_back();
@@ -326,6 +329,7 @@ public:
 
 private:
   size_t salt_bytes_;
+  bool non_zk_ = false;
   Digest run_, configuration_;
   std::vector<Tree> trees_;
   std::vector<Place> place_;
@@ -374,7 +378,7 @@ struct ProverContext {
   std::vector<OpenedBytes> opened_bytes; // sizes of the openings written so far; nothing reads it
 
   ProverContext(const Public<Codes> &codes, ProverRounds &c, Engine &e, Coins &k)
-      : st(Statement(c.get(codes))), ch(c), engine(e), coins(k), book(c.plan()->set.salt_bytes, c.run(), c.configuration()) {}
+      : st(Statement(c.get(codes))), ch(c), engine(e), coins(k), book(c.plan()->set.salt_bytes, c.run(), c.configuration(), c.plan()->set.non_zk) {}
   // Continues on a later chain: statement, trees and tables move; `pads` is not carried over.
   ProverContext(ProverContext &&earlier, ProverRounds &later)
       : st(std::move(earlier.st)), ch(later), engine(earlier.engine), coins(earlier.coins), book(std::move(earlier.book)),
@@ -470,10 +474,12 @@ inline void open_oracles(ProverContext &P, const std::vector<OracleId> &ids, con
       const OracleShape &s = P.st.oracle(o).shape;
       P.behind[o].opened += own.size(); // in this context only; tests read it
       P.behind[o].lists++;
-      BLK_REQUIRE(!s.main_rows || *t.positions <= hiding_positions(P.st.codes().base[s.code]),
-                  "open: main rows are opened at more positions than their random tail hides");
-      BLK_REQUIRE(!s.mask_rows || *t.positions <= hiding_positions(P.st.codes().mask[s.mask_code]),
-                  "open: mask rows are opened at more positions than their random tail hides");
+      if (!P.book.non_zk()) {
+        BLK_REQUIRE(!s.main_rows || *t.positions <= hiding_positions(P.st.codes().base[s.code]),
+                    "open: main rows are opened at more positions than their random tail hides");
+        BLK_REQUIRE(!s.mask_rows || *t.positions <= hiding_positions(P.st.codes().mask[s.mask_code]),
+                    "open: mask rows are opened at more positions than their random tail hides");
+      }
       BLK_REQUIRE_NAMED(!s.mask_rows || not_as_drawn(P, o) == 0, "own-test-mask-rows",
                         "internal error (own-test-mask-rows): values of the mask rows of a message that is about to be opened, or of their random tail, are not the random values that were drawn for them. The program or the machine has a fault; nothing of this run may be used");
     }
@@ -524,7 +530,7 @@ struct VerifierContext {
   }
 
   VerifierContext(const Public<Codes> &codes, VerifierRounds &c)
-      : st(Statement(c.get(codes))), ch(c), book(c.plan()->set.salt_bytes, c.run(), c.configuration()) {
+      : st(Statement(c.get(codes))), ch(c), book(c.plan()->set.salt_bytes, c.run(), c.configuration(), c.plan()->set.non_zk) {
     st.has_no_engine();
   }
   VerifierContext(VerifierContext &&earlier, VerifierRounds &later) : st(std::move(earlier.st)), ch(later), book(std::move(earlier.book)) {

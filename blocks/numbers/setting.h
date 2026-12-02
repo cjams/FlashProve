@@ -96,6 +96,7 @@ struct Setting {
   bool saved_coefficient = true;
   // Row ZERO must stay 0: a SEAL round would take its bits (Plan::close() then ends the process).
   unsigned work[6][3] = {};         // bits of proof of work by ErrorKind and Scope
+  bool non_zk = false;              // true when policy.txt sets non_zk 1 (soundness-only mode: r=0, salt 0 allowed)
 
   Big card_E() const { return Big::pow(p, degree); }
   unsigned work_of(ErrorKind k, Scope s) const { return work[(int)k][(int)s]; }

@@ -69,7 +69,8 @@ struct Prover {
   int isk_keep = 0;
   std::string isk_ranges; // isk.txt's line ranges, or empty; compared with `parameters_hash_words`
   // Nothing authenticates isk.txt's line "seed test"; only a test build accepts it.
-  bool isk_test_seed = false; // isk.txt has that line
+  bool isk_test_seed = false;   // isk.txt has "seed test"
+  bool isk_non_zk_seed = false; // isk.txt has "seed non-zk"
   // For the tools in prover/tests/tools that run the set-up steps and prove nothing: they set this
   // before read_inputs(); cp_prove never does. If true, begin_the_batch_on_a_leaf() exits.
   bool makes_no_response = false;
@@ -285,9 +286,14 @@ struct Prover {
   bool mi_jspace_corrupt = false;
   std::vector<mi::MIJSpaceBasis> mi_jspace_bases;
   std::vector<T *> mi_jspace_w_devs;
+  unsigned mi_tap_slots = 0;
+  bool mi_tap_corrupt = false;
+  std::vector<mi::MITapBasis> mi_tap_bases;
+  std::vector<T *> mi_tap_w_devs;
   void prove_mi_link(int g);
   void mi_bank_prepass_wave(const std::vector<Slot *> &at_place);
   void mi_prepare_jspace_request(Slot &s);
+  void mi_prepare_tap_request(Slot &s);
   void prove_mi_bank_link(Slot &s);
   int lNI = 0;
   int H = 0;

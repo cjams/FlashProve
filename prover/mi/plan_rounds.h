@@ -23,6 +23,13 @@
 //        canonical FPJS/FPJC digests, derives Fiat-Shamir gamma_s in E per slot from finalized
 //        requestH digest, and appends J fixed linear-claim slots to every layer group G_g (0 extra
 //        bytes and 0 foreign array terms in G_g's proof).
+//   4. Model-agnostic unified linear tap (`mi_linear_tap <S>` in policy.txt, S in 1..16):
+//        Composable with any of the above or standalone. Supports DENSE (stacked probes + J++ SVD +
+//        custom linear projections) and SPARSE_INDICES (Goodfire-style sparse neuron taps) across
+//        logical activation sites (0: a in UD|z, 1: m in UD|z, 2: o in Uq|z; 3/4: s/u reserved for
+//        future short-table MLP sites). Commits canonical FPLT/FPLC digests into requestH via
+//        "FPLINTAP" || u32(S) || S * 108B, derives gamma_s via "FPLTGAMMA", and appends S fixed
+//        linear-claim slots to every layer group G_g (0 extra bytes and 0 foreign array terms).
 #pragma once
 
 #include <cstdint>
@@ -32,6 +39,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include "base.h"
@@ -105,6 +113,90 @@ static constexpr u64 MI_JSPACE_COORDS_HASH_IDX = 0x46504a430001ull;  // "FPJC\0\
 static constexpr u64 MI_JSPACE_REQ_HASH_IDX = 0x46504a520001ull;     // "FPJR\0\1"
 static constexpr u64 MI_JSPACE_GAMMA_HASH_IDX = 0x46504a470001ull;   // "FPJG\0\1"
 
+// MI_LINEAR_TAP (model-agnostic unified linear tap: dense stacked probes+J++ & sparse neuron taps):
+static constexpr unsigned MI_TAP_MAX_SLOTS = 16;                     // max slots S in mi_linear_tap <S>
+static constexpr uint32_t MI_TAP_MAX_ROWS = 1024;                    // max rows R per slot
+static constexpr unsigned MI_TAP_MAX_LT = 12;                        // max log2(T) -> T <= 4096
+static constexpr uint32_t MI_TAP_MAX_T = 4096;                       // max sequence length T
+static constexpr uint32_t MI_TAP_MAX_DIM = 32768;                    // max site_dim D
+static constexpr uint32_t MI_TAP_MAX_ABS_V = 32767;                  // max |V_tilde_{m,j}| (16-bit signed)
+static constexpr uint32_t MI_TAP_MAX_ABS_WIRE = 32767;               // max |wire_{t,j}|
+static constexpr uint64_t MI_TAP_MAX_BMAX = (1ull << 48);            // max B_max = site_dim * max_abs_v * max_abs_wire
+static constexpr uint64_t MI_TAP_MAX_FPLT_BYTES =
+    36ull + 5ull * (uint64_t)MI_TAP_MAX_ROWS + 4ull * (uint64_t)MI_TAP_MAX_ROWS * (uint64_t)MI_TAP_MAX_DIM;
+static constexpr uint64_t MI_TAP_MAX_FPLC_BYTES =
+    12ull + (uint64_t)MI_TAP_MAX_SLOTS * (76ull + 8ull * (uint64_t)MI_TAP_MAX_T * (uint64_t)MI_TAP_MAX_ROWS);
+
+// Domain-separated BLAKE2b hash indices for MI_LINEAR_TAP under blk::Domain::STATEMENT (all < 2^63):
+static constexpr u64 MI_TAP_BASIS_HASH_IDX = 0x46504c540001ull;      // "FPLT\0\1"
+static constexpr u64 MI_TAP_COORDS_HASH_IDX = 0x46504c430001ull;     // "FPLC\0\1"
+static constexpr u64 MI_TAP_GAMMA_HASH_IDX = 0x46504c470001ull;      // "FPLG\0\1"
+
+enum MITapSite : uint32_t {
+  MI_SITE_RESID_ATTN_IN = 0,  // a in UD|z (ad@zt), dim = d, max_abs_wire = 2047
+  MI_SITE_RESID_MLP_IN = 1,   // m in UD|z (ad@zt), dim = d, max_abs_wire = 2047
+  MI_SITE_ATTN_OUT = 2,       // o in Uq|z (qa@zt), dim = d, max_abs_wire = 2047
+  MI_SITE_MLP_GATE_SILU = 3,  // s in UF (long table only), dim = f, max_abs_wire = 4095
+  MI_SITE_MLP_UP = 4,         // u in UF (long table only), dim = f, max_abs_wire = 4095
+};
+static constexpr uint32_t MI_SITE_COUNT = 5;
+
+enum MITapRepr : uint32_t {
+  MI_TAP_REPR_DENSE = 0,
+  MI_TAP_REPR_SPARSE_INDICES = 1,
+};
+
+enum MITapRowKind : uint8_t {
+  MI_TAP_ROW_PROBE = 0,
+  MI_TAP_ROW_JPP_SVD = 1,
+  MI_TAP_ROW_NEURON = 2,
+  MI_TAP_ROW_CUSTOM = 3,
+};
+
+struct MITapSiteInfo {
+  uint32_t site_id = 0;
+  const char *name = "";
+  uint32_t site_dim = 0;
+  uint32_t default_max_abs_wire = 0;
+  bool wired_in_g = false;
+};
+
+// Resolves a logical site_id against model dimensions (d, f, dq = H*dh) and short-table availability.
+// Sites 0 (a), 1 (m) live in UD|z (ad@zt, dim=d); site 2 (o) lives in Uq|z (qa@zt, dim=dq) when has_qa_short is true.
+// When model_dq == 0, defaults to model_d for callers with d == dq.
+// Sites 3 (s) and 4 (u) live in UF (long-point only, not at short point zt_g), so wired_in_g == false.
+inline bool mi_resolve_site(uint32_t site_id, uint32_t model_d, uint32_t model_f, bool has_qa_short,
+                            MITapSiteInfo &out, std::string &err, uint32_t model_dq = 0) {
+  out = MITapSiteInfo{};
+  switch (site_id) {
+    case MI_SITE_RESID_ATTN_IN:
+      out = {MI_SITE_RESID_ATTN_IN, "a", model_d, 2047u, true};
+      return true;
+    case MI_SITE_RESID_MLP_IN:
+      out = {MI_SITE_RESID_MLP_IN, "m", model_d, 2047u, true};
+      return true;
+    case MI_SITE_ATTN_OUT: {
+      const uint32_t dq = (model_dq != 0) ? model_dq : model_d;
+      out = {MI_SITE_ATTN_OUT, "o", dq, 2047u, has_qa_short};
+      return true;
+    }
+    case MI_SITE_MLP_GATE_SILU:
+      out = {MI_SITE_MLP_GATE_SILU, "s", model_f, 4095u, false};
+      return true;
+    case MI_SITE_MLP_UP:
+      out = {MI_SITE_MLP_UP, "u", model_f, 4095u, false};
+      return true;
+    default:
+      err = "MI_LINEAR_TAP: unknown site_id (" + std::to_string(site_id) + ", valid range 0..4)";
+      return false;
+  }
+}
+
+inline bool mi_resolve_site(uint32_t site_id, uint32_t model_d, uint32_t model_f, MITapSiteInfo &out,
+                            std::string &err, uint32_t model_dq = 0) {
+  return mi_resolve_site(site_id, model_d, model_f, true, out, err, model_dq);
+}
+
 // Compile-time invariants backing the integer no-overflow / no-wrap proof:
 //   - |s_t| <= 2^35 (checked at runtime via d * MI_MAX_ABS_V * 2047 <= 2^35)
 //   - |tau| <= MI_MAX_ABS_TAU <= 2^35
@@ -120,6 +212,55 @@ static_assert((uint64_t(MI_MAX_T) * ((1ull << 35) + (uint64_t)MI_MAX_ABS_TAU)) <
 static_assert((1ull << MI_MEAN_BITS) < P, "2^MI_MEAN_BITS must be strictly less than field modulus P");
 static_assert(MI_JSPACE_MAX_BMAX <= (UINT64_MAX / 2ull), "2 * MI_JSPACE_MAX_BMAX must not overflow uint64_t");
 static_assert(2ull * MI_JSPACE_MAX_BMAX < P, "2 * MI_JSPACE_MAX_BMAX must be strictly less than blk::P");
+static_assert((1ull << MI_TAP_MAX_LT) == MI_TAP_MAX_T, "MI_TAP_MAX_T must equal 2^MI_TAP_MAX_LT");
+static_assert(MI_TAP_MAX_BMAX <= (UINT64_MAX / 2ull), "2 * MI_TAP_MAX_BMAX must not overflow uint64_t");
+static_assert(2ull * MI_TAP_MAX_BMAX < P, "2 * MI_TAP_MAX_BMAX must be strictly less than blk::P");
+
+// Overflow-safe runtime no-wrap guard for MI_LINEAR_TAP.
+inline bool mi_tap_check_no_overflow(uint32_t site_dim, uint32_t T, uint32_t rows, uint32_t max_abs_v,
+                                     uint32_t max_abs_wire, std::string &err) {
+  if (site_dim < 1 || site_dim > MI_TAP_MAX_DIM) {
+    err = "MI_LINEAR_TAP overflow guard: site_dim = " + std::to_string(site_dim) + " out of supported range [1, " +
+          std::to_string(MI_TAP_MAX_DIM) + "]";
+    return false;
+  }
+  if (T < 2 || T > MI_TAP_MAX_T) {
+    err = "MI_LINEAR_TAP overflow guard: sequence length T = " + std::to_string(T) + " out of supported range [2, " +
+          std::to_string(MI_TAP_MAX_T) + "]";
+    return false;
+  }
+  if (rows < 1 || rows > MI_TAP_MAX_ROWS) {
+    err = "MI_LINEAR_TAP overflow guard: rows = " + std::to_string(rows) + " out of supported range [1, " +
+          std::to_string(MI_TAP_MAX_ROWS) + "]";
+    return false;
+  }
+  if (max_abs_v < 1 || max_abs_v > MI_TAP_MAX_ABS_V) {
+    err = "MI_LINEAR_TAP overflow guard: max_abs_v = " + std::to_string(max_abs_v) + " out of supported range [1, " +
+          std::to_string(MI_TAP_MAX_ABS_V) + "]";
+    return false;
+  }
+  if (max_abs_wire < 1 || max_abs_wire > MI_TAP_MAX_ABS_WIRE) {
+    err = "MI_LINEAR_TAP overflow guard: max_abs_wire = " + std::to_string(max_abs_wire) +
+          " out of supported range [1, " + std::to_string(MI_TAP_MAX_ABS_WIRE) + "]";
+    return false;
+  }
+  const unsigned __int128 bmax =
+      (unsigned __int128)site_dim * (unsigned __int128)max_abs_v * (unsigned __int128)max_abs_wire;
+  if (bmax > (unsigned __int128)MI_TAP_MAX_BMAX) {
+    err = "MI_LINEAR_TAP overflow guard: B_max = site_dim * max_abs_v * max_abs_wire exceeds MI_TAP_MAX_BMAX (" +
+          std::to_string(MI_TAP_MAX_BMAX) + ")";
+    return false;
+  }
+  return true;
+}
+
+inline uint64_t mi_tap_bmax(uint32_t site_dim, uint32_t max_abs_v, uint32_t max_abs_wire) {
+  return (uint64_t)site_dim * (uint64_t)max_abs_v * (uint64_t)max_abs_wire;
+}
+
+inline bool mi_is_valid_tap_slots(unsigned s) {
+  return s >= 1 && s <= MI_TAP_MAX_SLOTS;
+}
 
 // Explicit runtime no-overflow guard for MI_JSPACE.
 inline bool mi_jspace_check_no_overflow(uint32_t d, uint32_t T, uint32_t rank, uint32_t max_abs_v, std::string &err) {
@@ -262,6 +403,48 @@ struct MIJSpaceSlot {
   Digest C_digest{};       // Hasher(Domain::STATEMENT, MI_JSPACE_COORDS_HASH_IDX) over exact 8*T*rank LE bytes (0 if inactive)
 };
 
+struct MITapBasis {
+  uint32_t layer = 0;
+  uint32_t site_id = 0;        // MITapSite (0..4)
+  uint32_t repr_kind = 0;      // MITapRepr (0 = DENSE, 1 = SPARSE_INDICES)
+  uint32_t site_dim = 0;       // D (1..32768)
+  uint32_t rows = 0;           // R (1..1024)
+  uint32_t max_abs_v = 0;      // 1..32767 (== 1 for SPARSE_INDICES)
+  uint32_t max_abs_wire = 0;   // 1..32767
+  std::vector<uint8_t> row_kinds;   // length R, each in 0..3 (MITapRowKind)
+  std::vector<float> row_scales;    // length R
+  std::vector<int32_t> V_tilde;     // length R * site_dim when DENSE, empty when SPARSE_INDICES
+  std::vector<uint32_t> indices;    // length R strictly increasing (< site_dim) when SPARSE_INDICES, empty when DENSE
+  Digest digest{};                  // Hasher(Domain::STATEMENT, MI_TAP_BASIS_HASH_IDX) over exact canonical FPLT bytes
+};
+
+struct MITapCoordsSlot {
+  bool active = false;
+  uint32_t layer = 0;
+  uint32_t site_id = 0;
+  uint32_t repr_kind = 0;
+  uint32_t site_dim = 0;
+  uint32_t rows = 0;
+  uint32_t T = 0;
+  uint32_t t_start = 0;
+  uint32_t t_end = 0;
+  uint32_t max_abs_v = 0;
+  uint32_t max_abs_wire = 0;
+  Digest basis_digest{};
+  std::vector<int64_t> C;  // length T * rows when active (row-major t*rows + m)
+  Digest C_digest{};       // Hasher(Domain::STATEMENT, MI_TAP_COORDS_HASH_IDX) over exact 8*T*rows LE bytes (0 if inactive)
+};
+
+struct MITapSlot {
+  bool active = false;
+  uint32_t T = 0;
+  uint32_t t_start = 0;
+  uint32_t t_end = 0;
+  MITapBasis basis;
+  std::vector<int64_t> C;  // length T * rows when active (row-major t*rows + m)
+  Digest C_digest{};       // Hasher(Domain::STATEMENT, MI_TAP_COORDS_HASH_IDX) over exact 8*T*rows LE bytes (0 if inactive)
+};
+
 struct MIRequestConfig {
   bool enabled = false;    // true when policy.txt sets mi_layer or mi_bank
   bool bank_mode = false;  // true when policy.txt sets mi_bank <P>
@@ -272,6 +455,8 @@ struct MIRequestConfig {
   std::vector<MISlot> slots;
   unsigned jspace_slots_policy = 0;        // 0..MI_JSPACE_MAX_SLOTS from policy.txt mi_jspace <J>
   std::vector<MIJSpaceSlot> jspace_slots;  // length jspace_slots_policy
+  unsigned tap_slots_policy = 0;           // 0..MI_TAP_MAX_SLOTS from policy.txt mi_linear_tap <S>
+  std::vector<MITapSlot> tap_slots;        // length tap_slots_policy
 };
 
 inline Digest mi_compute_direction_digest(const std::vector<int32_t> &v) {
@@ -853,6 +1038,556 @@ inline bool mi_jspace_attach_coords(const std::vector<MIJSpaceBasis> &bases,
   return true;
 }
 
+// ---- MI_LINEAR_TAP digests, FPLT/FPLC binary I/O, and Fiat-Shamir gamma derivation ----
+
+inline Digest mi_compute_tap_basis_digest(const u8 *raw, size_t len) {
+  Hasher h(Tag(Domain::STATEMENT), MI_TAP_BASIS_HASH_IDX);
+  if (len > 0) h.push(raw, len);
+  return h.finish();
+}
+
+inline std::vector<u8> mi_tap_basis_serialize(const MITapBasis &b) {
+  BLK_REQUIRE(b.site_id < MI_SITE_COUNT, "MI_LINEAR_TAP: invalid site_id");
+  BLK_REQUIRE(b.repr_kind == MI_TAP_REPR_DENSE || b.repr_kind == MI_TAP_REPR_SPARSE_INDICES,
+              "MI_LINEAR_TAP: invalid repr_kind");
+  BLK_REQUIRE(b.repr_kind != MI_TAP_REPR_SPARSE_INDICES || b.max_abs_v == 1u,
+              "MI_LINEAR_TAP: SPARSE_INDICES requires max_abs_v == 1");
+  std::string ov_err;
+  BLK_REQUIRE(mi_tap_check_no_overflow(b.site_dim, 2u, b.rows, b.max_abs_v, b.max_abs_wire, ov_err),
+              "MI_LINEAR_TAP: invalid basis bounds");
+  BLK_REQUIRE(b.row_kinds.size() == (size_t)b.rows, "MI_LINEAR_TAP: row_kinds size mismatch");
+  BLK_REQUIRE(b.row_scales.size() == (size_t)b.rows, "MI_LINEAR_TAP: row_scales size mismatch");
+  for (uint8_t rk : b.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_LINEAR_TAP: invalid row_kind");
+  const size_t payload_bytes =
+      b.repr_kind == MI_TAP_REPR_DENSE ? 4 * (size_t)b.rows * (size_t)b.site_dim : 4 * (size_t)b.rows;
+  if (b.repr_kind == MI_TAP_REPR_DENSE) {
+    BLK_REQUIRE(b.V_tilde.size() == (size_t)b.rows * (size_t)b.site_dim, "MI_LINEAR_TAP: V_tilde size mismatch");
+  } else {
+    BLK_REQUIRE(b.indices.size() == (size_t)b.rows, "MI_LINEAR_TAP: indices size mismatch");
+  }
+  const size_t total = 36 + 5 * (size_t)b.rows + payload_bytes;
+  std::vector<u8> out(total, 0);
+  auto put32 = [&](size_t off, uint32_t x) {
+    for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  out[0] = 'F';
+  out[1] = 'P';
+  out[2] = 'L';
+  out[3] = 'T';
+  put32(4, 1u);
+  put32(8, b.layer);
+  put32(12, b.site_id);
+  put32(16, b.repr_kind);
+  put32(20, b.site_dim);
+  put32(24, b.rows);
+  put32(28, b.max_abs_v);
+  put32(32, b.max_abs_wire);
+  size_t pos = 36;
+  for (uint32_t m = 0; m < b.rows; m++) out[pos++] = b.row_kinds[m];
+  for (uint32_t m = 0; m < b.rows; m++) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &b.row_scales[m], 4);
+    put32(pos, bits);
+    pos += 4;
+  }
+  if (b.repr_kind == MI_TAP_REPR_DENSE) {
+    for (size_t k = 0; k < b.V_tilde.size(); k++) {
+      const int64_t v = (int64_t)b.V_tilde[k];
+      BLK_REQUIRE(v >= -(int64_t)b.max_abs_v && v <= (int64_t)b.max_abs_v,
+                  "MI_LINEAR_TAP: V_tilde entry exceeds max_abs_v");
+      put32(pos, (uint32_t)b.V_tilde[k]);
+      pos += 4;
+    }
+  } else {
+    for (uint32_t m = 0; m < b.rows; m++) {
+      BLK_REQUIRE(b.indices[m] < b.site_dim, "MI_LINEAR_TAP: sparse index >= site_dim");
+      BLK_REQUIRE(m == 0 || b.indices[m] > b.indices[m - 1],
+                  "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+      put32(pos, b.indices[m]);
+      pos += 4;
+    }
+  }
+  return out;
+}
+
+inline Digest mi_compute_tap_basis_digest(const MITapBasis &b) {
+  const std::vector<u8> raw = mi_tap_basis_serialize(b);
+  return mi_compute_tap_basis_digest(raw.data(), raw.size());
+}
+
+inline Digest mi_compute_tap_coords_digest(const std::vector<int64_t> &C) {
+  if (C.empty()) return Digest{};
+  Hasher h(Tag(Domain::STATEMENT), MI_TAP_COORDS_HASH_IDX);
+  for (int64_t c : C) h.push_u64((u64)c);
+  return h.finish();
+}
+
+// Parses FPLT (.tapbasis):
+//   "FPLT" (4B) | u32 ver==1 | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim |
+//   u32 rows R | u32 max_abs_v | u32 max_abs_wire | u8 row_kinds[R] | f32 row_scales[R] |
+//   payload (i32[R * site_dim] if DENSE, u32[R] strictly increasing if SPARSE_INDICES).
+// If expected_site_dim > 0, enforces site_dim == expected_site_dim.
+// If num_layers > 0, enforces layer < num_layers.
+inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, uint32_t expected_site_dim,
+                               MITapBasis &out, std::string &err) {
+  if (len < 36) {
+    err = "truncated FPLT tap basis header";
+    return false;
+  }
+  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'L' || raw[3] != 'T') {
+    err = "invalid FPLT magic (expected 'FPLT')";
+    return false;
+  }
+  auto rd32 = [&](size_t off) -> uint32_t {
+    return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) |
+           ((uint32_t)raw[off + 3] << 24);
+  };
+  const uint32_t ver = rd32(4);
+  const uint32_t layer = rd32(8);
+  const uint32_t site_id = rd32(12);
+  const uint32_t repr_kind = rd32(16);
+  const uint32_t site_dim = rd32(20);
+  const uint32_t rows = rd32(24);
+  const uint32_t max_abs_v = rd32(28);
+  const uint32_t max_abs_wire = rd32(32);
+  if (ver != 1) {
+    err = "unsupported FPLT version: " + std::to_string(ver);
+    return false;
+  }
+  if (num_layers > 0 && layer >= num_layers) {
+    err = "FPLT layer (" + std::to_string(layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
+    return false;
+  }
+  if (site_id >= MI_SITE_COUNT) {
+    err = "FPLT invalid site_id (" + std::to_string(site_id) + ", valid range 0..4)";
+    return false;
+  }
+  if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE_INDICES) {
+    err = "FPLT invalid repr_kind (" + std::to_string(repr_kind) + ")";
+    return false;
+  }
+  if (repr_kind == MI_TAP_REPR_SPARSE_INDICES && max_abs_v != 1u) {
+    err = "FPLT SPARSE_INDICES requires max_abs_v == 1 (got " + std::to_string(max_abs_v) + ")";
+    return false;
+  }
+  if (expected_site_dim > 0 && site_dim != expected_site_dim) {
+    err = "FPLT site_dim (" + std::to_string(site_dim) + ") != expected (" + std::to_string(expected_site_dim) + ")";
+    return false;
+  }
+  if (!mi_tap_check_no_overflow(site_dim, 2u, rows, max_abs_v, max_abs_wire, err)) return false;
+  const uint64_t payload_bytes =
+      repr_kind == MI_TAP_REPR_DENSE ? 4ull * (uint64_t)rows * (uint64_t)site_dim : 4ull * (uint64_t)rows;
+  const uint64_t expected_bytes = 36ull + 5ull * (uint64_t)rows + payload_bytes;
+  if ((uint64_t)len != expected_bytes) {
+    err = "FPLT file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
+    return false;
+  }
+  out = MITapBasis{};
+  out.layer = layer;
+  out.site_id = site_id;
+  out.repr_kind = repr_kind;
+  out.site_dim = site_dim;
+  out.rows = rows;
+  out.max_abs_v = max_abs_v;
+  out.max_abs_wire = max_abs_wire;
+  out.row_kinds.resize(rows);
+  size_t pos = 36;
+  for (uint32_t m = 0; m < rows; m++) {
+    const uint8_t rk = raw[pos++];
+    if (rk > MI_TAP_ROW_CUSTOM) {
+      err = "FPLT invalid row_kind (" + std::to_string(rk) + ") at row " + std::to_string(m);
+      return false;
+    }
+    out.row_kinds[m] = rk;
+  }
+  out.row_scales.resize(rows);
+  for (uint32_t m = 0; m < rows; m++) {
+    const uint32_t bits = rd32(pos);
+    std::memcpy(&out.row_scales[m], &bits, 4);
+    pos += 4;
+  }
+  if (repr_kind == MI_TAP_REPR_DENSE) {
+    const size_t n_v = (size_t)rows * (size_t)site_dim;
+    out.V_tilde.resize(n_v);
+    for (size_t k = 0; k < n_v; k++) {
+      const int32_t x = (int32_t)rd32(pos);
+      const int64_t x64 = (int64_t)x;
+      if (x64 < -(int64_t)max_abs_v || x64 > (int64_t)max_abs_v) {
+        err = "FPLT V_tilde entry (" + std::to_string(x64) + ") exceeds max_abs_v (" + std::to_string(max_abs_v) + ")";
+        return false;
+      }
+      out.V_tilde[k] = x;
+      pos += 4;
+    }
+  } else {
+    out.indices.resize(rows);
+    for (uint32_t m = 0; m < rows; m++) {
+      const uint32_t idx = rd32(pos);
+      if (idx >= site_dim) {
+        err = "FPLT sparse index (" + std::to_string(idx) + ") >= site_dim (" + std::to_string(site_dim) + ")";
+        return false;
+      }
+      if (m > 0 && idx <= out.indices[m - 1]) {
+        err = "FPLT sparse indices must be strictly increasing (at row " + std::to_string(m) + ")";
+        return false;
+      }
+      out.indices[m] = idx;
+      pos += 4;
+    }
+  }
+  out.digest = mi_compute_tap_basis_digest(raw, len);
+  return true;
+}
+
+inline bool mi_read_regular_file_capped(const std::string &path, uint64_t max_bytes, const char *label,
+                                        std::vector<u8> &out, std::string &err) {
+  out.clear();
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) {
+    err = std::string("cannot stat ") + label + ": " + path;
+    return false;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    err = std::string(label) + " is not a regular file: " + path;
+    return false;
+  }
+  if (st.st_size <= 0) {
+    err = std::string("empty ") + label + ": " + path;
+    return false;
+  }
+  if ((uint64_t)st.st_size > max_bytes) {
+    err = std::string(label) + " exceeds maximum legal size (" + std::to_string(max_bytes) + " bytes): " + path;
+    return false;
+  }
+  FILE *f = std::fopen(path.c_str(), "rb");
+  if (!f) {
+    err = std::string("cannot open ") + label + ": " + path;
+    return false;
+  }
+  struct stat fst;
+  if (fstat(fileno(f), &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_size <= 0 || (uint64_t)fst.st_size > max_bytes) {
+    std::fclose(f);
+    err = std::string(label) + " changed or exceeds legal size: " + path;
+    return false;
+  }
+  const size_t sz = (size_t)fst.st_size;
+  out.resize(sz);
+  const size_t nread = std::fread(out.data(), 1, sz, f);
+  const int eof_extra = std::fgetc(f);
+  std::fclose(f);
+  if (nread != sz || eof_extra != EOF) {
+    out.clear();
+    err = std::string("failed reading ") + label + ": " + path;
+    return false;
+  }
+  return true;
+}
+
+inline bool mi_tap_basis_read(const std::string &path, uint32_t num_layers, uint32_t expected_site_dim,
+                              MITapBasis &out, std::string &err) {
+  uint64_t max_bytes = MI_TAP_MAX_FPLT_BYTES;
+  if (expected_site_dim > 0 && expected_site_dim <= MI_TAP_MAX_DIM) {
+    const uint64_t for_dim = 36ull + 5ull * (uint64_t)MI_TAP_MAX_ROWS +
+                             4ull * (uint64_t)MI_TAP_MAX_ROWS * (uint64_t)expected_site_dim;
+    if (for_dim < max_bytes) max_bytes = for_dim;
+  }
+  std::vector<u8> raw;
+  if (!mi_read_regular_file_capped(path, max_bytes, "FPLT tap basis file", raw, err)) return false;
+  return mi_tap_basis_parse(raw.data(), raw.size(), num_layers, expected_site_dim, out, err);
+}
+
+inline bool mi_tap_basis_write(const std::string &path, const MITapBasis &b, std::string &err) {
+  const std::vector<u8> raw = mi_tap_basis_serialize(b);
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) {
+    err = "cannot open FPLT tap basis file for writing: " + path;
+    return false;
+  }
+  f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
+  if (!f) {
+    err = "failed writing FPLT tap basis file: " + path;
+    return false;
+  }
+  return true;
+}
+
+// Serializes FPLC (<req>.tap):
+//   "FPLC" (4B) | u32 ver==1 | u32 n_slots
+//   Per slot s = 0..n_slots-1 (76B header):
+//     u32 active | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim | u32 rows R |
+//     u32 T | u32 t_start (==0) | u32 t_end (==T) | u32 max_abs_v | u32 max_abs_wire |
+//     u8 basis_digest[32] | (if active==1: i64 C[T * R] LE row-major t*R+m; else 0B and all header 0).
+inline std::vector<u8> mi_tap_coords_serialize(const std::vector<MITapSlot> &slots) {
+  BLK_REQUIRE(mi_is_valid_tap_slots((unsigned)slots.size()), "MI_LINEAR_TAP: invalid FPLC slot count");
+  size_t total = 12;
+  for (const MITapSlot &s : slots) {
+    total += 76;
+    if (s.active) {
+      std::string ov_err;
+      BLK_REQUIRE(mi_tap_check_no_overflow(s.basis.site_dim, s.T, s.basis.rows, s.basis.max_abs_v,
+                                           s.basis.max_abs_wire, ov_err),
+                  "MI_LINEAR_TAP: invalid FPLC slot bounds");
+      BLK_REQUIRE(s.t_start == 0 && s.t_end == s.T, "MI_LINEAR_TAP: FPLC requires t_start==0 && t_end==T");
+      BLK_REQUIRE(s.C.size() == (size_t)s.T * (size_t)s.basis.rows, "MI_LINEAR_TAP: FPLC slot C size mismatch");
+      total += 8 * s.C.size();
+    }
+  }
+  std::vector<u8> out(total, 0);
+  auto put32 = [&](size_t off, uint32_t x) {
+    for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  auto put64 = [&](size_t off, uint64_t x) {
+    for (int i = 0; i < 8; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  out[0] = 'F';
+  out[1] = 'P';
+  out[2] = 'L';
+  out[3] = 'C';
+  put32(4, 1u);
+  put32(8, (uint32_t)slots.size());
+  size_t pos = 12;
+  for (const MITapSlot &s : slots) {
+    if (!s.active) {
+      pos += 76;
+      continue;
+    }
+    put32(pos + 0, 1u);
+    put32(pos + 4, s.basis.layer);
+    put32(pos + 8, s.basis.site_id);
+    put32(pos + 12, s.basis.repr_kind);
+    put32(pos + 16, s.basis.site_dim);
+    put32(pos + 20, s.basis.rows);
+    put32(pos + 24, s.T);
+    put32(pos + 28, s.t_start);
+    put32(pos + 32, s.t_end);
+    put32(pos + 36, s.basis.max_abs_v);
+    put32(pos + 40, s.basis.max_abs_wire);
+    digest_to_bytes(s.basis.digest, out.data() + pos + 44);
+    pos += 76;
+    for (int64_t c : s.C) {
+      put64(pos, (uint64_t)c);
+      pos += 8;
+    }
+  }
+  return out;
+}
+
+inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_slots, uint32_t num_layers,
+                                uint32_t expected_T, std::vector<MITapCoordsSlot> &out, std::string &err) {
+  if (!mi_is_valid_tap_slots(expected_n_slots)) {
+    err = "invalid expected FPLC slot count: " + std::to_string(expected_n_slots);
+    return false;
+  }
+  if (len < 12) {
+    err = "truncated FPLC header";
+    return false;
+  }
+  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'L' || raw[3] != 'C') {
+    err = "invalid FPLC magic (expected 'FPLC')";
+    return false;
+  }
+  auto rd32 = [&](size_t off) -> uint32_t {
+    return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) |
+           ((uint32_t)raw[off + 3] << 24);
+  };
+  auto rd64 = [&](size_t off) -> uint64_t {
+    uint64_t x = 0;
+    for (int i = 0; i < 8; i++) x |= (uint64_t)raw[off + (size_t)i] << (8 * i);
+    return x;
+  };
+  const uint32_t ver = rd32(4);
+  const uint32_t n_slots = rd32(8);
+  if (ver != 1) {
+    err = "unsupported FPLC version: " + std::to_string(ver);
+    return false;
+  }
+  if (n_slots != expected_n_slots) {
+    err = "FPLC n_slots (" + std::to_string(n_slots) + ") != policy mi_linear_tap (" +
+          std::to_string(expected_n_slots) + ")";
+    return false;
+  }
+  out.assign(n_slots, MITapCoordsSlot{});
+  size_t pos = 12;
+  for (uint32_t s = 0; s < n_slots; s++) {
+    if (pos + 76 > len) {
+      err = "truncated FPLC slot " + std::to_string(s) + " header";
+      return false;
+    }
+    const uint32_t active_u = rd32(pos + 0);
+    const uint32_t layer = rd32(pos + 4);
+    const uint32_t site_id = rd32(pos + 8);
+    const uint32_t repr_kind = rd32(pos + 12);
+    const uint32_t site_dim = rd32(pos + 16);
+    const uint32_t rows = rd32(pos + 20);
+    const uint32_t T = rd32(pos + 24);
+    const uint32_t t_start = rd32(pos + 28);
+    const uint32_t t_end = rd32(pos + 32);
+    const uint32_t max_abs_v = rd32(pos + 36);
+    const uint32_t max_abs_wire = rd32(pos + 40);
+    Digest bdig{};
+    blk::digest_from_bytes(raw + pos + 44, bdig);
+    pos += 76;
+    if (active_u == 0) {
+      if (layer != 0 || site_id != 0 || repr_kind != 0 || site_dim != 0 || rows != 0 || T != 0 || t_start != 0 ||
+          t_end != 0 || max_abs_v != 0 || max_abs_wire != 0 || bdig != Digest{}) {
+        err = "dirty inactive FPLC slot " + std::to_string(s) + " (all header fields must be 0)";
+        return false;
+      }
+      out[s] = MITapCoordsSlot{};
+      continue;
+    }
+    if (active_u != 1) {
+      err = "invalid FPLC active flag (" + std::to_string(active_u) + ") in slot " + std::to_string(s);
+      return false;
+    }
+    if (num_layers > 0 && layer >= num_layers) {
+      err = "FPLC slot " + std::to_string(s) + " layer (" + std::to_string(layer) + ") >= model layers (" +
+            std::to_string(num_layers) + ")";
+      return false;
+    }
+    if (site_id >= MI_SITE_COUNT) {
+      err = "FPLC slot " + std::to_string(s) + " invalid site_id (" + std::to_string(site_id) + ")";
+      return false;
+    }
+    if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE_INDICES) {
+      err = "FPLC slot " + std::to_string(s) + " invalid repr_kind (" + std::to_string(repr_kind) + ")";
+      return false;
+    }
+    if (repr_kind == MI_TAP_REPR_SPARSE_INDICES && max_abs_v != 1u) {
+      err = "FPLC slot " + std::to_string(s) + " SPARSE_INDICES requires max_abs_v == 1";
+      return false;
+    }
+    if (T != expected_T) {
+      err = "FPLC slot " + std::to_string(s) + " T (" + std::to_string(T) + ") != model T (" +
+            std::to_string(expected_T) + ")";
+      return false;
+    }
+    if (t_start != 0 || t_end != T) {
+      err = "FPLC slot " + std::to_string(s) + " requires t_start == 0 and t_end == T";
+      return false;
+    }
+    if (!mi_tap_check_no_overflow(site_dim, T, rows, max_abs_v, max_abs_wire, err)) return false;
+    const size_t n_elems = (size_t)T * (size_t)rows;
+    const size_t payload_bytes = 8 * n_elems;
+    if (payload_bytes > len - pos) {
+      err = "truncated FPLC slot " + std::to_string(s) + " coordinate payload";
+      return false;
+    }
+    const uint64_t B_max = mi_tap_bmax(site_dim, max_abs_v, max_abs_wire);
+    MITapCoordsSlot &cs = out[s];
+    cs.active = true;
+    cs.layer = layer;
+    cs.site_id = site_id;
+    cs.repr_kind = repr_kind;
+    cs.site_dim = site_dim;
+    cs.rows = rows;
+    cs.T = T;
+    cs.t_start = t_start;
+    cs.t_end = t_end;
+    cs.max_abs_v = max_abs_v;
+    cs.max_abs_wire = max_abs_wire;
+    cs.basis_digest = bdig;
+    cs.C.resize(n_elems);
+    for (size_t k = 0; k < n_elems; k++) {
+      const int64_t c = (int64_t)rd64(pos + 8 * k);
+      if (c < -(int64_t)B_max || c > (int64_t)B_max) {
+        err = "FPLC slot " + std::to_string(s) + " coordinate " + std::to_string(c) + " exceeds B_max (" +
+              std::to_string(B_max) + ")";
+        return false;
+      }
+      cs.C[k] = c;
+    }
+    pos += payload_bytes;
+    cs.C_digest = mi_compute_tap_coords_digest(cs.C);
+  }
+  if (pos != len) {
+    err = "FPLC file has unexpected trailing bytes (" + std::to_string(len - pos) + " extra bytes)";
+    return false;
+  }
+  return true;
+}
+
+inline bool mi_tap_coords_read(const std::string &path, uint32_t expected_n_slots, uint32_t num_layers,
+                               uint32_t expected_T, std::vector<MITapCoordsSlot> &out, std::string &err) {
+  uint64_t max_bytes = MI_TAP_MAX_FPLC_BYTES;
+  if (mi_is_valid_tap_slots(expected_n_slots) && expected_T >= 2 && expected_T <= MI_TAP_MAX_T) {
+    const uint64_t tightened =
+        12ull + (uint64_t)expected_n_slots * (76ull + 8ull * (uint64_t)expected_T * (uint64_t)MI_TAP_MAX_ROWS);
+    if (tightened < max_bytes) max_bytes = tightened;
+  }
+  std::vector<u8> raw;
+  if (!mi_read_regular_file_capped(path, max_bytes, "FPLC tap coordinates file", raw, err)) return false;
+  return mi_tap_coords_parse(raw.data(), raw.size(), expected_n_slots, num_layers, expected_T, out, err);
+}
+
+inline bool mi_tap_coords_write(const std::string &path, const std::vector<MITapSlot> &slots, std::string &err) {
+  const std::vector<u8> raw = mi_tap_coords_serialize(slots);
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) {
+    err = "cannot open FPLC tap coordinates file for writing: " + path;
+    return false;
+  }
+  f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
+  if (!f) {
+    err = "failed writing FPLC tap coordinates file: " + path;
+    return false;
+  }
+  return true;
+}
+
+// Cross-checks loaded FPLT bases against parsed FPLC coordinate slots and builds MITapSlot vector.
+inline bool mi_tap_attach_coords(const std::vector<MITapBasis> &bases, const std::vector<MITapCoordsSlot> &coords,
+                                 uint32_t policy_slots, uint32_t expected_T, std::vector<MITapSlot> &out_slots,
+                                 std::string &err) {
+  if (!mi_is_valid_tap_slots(policy_slots)) {
+    err = "invalid policy mi_linear_tap slot count";
+    return false;
+  }
+  if (bases.size() > (size_t)policy_slots) {
+    err = "more -mi-tap bases (" + std::to_string(bases.size()) + ") than policy mi_linear_tap slots (" +
+          std::to_string(policy_slots) + ")";
+    return false;
+  }
+  if (coords.size() != (size_t)policy_slots) {
+    err = "FPLC slot count (" + std::to_string(coords.size()) + ") != policy mi_linear_tap (" +
+          std::to_string(policy_slots) + ")";
+    return false;
+  }
+  out_slots.assign(policy_slots, MITapSlot{});
+  for (uint32_t s = 0; s < policy_slots; s++) {
+    const MITapCoordsSlot &cs = coords[s];
+    if (s < bases.size()) {
+      const MITapBasis &b = bases[s];
+      if (!cs.active) {
+        err = "FPLC slot " + std::to_string(s) + " is inactive, but -mi-tap basis was provided";
+        return false;
+      }
+      if (cs.layer != b.layer || cs.site_id != b.site_id || cs.repr_kind != b.repr_kind ||
+          cs.site_dim != b.site_dim || cs.rows != b.rows || cs.T != expected_T || cs.t_start != 0 ||
+          cs.t_end != expected_T || cs.max_abs_v != b.max_abs_v || cs.max_abs_wire != b.max_abs_wire ||
+          cs.basis_digest != b.digest) {
+        err = "FPLC slot " + std::to_string(s) + " header/digest does not match -mi-tap basis";
+        return false;
+      }
+      MITapSlot &dst = out_slots[s];
+      dst.active = true;
+      dst.T = expected_T;
+      dst.t_start = 0;
+      dst.t_end = expected_T;
+      dst.basis = b;
+      dst.C = cs.C;
+      dst.C_digest = cs.C_digest;
+    } else {
+      if (cs.active) {
+        err = "FPLC slot " + std::to_string(s) + " is active, but no matching -mi-tap basis was provided";
+        return false;
+      }
+      out_slots[s] = MITapSlot{};
+    }
+  }
+  return true;
+}
+
 // Canonical request binding bytes appended to requestH before Fiat-Shamir first query:
 //   - Legacy mi_layer mode: 52 bytes: digest[32] || flags[4] || tau_max[8] || tau_mean[8]
 //   - mi_bank <P> mode:     56 * P bytes: for each slot p in 0..P-1:
@@ -915,6 +1650,32 @@ inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
       digest_to_bytes(js.C_digest, out.data() + base + 52);
     }
   }
+  if (cfg.tap_slots_policy > 0) {
+    const size_t tap_off = out.size();
+    const size_t tap_bytes = 12 + 108 * (size_t)cfg.tap_slots_policy;
+    out.resize(tap_off + tap_bytes, 0);
+    static constexpr char TAG8[8] = {'F', 'P', 'L', 'I', 'N', 'T', 'A', 'P'};
+    std::memcpy(out.data() + tap_off, TAG8, 8);
+    put32(out, tap_off + 8, (uint32_t)cfg.tap_slots_policy);
+    for (unsigned s = 0; s < cfg.tap_slots_policy; s++) {
+      if (s >= cfg.tap_slots.size() || !cfg.tap_slots[s].active) continue;
+      const MITapSlot &ts = cfg.tap_slots[s];
+      const size_t base = tap_off + 12 + 108 * (size_t)s;
+      put32(out, base + 0, 1u);
+      put32(out, base + 4, ts.basis.layer);
+      put32(out, base + 8, ts.basis.site_id);
+      put32(out, base + 12, ts.basis.repr_kind);
+      put32(out, base + 16, ts.basis.site_dim);
+      put32(out, base + 20, ts.basis.rows);
+      put32(out, base + 24, ts.T);
+      put32(out, base + 28, ts.t_start);
+      put32(out, base + 32, ts.t_end);
+      put32(out, base + 36, ts.basis.max_abs_v);
+      put32(out, base + 40, ts.basis.max_abs_wire);
+      digest_to_bytes(ts.basis.digest, out.data() + base + 44);
+      digest_to_bytes(ts.C_digest, out.data() + base + 76);
+    }
+  }
   return out;
 }
 
@@ -957,7 +1718,8 @@ private:
 // no-overflow bounds on all active MI and MI_JSPACE slots), appends mi_binding_bytes(cfg) to
 // requestH, and returns a BoundMIRequest proving that first-query Fiat-Shamir binding has occurred.
 inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH) {
-  BLK_REQUIRE(cfg.enabled || cfg.jspace_slots_policy > 0, "MI: bind_mi_request requires enabled MI or MI_JSPACE config");
+  BLK_REQUIRE(cfg.enabled || cfg.jspace_slots_policy > 0 || cfg.tap_slots_policy > 0,
+              "MI: bind_mi_request requires enabled MI, MI_JSPACE, or MI_LINEAR_TAP config");
   if (cfg.enabled) {
     BLK_REQUIRE(mi_is_valid_bank_size(cfg.bank_size), "MI: invalid bank_size");
     BLK_REQUIRE(cfg.log_slots == mi_log2_pow2(cfg.bank_size), "MI: log_slots mismatch");
@@ -1024,6 +1786,54 @@ inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH
     }
   } else {
     cfg.jspace_slots.clear();
+  }
+  if (cfg.tap_slots_policy > 0) {
+    BLK_REQUIRE(mi_is_valid_tap_slots(cfg.tap_slots_policy), "MI_LINEAR_TAP: invalid tap_slots_policy");
+    BLK_REQUIRE(cfg.tap_slots.size() == (size_t)cfg.tap_slots_policy, "MI_LINEAR_TAP: tap_slots size mismatch");
+    for (unsigned s = 0; s < cfg.tap_slots_policy; s++) {
+      MITapSlot &ts = cfg.tap_slots[s];
+      if (!ts.active) {
+        ts = MITapSlot{};
+        continue;
+      }
+      BLK_REQUIRE(ts.basis.site_id < MI_SITE_COUNT, "MI_LINEAR_TAP: invalid site_id");
+      BLK_REQUIRE(ts.basis.repr_kind == MI_TAP_REPR_DENSE || ts.basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES,
+                  "MI_LINEAR_TAP: invalid repr_kind");
+      BLK_REQUIRE(ts.basis.repr_kind != MI_TAP_REPR_SPARSE_INDICES || ts.basis.max_abs_v == 1u,
+                  "MI_LINEAR_TAP: SPARSE_INDICES requires max_abs_v == 1");
+      BLK_REQUIRE(ts.t_start == 0 && ts.t_end == ts.T, "MI_LINEAR_TAP: requires t_start == 0 && t_end == T");
+      std::string ov_err;
+      BLK_REQUIRE(mi_tap_check_no_overflow(ts.basis.site_dim, ts.T, ts.basis.rows, ts.basis.max_abs_v,
+                                           ts.basis.max_abs_wire, ov_err),
+                  "MI_LINEAR_TAP: overflow guard failed");
+      BLK_REQUIRE(ts.basis.row_kinds.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: row_kinds size mismatch");
+      BLK_REQUIRE(ts.basis.row_scales.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: row_scales size mismatch");
+      for (uint8_t rk : ts.basis.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_LINEAR_TAP: invalid row_kind");
+      if (ts.basis.repr_kind == MI_TAP_REPR_DENSE) {
+        BLK_REQUIRE(ts.basis.V_tilde.size() == (size_t)ts.basis.rows * (size_t)ts.basis.site_dim,
+                    "MI_LINEAR_TAP: V_tilde size mismatch");
+        for (int32_t x : ts.basis.V_tilde) {
+          const int64_t x64 = (int64_t)x;
+          BLK_REQUIRE(x64 >= -(int64_t)ts.basis.max_abs_v && x64 <= (int64_t)ts.basis.max_abs_v,
+                      "MI_LINEAR_TAP: V_tilde entry exceeds max_abs_v");
+        }
+      } else {
+        BLK_REQUIRE(ts.basis.indices.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: indices size mismatch");
+        for (uint32_t m = 0; m < ts.basis.rows; m++) {
+          BLK_REQUIRE(ts.basis.indices[m] < ts.basis.site_dim, "MI_LINEAR_TAP: sparse index >= site_dim");
+          BLK_REQUIRE(m == 0 || ts.basis.indices[m] > ts.basis.indices[m - 1],
+                      "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+        }
+      }
+      BLK_REQUIRE(ts.basis.digest == mi_compute_tap_basis_digest(ts.basis), "MI_LINEAR_TAP: basis digest mismatch");
+      BLK_REQUIRE(ts.C.size() == (size_t)ts.T * (size_t)ts.basis.rows, "MI_LINEAR_TAP: C size mismatch");
+      const uint64_t B_max = mi_tap_bmax(ts.basis.site_dim, ts.basis.max_abs_v, ts.basis.max_abs_wire);
+      for (int64_t c : ts.C)
+        BLK_REQUIRE(c >= -(int64_t)B_max && c <= (int64_t)B_max, "MI_LINEAR_TAP: coordinate exceeds B_max");
+      BLK_REQUIRE(ts.C_digest == mi_compute_tap_coords_digest(ts.C), "MI_LINEAR_TAP: C_digest mismatch");
+    }
+  } else {
+    cfg.tap_slots.clear();
   }
   std::vector<u8> mb = mi_binding_bytes(cfg);
   requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
@@ -1191,6 +2001,142 @@ inline void mi_jspace_build_slot_claim(const BoundMIRequest &bound, uint32_t slo
   out_gamma = mi_derive_jspace_gamma(bound.req_digest(), slot_s);
   out_w = mi_jspace_fold_weights(slot.basis, out_gamma);
   out_y_pub = mi_jspace_fold_rhs(slot, out_gamma, zt_msb);
+}
+
+// ---- MI_LINEAR_TAP Fiat-Shamir gamma derivation, folding, coordinates, and claim builder ----
+
+// Fiat-Shamir challenge gamma_s in E derived from finalized requestH digest and slot index slot_s.
+// Domain tag: "FPLTGAMMA" (9B) || req_digest[32] || u32(slot_s) || u32(ctr) under
+// Hasher(Tag(Domain::STATEMENT), MI_TAP_GAMMA_HASH_IDX = 0x46504c470001ull), with canonical
+// rejection sampling (< blk::P) over 4 little-endian u64 words per 32-byte BLAKE2b digest.
+inline E mi_derive_tap_gamma(const Digest &req_digest, uint32_t slot_s) {
+  static constexpr u8 DOMAIN_TAG[9] = {'F', 'P', 'L', 'T', 'G', 'A', 'M', 'M', 'A'};
+  u8 req_bytes[DIGEST_BYTES];
+  digest_to_bytes(req_digest, req_bytes);
+  u64 limbs[3] = {0, 0, 0};
+  unsigned got = 0;
+  for (uint32_t ctr = 0; got < 3; ctr++) {
+    Hasher h(Tag(Domain::STATEMENT), MI_TAP_GAMMA_HASH_IDX);
+    h.push(DOMAIN_TAG, sizeof(DOMAIN_TAG));
+    h.push(req_bytes, DIGEST_BYTES);
+    h.push_u32(slot_s);
+    h.push_u32(ctr);
+    const Digest d = h.finish();
+    for (int k = 0; k < 4 && got < 3; k++) {
+      const u64 cand = (u64)d.w[2 * k] | ((u64)d.w[2 * k + 1] << 32);
+      if (cand < P) limbs[got++] = cand;
+    }
+  }
+  return E::from(blk::F{limbs[0]}, blk::F{limbs[1]}, blk::F{limbs[2]});
+}
+
+// Computes folded weight vector w[0..site_dim-1] in E:
+//   - DENSE:          w[j] = sum_{m=0}^{rows-1} gamma^m * V_tilde[m * site_dim + j]
+//   - SPARSE_INDICES: w[indices[m]] = gamma^m (0 elsewhere; indices are strictly increasing)
+inline std::vector<E> mi_tap_fold_weights(const MITapBasis &basis, const E &gamma) {
+  const uint32_t D = basis.site_dim;
+  const uint32_t R = basis.rows;
+  BLK_REQUIRE(D >= 1 && D <= MI_TAP_MAX_DIM && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_LINEAR_TAP: invalid basis shape");
+  std::vector<E> gamma_pow(R, E::one());
+  for (uint32_t m = 1; m < R; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
+  std::vector<E> w(D, E::zero());
+  if (basis.repr_kind == MI_TAP_REPR_DENSE) {
+    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_LINEAR_TAP: V_tilde size mismatch");
+    for (uint32_t m = 0; m < R; m++) {
+      const E &gm = gamma_pow[m];
+      const int32_t *row = basis.V_tilde.data() + (size_t)m * (size_t)D;
+      for (uint32_t j = 0; j < D; j++) {
+        const int32_t v = row[j];
+        if (v) w[j] = w[j] + gm * blk::from_i64((int64_t)v);
+      }
+    }
+  } else {
+    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES, "MI_LINEAR_TAP: invalid repr_kind");
+    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_LINEAR_TAP: indices size mismatch");
+    for (uint32_t m = 0; m < R; m++) {
+      const uint32_t idx = basis.indices[m];
+      BLK_REQUIRE(idx < D, "MI_LINEAR_TAP: sparse index >= site_dim");
+      BLK_REQUIRE(m == 0 || idx > basis.indices[m - 1], "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+      w[idx] = gamma_pow[m];
+    }
+  }
+  return w;
+}
+
+// Computes exact integer coordinates C[t * rows + m] from wire_td[t * site_dim + j]:
+//   - DENSE:          C[t * R + m] = sum_{j=0}^{D-1} V_tilde[m * D + j] * wire_td[t * D + j]
+//   - SPARSE_INDICES: C[t * R + m] = wire_td[t * D + indices[m]]
+inline std::vector<int64_t> mi_tap_compute_coords(const MITapBasis &basis, const int32_t *wire_td, uint32_t T) {
+  const uint32_t D = basis.site_dim;
+  const uint32_t R = basis.rows;
+  BLK_REQUIRE(D >= 1 && D <= MI_TAP_MAX_DIM && T >= 2 && T <= MI_TAP_MAX_T && R >= 1 && R <= MI_TAP_MAX_ROWS,
+              "MI_LINEAR_TAP: invalid compute_coords shape");
+  std::vector<int64_t> C((size_t)T * (size_t)R, 0);
+  if (basis.repr_kind == MI_TAP_REPR_DENSE) {
+    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_LINEAR_TAP: V_tilde size mismatch");
+    for (uint32_t t = 0; t < T; t++) {
+      const int32_t *wt = wire_td + (size_t)t * (size_t)D;
+      int64_t *ct = C.data() + (size_t)t * (size_t)R;
+      for (uint32_t m = 0; m < R; m++) {
+        const int32_t *vm = basis.V_tilde.data() + (size_t)m * (size_t)D;
+        int64_t acc = 0;
+        for (uint32_t j = 0; j < D; j++) acc += (int64_t)vm[j] * (int64_t)wt[j];
+        ct[m] = acc;
+      }
+    }
+  } else {
+    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES, "MI_LINEAR_TAP: invalid repr_kind");
+    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_LINEAR_TAP: indices size mismatch");
+    for (uint32_t t = 0; t < T; t++) {
+      const int32_t *wt = wire_td + (size_t)t * (size_t)D;
+      int64_t *ct = C.data() + (size_t)t * (size_t)R;
+      for (uint32_t m = 0; m < R; m++) {
+        const uint32_t idx = basis.indices[m];
+        BLK_REQUIRE(idx < D, "MI_LINEAR_TAP: sparse index >= site_dim");
+        ct[m] = (int64_t)wt[idx];
+      }
+    }
+  }
+  return C;
+}
+
+// Computes folded public RHS y_pub in E at random token challenge point zt_msb:
+//   y_pub = sum_{m=0}^{rows-1} gamma^m * sum_{t=0}^{T-1} eq(zt_msb, t) * blk::from_i64(C[t * rows + m]).
+inline E mi_tap_fold_rhs(const MITapSlot &slot, const E &gamma, const std::vector<E> &zt_msb) {
+  BLK_REQUIRE(slot.active, "MI_LINEAR_TAP: fold_rhs requires active slot");
+  const uint32_t T = slot.T;
+  const uint32_t R = slot.basis.rows;
+  BLK_REQUIRE(T >= 2 && T <= MI_TAP_MAX_T && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_LINEAR_TAP: invalid fold_rhs shape");
+  BLK_REQUIRE(slot.C.size() == (size_t)T * (size_t)R, "MI_LINEAR_TAP: slot C size mismatch");
+  const std::vector<E> eq_t = mi_eq_table_msb(zt_msb);
+  BLK_REQUIRE(eq_t.size() == (size_t)T, "MI_LINEAR_TAP: eq_t size != slot T");
+  std::vector<E> gamma_pow(R, E::one());
+  for (uint32_t m = 1; m < R; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
+  E y_pub = E::zero();
+  for (uint32_t m = 0; m < R; m++) {
+    E c_at_zt = E::zero();
+    for (uint32_t t = 0; t < T; t++) {
+      const int64_t c = slot.C[(size_t)t * (size_t)R + (size_t)m];
+      if (c) c_at_zt = c_at_zt + eq_t[t] * blk::from_i64(c);
+    }
+    y_pub = y_pub + gamma_pow[m] * c_at_zt;
+  }
+  return y_pub;
+}
+
+// Verifier-safe MI_LINEAR_TAP claim builder: requires BoundMIRequest so the verifier cannot derive
+// gamma_s, folded weights w, or folded RHS y_pub without having bound the MI_LINEAR_TAP config
+// and coordinates into requestH first.
+inline void mi_tap_build_slot_claim(const BoundMIRequest &bound, uint32_t slot_s, const std::vector<E> &zt_msb,
+                                    E &out_gamma, std::vector<E> &out_w, E &out_y_pub) {
+  const MIRequestConfig &cfg = bound.cfg();
+  BLK_REQUIRE(slot_s < cfg.tap_slots_policy && slot_s < cfg.tap_slots.size(),
+              "MI_LINEAR_TAP: slot index out of range");
+  const MITapSlot &slot = cfg.tap_slots[slot_s];
+  BLK_REQUIRE(slot.active, "MI_LINEAR_TAP: build_slot_claim requested for inactive slot");
+  out_gamma = mi_derive_tap_gamma(bound.req_digest(), slot_s);
+  out_w = mi_tap_fold_weights(slot.basis, out_gamma);
+  out_y_pub = mi_tap_fold_rhs(slot, out_gamma, zt_msb);
 }
 
 // Builds MI's single closing ReqEquation (used identically by prover and verifier).

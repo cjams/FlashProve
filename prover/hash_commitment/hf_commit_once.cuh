@@ -522,8 +522,9 @@ static int once_make(const Committed &c, const blk::Configured &configured, cons
   // The limit (`bears`): how many columns of one weight table may be opened (`shown` in names and
   // messages) in all. It is the number of opened columns that a row's masks (`random entries` in
   // some messages) are to hide (blk::Configured::table_columns()).
+  const bool non_zk = configured.parameters().non_zk;
   const uint64_t bears = configured.table_columns().bears;
-  if (bears != blk::hiding_positions(S.fold.index.code) || columns != configured.table_columns().one_time)
+  if ((!non_zk && bears != blk::hiding_positions(S.fold.index.code)) || columns != configured.table_columns().one_time)
     hf_once_internal("the one-time test speaks of a table with other random entries, or draws another number of columns, than the configured instance says");
   const std::string isk = c.O.isk;
   // `isk/anchor`, the directory of the anchor's column count, is opened relative to the descriptor
@@ -531,7 +532,8 @@ static int once_make(const Committed &c, const blk::Configured &configured, cons
   // whoever renames the working directory during the run, or puts a link under its name, cannot
   // divert the count to another directory.
   const std::string anchor_folder = ::cp::isk_anchor_dir(isk);
-  auto count = [isk, anchor_folder, bears](uint64_t shown) {
+  auto count = [isk, anchor_folder, bears, non_zk](uint64_t shown) {
+    if (non_zk) return true;
     ::cp::Counts k;
     {
 #ifndef SERVING_BUILD

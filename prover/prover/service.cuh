@@ -244,6 +244,8 @@ inline void Prover::stage_the_proofs(Opening &o) {
                                         {"proof", s.part.first->data(), s.part.first->size()}};
       if (!s.mi_jspace_bytes.empty())
         files.push_back({"jspace", s.mi_jspace_bytes.data(), s.mi_jspace_bytes.size()});
+      if (!s.mi_tap_bytes.empty())
+        files.push_back({"tap", s.mi_tap_bytes.data(), s.mi_tap_bytes.size()});
       ending.proofs_written = spool.stage_answer(s.id, files) && ending.proofs_written;
     }
   });

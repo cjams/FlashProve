@@ -62,7 +62,7 @@ class IndexCpu : public IndexHolder {
   // IndexHolder::begin() (foldeq.h) asks; false: these columns would pass the limit. The count is
   // kept in this object only, not durably. open() and fold() do not check that begin() was called.
   bool begin(u64 columns) override {
-    if (columns > hiding_positions(shape_.code) - spent_) return false;
+    if (!shape_.non_zk && columns > hiding_positions(shape_.code) - spent_) return false;
     spent_ += columns;
     return true;
   }

@@ -86,7 +86,7 @@ inline LinkSized link_sized(const Setting &s, const LinkLines &L, const TableSiz
 
   // ---- shapes ----
   IndexShape I;
-  I.code = Code{L.table_log_n, (size_t)L.table_data, (size_t)L.table_random}, I.v = L.table_rows_log, I.answers = s.samples, I.salt_bytes = s.salt_bytes, I.distances = T.distances;
+  I.code = Code{L.table_log_n, (size_t)L.table_data, (size_t)L.table_random}, I.v = L.table_rows_log, I.answers = s.samples, I.salt_bytes = s.salt_bytes, I.non_zk = s.non_zk, I.distances = T.distances;
   if (index_fault(I)) return why = std::string("table: ") + index_fault(I), x;
   S.table = I;
   S.rows_high = L.rows_high;

@@ -36,7 +36,7 @@ inline KeyFixed key_fixed(const Sized &z, const Digest &configuration) {
   KeyFixed f;
   f.configuration = configuration;
   f.codes = z.key_codes, f.lin = z.once.S, f.index_masks = z.once.input, f.ranges = z.ranges.x;
-  f.binding.log_leaves = 0, f.binding.salt_bytes = z.d.set.salt_bytes;
+  f.binding.log_leaves = 0, f.binding.salt_bytes = z.d.set.salt_bytes, f.binding.non_zk = z.par.non_zk;
   return f;
 }
 

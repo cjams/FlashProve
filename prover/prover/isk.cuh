@@ -20,6 +20,7 @@
 #include "hash_commitment/hc_format.h" // the seeds that are written in the source
 #include "hash/hash.h"                // ../blocks: the hash calls
 #include "frame/check_entry.h"        // ../blocks: read_entry_table_unproved()
+#include "frame/check_key.h"          // ../blocks: read_key_table_unproved()
 #include "prover/batch_keys_held.h"   // [own-test-batch-keys]: both batch keys derived a second way
 #include "prover/chain_coins.cuh"
 #include "prover/opening_in_process.cuh"
@@ -108,7 +109,7 @@ inline int Prover::read_isk() {
     return refused("cp-isk");
   }
   cp::IskText text;
-  if (!cp::read_isk_text(isk_held, text) || !text.M) {
+  if (!cp::read_isk_text(isk_held, text) || (!text.M && !text.non_zk_seed)) {
     printf("refused (cp-isk): isk.txt in the folder named with -isk cannot be read or is not what cp_commit writes. First check that -isk names the right folder. Do not repair the folder from a backup or a copy: a restored folder has an older count (docs/operators-duties.md, \"Backups and restored copies\"). If it cannot be used as it is, make a new commitment\n");
     return refused("cp-isk");
   }
@@ -118,7 +119,7 @@ inline int Prover::read_isk() {
     return refused("cp-isk");
   }
   isk_version_word = text.version; // `read_inputs` compares it with policy.txt's version word
-  isk_leaves = text.M, isk_first = text.first, isk_keep = text.keep, isk_ranges = text.ranges, isk_test_seed = text.test_seed;
+  isk_leaves = text.M, isk_first = text.first, isk_keep = text.keep, isk_ranges = text.ranges, isk_test_seed = text.test_seed, isk_non_zk_seed = text.non_zk_seed;
 #ifdef SERVING_BUILD
   // With a test seed's file anyone can compute every mask; the worst-case check may be missing.
   if (text.test_seed) {
@@ -176,16 +177,26 @@ inline int Prover::read_isk() {
   // hcnodes.bin: stored tree nodes. fresh.bin: 32 bytes drawn with the table. entry.bin, the leaf
   // file: the table's root, read by every batch, and the LINK proof that ties it to the anchor (the
   // first weight table).
-  for (uint32_t k = isk_first; k < isk_leaves; k++)
-    for (const std::string &path : {cp::isk_leaf_nodes(args.isk, k), cp::isk_leaf_fresh(args.isk, k), cp::isk_leaf_entry(args.isk, k)}) {
+  if (isk_leaves == 0) {
+    for (const std::string &path : {cp::isk_anchor_nodes(args.isk), cp::isk_key(args.isk)}) {
       struct stat is;
       if (stat(path.c_str(), &is) || !S_ISREG(is.st_mode) || access(path.c_str(), R_OK)) {
-        printf("refused (cp-isk-leaves): leaf %u of the live leaves %u to %u has no readable %s: the program starts only on a whole isk. "
-               "Do not repair it from a backup or a copy: a restored folder has an older count (docs/operators-duties.md, \"Backups and restored copies\"). Make a new commitment\n",
-               k, isk_first, isk_leaves - 1, path.c_str());
+        printf("refused (cp-isk-leaves): anchor-only isk has no readable %s\n", path.c_str());
         return refused("cp-isk-leaves");
       }
     }
+  } else {
+    for (uint32_t k = isk_first; k < isk_leaves; k++)
+      for (const std::string &path : {cp::isk_leaf_nodes(args.isk, k), cp::isk_leaf_fresh(args.isk, k), cp::isk_leaf_entry(args.isk, k)}) {
+        struct stat is;
+        if (stat(path.c_str(), &is) || !S_ISREG(is.st_mode) || access(path.c_str(), R_OK)) {
+          printf("refused (cp-isk-leaves): leaf %u of the live leaves %u to %u has no readable %s: the program starts only on a whole isk. "
+                 "Do not repair it from a backup or a copy: a restored folder has an older count (docs/operators-duties.md, \"Backups and restored copies\"). Make a new commitment\n",
+                 k, isk_first, isk_leaves - 1, path.c_str());
+          return refused("cp-isk-leaves");
+        }
+      }
+  }
   // Checked in every build. With -keep-for-the-audit, cp_commit stores in isk/audit the 32 bytes
   // from the operating system's generator that went into the key file (key.bin) and into each leaf
   // file. With the seed they reveal every mask in those files. The audit (tools/audit) destroys
@@ -470,6 +481,7 @@ inline void Prover::the_counts_refuse(const cp::Counts &c) {
 // ServiceWork::must_end() asks before requests are taken, to lose none to a rejected batch.
 // count_a_batch() looks again, under its own lock, when it counts the batch.
 inline bool Prover::a_live_leaf_is_spent() {
+  if (policy.frame.non_zk && isk_leaves == 0) return false;
   const cp::Counts c = cp::look_at_the_counts(isk_held, isk_first, isk_leaves, a_leaf_bears, a_batch_counts);
   if (c.say != cp::Counts::ROOM) the_counts_refuse(c);
   return c.say != cp::Counts::ROOM;
@@ -491,6 +503,10 @@ inline int Prover::read_the_counts() {
       printf("internal error: the frame's number of columns that a batch shows is not the shared chain's\n");
       return 4;
     }
+  }
+  if (policy.frame.non_zk && isk_leaves == 0) {
+    printf("# non-zk anchor-only mode: serving directly from anchor with unlimited openings (no count.bin)\n");
+    return 0;
   }
   cp::Counts c = cp::the_counts_can_be_raised(isk_held, isk_first, isk_leaves);
   if (c.say == cp::Counts::ROOM) c = cp::look_at_the_counts(isk_held, isk_first, isk_leaves, a_leaf_bears, a_batch_counts);
@@ -606,22 +622,34 @@ inline End Prover::begin_the_batch_on_a_leaf() {
     for (coin_keys::Slot &s : list) explicit_bzero(s.words.data(), 4 * s.words.size()); // clients' data
   }
   Batch::ForTheLibrary &hand = batch.for_the_library;
-  const uint32_t k = args.test_leaf >= 0 ? (uint32_t)args.test_leaf : isk_first + cp::draw_leaf(Kbat, isk_leaves - isk_first);
+  const bool anchor_only = policy.frame.non_zk && isk_leaves == 0;
+  if (!anchor_only && isk_leaves <= isk_first) {
+    explicit_bzero(rho, sizeof rho);
+    explicit_bzero(Kbat, sizeof Kbat);
+    blk::wipe(first_key);
+    printf("refused (cp-isk): no live leaf tables (M = %u, first = %u) under non_zk = 0\n", isk_leaves, isk_first);
+    isk_fault = "cp-isk";
+    return End::Refused;
+  }
+  const uint32_t k = anchor_only ? 0u : (args.test_leaf >= 0 ? (uint32_t)args.test_leaf : isk_first + cp::draw_leaf(Kbat, isk_leaves - isk_first));
   batch.leaf = k;
   explicit_bzero(rho, sizeof rho);
 
   // The batch is counted before any of the leaf table is read; k and the keys do not depend on the
   // counts. A thread syncs the count: the_count_is_lasting() or ~CountSync() waits for it.
+  // In non-zk anchor-only mode (M == 0), there is no count.bin and openings are unlimited.
   const double head_counted_from = epoch();
-  int folder;
+  int folder = -1;
   cp::CountSync sync;
-  if (const cp::Counts c = cp::count_a_batch(isk_held, isk_first, isk_leaves, k, a_leaf_bears, folder, a_batch_counts, sync, args.measure ? &laps.count : nullptr); c.say != cp::Counts::ROOM) {
-    explicit_bzero(Kbat, sizeof Kbat);
-    blk::wipe(first_key);
-    if (c.say == cp::Counts::FAULT && c.error == EAGAIN) // `CountSync::start` sets it: no thread
-      printf("cp_prove: the count of leaf %u was raised for this batch, but no thread could be started to bring it to the disk: the machine is short of threads or memory, whatever the lines below say of the file\n", k);
-    the_counts_refuse(c);
-    return End::Refused;
+  if (!anchor_only) {
+    if (const cp::Counts c = cp::count_a_batch(isk_held, isk_first, isk_leaves, k, a_leaf_bears, folder, a_batch_counts, sync, args.measure ? &laps.count : nullptr); c.say != cp::Counts::ROOM) {
+      explicit_bzero(Kbat, sizeof Kbat);
+      blk::wipe(first_key);
+      if (c.say == cp::Counts::FAULT && c.error == EAGAIN) // `CountSync::start` sets it: no thread
+        printf("cp_prove: the count of leaf %u was raised for this batch, but no thread could be started to bring it to the disk: the machine is short of threads or memory, whatever the lines below say of the file\n", k);
+      the_counts_refuse(c);
+      return End::Refused;
+    }
   }
   const double head_counted = epoch(); // the batch is counted; `Opening::counted` is set below
 
@@ -630,15 +658,17 @@ inline End Prover::begin_the_batch_on_a_leaf() {
   // table generated twice has equal masks. Zeros pass only with "seed test", which no key protects,
   // and with -public-weights, where cp_commit draws no bytes so that anyone can generate the same
   // commitment.
-  uint8_t fresh[32], any = 0;
-  const bool read = cp::read_32_secret_bytes(folder, cp::LEAF_FRESH_FILE, fresh);
-  for (uint8_t byte : fresh) any |= byte;
-  const bool fresh_good = read && (any || isk_test_seed || !args.public_weights.empty());
+  uint8_t fresh[32] = {0}, any = 0;
+  bool fresh_good = anchor_only;
+  if (!anchor_only) {
+    const bool read = cp::read_32_secret_bytes(folder, cp::LEAF_FRESH_FILE, fresh);
+    for (uint8_t byte : fresh) any |= byte;
+    fresh_good = read && (any || isk_test_seed || !args.public_weights.empty());
+  }
   bool good = fresh_good;
   {
-    // The table's making key (copy_table_key()), as the committer derives it: from the seed, k,
-    // fresh.bin, the configuration digest and the table's shape. The shape words are cut out of a
-    // table name: root | configuration digest | shape words (blocks/iop/foldeq.h, index_name()).
+    // The table's making key (first_table_key() for anchor-only, copy_table_key() for leaf tables),
+    // as the committer derives it: from the seed, (k, fresh.bin), configuration digest and shape.
     const blk::Digest &c = frame->fixed().configuration;
     const std::vector<blk::u8> name = blk::index_name(blk::Digest{}, frame->fixed().lin.fold.index, c);
     blk::Reader words(name.data(), name.size());
@@ -650,23 +680,31 @@ inline End Prover::begin_the_batch_on_a_leaf() {
       printf("internal error: a stored table's name is not two digests and whole words of shape\n");
       exit(4);
     }
-    blk::CoinKey seed = blk::coin_key_from_bytes(isk_seed), making = coin_keys::copy_table_key(seed, k, fresh, c, S);
+    blk::CoinKey seed = blk::coin_key_from_bytes(isk_seed);
+    blk::CoinKey making = anchor_only ? coin_keys::first_table_key(seed, c, S) : coin_keys::copy_table_key(seed, k, fresh, c, S);
     coin_keys::key_bytes(hand.mask_seed, making);
     blk::wipe(seed), blk::wipe(making);
   }
   explicit_bzero(fresh, sizeof fresh);
   std::string file;
-  // entry.bin is read through the directory descriptor that count_a_batch() opened. Only its
-  // first part is used (header | root | the record's answers), and only its form is checked.
-  // The LINK proof that ties the table to the anchor is checked by the verifier, not here.
+  // entry.bin (or key.bin in anchor-only mode) is read through the open directory descriptor.
   blk::UnprovedTable unproved;
   const char *entry_says = nullptr;
-  good = good && cp::read_file(folder, cp::LEAF_ENTRY_FILE, file) && file.size() <= 8 + frame->entry().chains.at(0).plan->size_of(0).bytes;
-  close(folder);
-  if (good) {
-    blk::Reader reader((const blk::u8 *)file.data(), file.size());
-    good = blk::read_entry_table_unproved(*frame, reader, unproved, entry_says);
-    if (!good) printf("# the entry of leaf %u: %s\n", k, entry_says ? entry_says : "refused without a reason");
+  if (anchor_only) {
+    good = good && cp::read_file(isk_held.fd, "key.bin", file);
+    if (good) {
+      blk::Reader reader((const blk::u8 *)file.data(), file.size());
+      good = blk::read_key_table_unproved(*frame, reader, unproved, entry_says);
+      if (!good) printf("# the anchor key.bin: %s\n", entry_says ? entry_says : "refused without a reason");
+    }
+  } else {
+    good = good && cp::read_file(folder, cp::LEAF_ENTRY_FILE, file) && file.size() <= 8 + frame->entry().chains.at(0).plan->size_of(0).bytes;
+    close(folder);
+    if (good) {
+      blk::Reader reader((const blk::u8 *)file.data(), file.size());
+      good = blk::read_entry_table_unproved(*frame, reader, unproved, entry_says);
+      if (!good) printf("# the entry of leaf %u: %s\n", k, entry_says ? entry_says : "refused without a reason");
+    }
   }
   if (!good) {
     if (fresh_good)
@@ -754,6 +792,7 @@ inline End Prover::begin_the_batch_on_a_leaf() {
 // still being opened) are dropped too: failing only this batch would hide as well, but on a path
 // that no test runs. The outcome depends on the machine, on no secret.
 inline void Prover::the_count_is_lasting(Opening &o) {
+  if (policy.frame.non_zk && isk_leaves == 0) return;
   const bool first = o.count.under_way();
   const double from = epoch();
   const cp::CountSync::Said &said = o.count.lasting();
@@ -824,7 +863,8 @@ inline End Prover::begin_the_batch_in_the_library() {
   int r;
   {
     InsideTheCloseLibrary inside;
-    r = closer->leaf_begin(hand.root.data(), hand.root.size(), hand.table.record, hand.mask_seed, cp::isk_leaf_nodes(args.isk, batch.leaf).c_str(), std::move(hooks));
+    const std::string nodes_path = (policy.frame.non_zk && isk_leaves == 0) ? cp::isk_anchor_nodes(args.isk) : cp::isk_leaf_nodes(args.isk, batch.leaf);
+    r = closer->leaf_begin(hand.root.data(), hand.root.size(), hand.table.record, hand.mask_seed, nodes_path.c_str(), std::move(hooks));
   }
   lap(head_laps.leaf_begin);
   const blk::IndexName named_by_the_entry = hand.table; // public; saved from the wipe below

@@ -59,7 +59,7 @@ private:
   // Adds a production build's check of the conditions for hiding.
   bool judged(std::string refusal) {
 #ifdef SERVING_BUILD
-    const std::string missed = refusal.empty() ? blk::hiding_conditions_missed_by_the_file(file.frame) : "";
+    const std::string missed = (refusal.empty() && !file.frame.non_zk) ? blk::hiding_conditions_missed_by_the_file(file.frame) : "";
     if (!missed.empty())
       refusal = parameter_file::refusal("prover-only-hiding-conditions", file.line_of("mbln"),
                                         "the file misses conditions for hiding (their names and what each asks: blocks/frame/hiding_conditions.h), which a "
@@ -338,7 +338,7 @@ struct Opt {
       }
     from_weights = weights_word != nullptr;
     M_given = leaves_M >= 0, first_given = first_leaf >= 0, leaves_given = leaves != nullptr;
-    if (from_weights ? config.empty() || leaves_M < 1 || first_given || sweep
+    if (from_weights ? config.empty() || first_given || sweep
                    : !config.empty() || !(leaves_given || M_given || first_given) || keep_level >= 0 || worst_case || !worst_case_table.empty() || keep_for_the_audit || public_seed)
       return false;
     worst_case = from_weights && (!test_seed || worst_case || !worst_case_table.empty());

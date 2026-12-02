@@ -496,14 +496,14 @@ class Plan final {
 
   static bool same_setting(const Setting &a, const Setting &b) {  // as many names as a Setting has fields, so that a new field stops the build here
     const auto &[field_name, p, degree, circle, f_bytes, e_bytes, digest_bytes, salt_bytes, nonce_bytes, position_bytes, hash_block_bytes, label_bytes, chain_extra_bytes, chain_free_words, target,
-                 instances, samples, saved_coefficient, work] = a;
+                 instances, samples, saved_coefficient, work, non_zk] = a;
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 3; ++j)
         if (work[i][j] != b.work[i][j]) return false;
     return field_name == b.field_name && Big::cmp(p, b.p) == 0 && degree == b.degree && circle == b.circle && f_bytes == b.f_bytes && e_bytes == b.e_bytes && digest_bytes == b.digest_bytes &&
            salt_bytes == b.salt_bytes && nonce_bytes == b.nonce_bytes && position_bytes == b.position_bytes && hash_block_bytes == b.hash_block_bytes && label_bytes == b.label_bytes &&
            chain_extra_bytes == b.chain_extra_bytes && chain_free_words == b.chain_free_words && target == b.target &&
-           instances == b.instances && samples == b.samples && saved_coefficient == b.saved_coefficient;
+           instances == b.instances && samples == b.samples && saved_coefficient == b.saved_coefficient && non_zk == b.non_zk;
   }
 
   /* For tests that build or alter a plan by hand. Under BLK_PLANS_BY_HAND_FOR_A_TEST all that

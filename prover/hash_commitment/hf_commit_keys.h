@@ -34,7 +34,7 @@ struct TableFacts {
     BLK_REQUIRE(words.at_end() && !shape.empty(), "behind its two digests a stored table's name is words of shape");
   }
 };
-static int take_the_seed(const Opt &O); // hf_commit.cu, as the next two
+static int take_the_seed(const Opt &O, const blk::Digest &configuration, bool non_zk); // hf_commit.cu, as the next two
 static bool the_coins_key_is(const uint8_t key[32]);
 static void hold_the_coins_key(const uint8_t key[32]);
 
@@ -143,8 +143,8 @@ struct Make {
   // is derived, and returns 0 or an exit code. tree(MakersKey) builds the tree and the record.
   // Returns 0, or the exit code from drawing or writing the seed.
   template <class Written, class Tree>
-  static int the_first_table(const Opt &O, const TableFacts &facts, TableKey &out, Written seed_is_written, Tree tree) {
-    if (int rc = take_the_seed(O)) return rc; // the only call that draws the seed
+  static int the_first_table(const Opt &O, const TableFacts &facts, TableKey &out, Written seed_is_written, Tree tree, bool non_zk = false) {
+    if (int rc = take_the_seed(O, facts.configuration, non_zk)) return rc; // the only call that draws the seed
     if (int rc = seed_is_written()) return rc;
     ::derivation_check::the_seed_is(the_seed().w, facts.configuration.w, facts.shape.data(), facts.shape.size());
     out.derive(facts, 0, nullptr);

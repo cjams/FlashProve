@@ -862,9 +862,9 @@ struct PolScan {
   Hdr h;
   CallLines polCalls, polCallsH, polCallsA;
   bool lidbSeen = false, nminHSeen = false, egSeen = false, smaxSeen = false, xlSeen = false;
-  bool miLayerSeen = false, miBankSeen = false, miJSpaceSeen = false;
+  bool miLayerSeen = false, miBankSeen = false, miJSpaceSeen = false, miTapSeen = false;
   int miLayer = -1;
-  unsigned miBank = 0, miJSpace = 0;
+  unsigned miBank = 0, miJSpace = 0, miTap = 0;
   /* The 4 DW optional lines of the parameter file, tsilu0 to texp<DW - 1>, hold the digests of the
      four public tables, DW words each, in the order SILU, FS (SIG if the line gcl is absent), the
      RoPE table, the softmax table. tblAt counts the lines read: after the scan it is 0 or TBLW. */
@@ -1093,8 +1093,8 @@ static void polScan(PolScan &PS, const string &polB) {
       /* Optional line "xl 5": verifier/docs/parameter-file.md, "9. Optional lines" and
        * "The optional lines on the model's arithmetic". */
       if (!strncmp(line, "xl ", 3)) {
-        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
-            !polCallsH.empty() || !scanned())
+        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
+            !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-xl");
         oneSpelling();
         if (val != 5) refuse("policy-xl");
@@ -1104,8 +1104,8 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_layer <ell>": enables modular MI_g sub-proof on fixed layer ell. */
       if (!strncmp(line, "mi_layer ", 9)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
-            !polCallsH.empty() || !scanned())
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
+            !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-mi-layer");
         oneSpelling();
         if (val > 4095) refuse("policy-mi-layer");
@@ -1115,8 +1115,8 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_bank <P>": enables Link-0 MI_BANK fanout sub-proof with P direction slots. */
       if (!strncmp(line, "mi_bank ", 8)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
-            !polCallsH.empty() || !scanned())
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
+            !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-mi-bank");
         oneSpelling();
         if (!mi::mi_is_valid_bank_size((unsigned)val)) refuse("policy-mi-bank");
@@ -1126,13 +1126,24 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_jspace <J>": enables J low-rank MI_JSPACE projection slots (composable or standalone). */
       if (!strncmp(line, "mi_jspace ", 10)) {
-        if (!llSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-mi-jspace");
         oneSpelling();
         if (!mi::mi_is_valid_jspace_slots((unsigned)val)) refuse("policy-mi-jspace");
         PS.miJSpace = (unsigned)val;
         PS.miJSpaceSeen = true;
+        continue;
+      }
+      /* Optional line "mi_linear_tap <S>": enables S model-agnostic MI_LINEAR_TAP slots (1..16). */
+      if (!strncmp(line, "mi_linear_tap ", 14)) {
+        if (!llSeen || PS.miTapSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+            !polCallsH.empty() || !scanned())
+          refuse("policy-mi-linear-tap");
+        oneSpelling();
+        if (!mi::mi_is_valid_tap_slots((unsigned)val)) refuse("policy-mi-linear-tap");
+        PS.miTap = (unsigned)val;
+        PS.miTapSeen = true;
         continue;
       }
       /* Optional lines with the digests of the four public tables, DW words each:
@@ -1269,6 +1280,8 @@ struct CallInputs {
   vector<string> miDirectionSpecs; // -mi-direction <file>:<tau_max|off>:<tau_mean|off> (mi_bank)
   vector<string> miJSpacePaths;    // -mi-jspace <file.jbasis> (mi_jspace)
   string miJSpaceCoordsPath;       // -mi-jspace-coords <file.jspace> (mi_jspace)
+  vector<string> miTapPaths;       // -mi-tap <file.tapbasis> (mi_linear_tap)
+  string miTapCoordsPath;          // -mi-tap-coords <file.tap> (mi_linear_tap)
 };
 /* The envelope of a CallInputs: `runStage` cannot read what a call is about before its plans are
    fixed, since the numbers, types and lengths of all that a proof holds must follow from the three
@@ -1300,6 +1313,7 @@ struct StageInputs {
   int nthreads = 1;
   bool quiet = false, shapesAsked = false, fieldsAsked = false;
   bool arraysAsked = false;        // only lists segments' arrays, for prover/tools/pack_layout.py
+  bool allowNonZk = false;         // -allow-non-zk: required to verify non_zk 1 commitments/proofs
 };
 /* Runs one stage of a call: makes the sub-proofs' plans, which `blk::configure` needs, then runs
    the stage key (`blk::check_key`), leaf (`blk::check_entry_if_tested`) or request
@@ -1362,6 +1376,7 @@ static int runStage(const StageInputs &in) {
     for (size_t j = 0; j < k; j++) layW(i + j, 0);
   };
   polPrescan(PS, polB);
+  if (PS.frame.non_zk && !in.allowNonZk && !in.then && !in.planOnly) refuse("non-zk-not-allowed");
   {
     if (!so.hl) refuse("policy-name-lt");
     // lt outside 4 .. 16 is rejected here, before anything of 2^lt words is built.
@@ -2138,7 +2153,8 @@ static int runStage(const StageInputs &in) {
   const bool miBankMode = PS.miBankSeen;
   const bool miOn = PS.miLayerSeen || miBankMode;
   const unsigned miJSpaceSlots = PS.miJSpaceSeen ? PS.miJSpace : 0u;
-  const bool miAny = miOn || miJSpaceSlots > 0;
+  const unsigned miTapSlots = PS.miTapSeen ? PS.miTap : 0u;
+  const bool miAny = miOn || miJSpaceSlots > 0 || miTapSlots > 0;
   const unsigned miBankSize = miBankMode ? PS.miBank : 1u;
   const unsigned miLogSlots = mi::mi_log2_pow2(miBankSize);
   const u64 miG = miBankMode ? 0 : (PS.miLayerSeen ? (u64)PS.miLayer / Lam : 0);
@@ -2157,6 +2173,13 @@ static int runStage(const StageInputs &in) {
     if (!mi::mi_jspace_check_no_overflow((uint32_t)d, (uint32_t)T, 1u, 1u, ovErr)) {
       printf("mi-jspace-overflow-parameters: %s\n", ovErr.c_str());
       refuse("mi-jspace-overflow-parameters");
+    }
+  }
+  if (miTapSlots > 0) {
+    string ovErr;
+    if (!mi::mi_tap_check_no_overflow((uint32_t)d, (uint32_t)T, 1u, 1u, 2047u, ovErr)) {
+      printf("mi-linear-tap-overflow-parameters: %s\n", ovErr.c_str());
+      refuse("mi-linear-tap-overflow-parameters");
     }
   }
   std::unique_ptr<mi::BoundMIRequest> miBoundH;
@@ -2406,12 +2429,16 @@ static int runStage(const StageInputs &in) {
     /* The leaf table on which the proof was made is read from the leaf file, for form only. The
        stages leaf and key check that file and the key file: a YES needs all three to pass. */
     if (!planOnly) {
-      if (!ask.keyB || !ask.entryB) refuse("internal-cp-cut");
-      const char *why = nullptr;
-      blk::Reader head((const blk::u8 *)ask.entryB->data(), ask.entryB->size());
-      if (!blk::read_entry_table_unproved(*confH, head, further, why)) {
-        printf("entry: %s\n", why ? why : "refused");
-        refuse("entry-refused");
+      if (!ask.keyB) refuse("internal-cp-cut");
+      if (ask.entryB) {
+        const char *why = nullptr;
+        blk::Reader head((const blk::u8 *)ask.entryB->data(), ask.entryB->size());
+        if (!blk::read_entry_table_unproved(*confH, head, further, why)) {
+          printf("entry: %s\n", why ? why : "refused");
+          refuse("entry-refused");
+        }
+      } else if (!(PS.frame.non_zk && ask.entry == 0)) {
+        refuse("internal-cp-cut");
       }
       static_assert(HEXW == 2 * blk::DIGEST_BYTES, "the field ms= takes the ID's digits");
       memcpy(commitmentIdHex, idHexH.c_str(), HEXW + 1);
@@ -2421,15 +2448,18 @@ static int runStage(const StageInputs &in) {
   // The test comes after the statement's last write and before any word of the proof is used.
   for (size_t i = 0; i < st.size(); i++)
     if (!so.laid[i]) refuse("internal-statement-cover");
-  if (!quiet) printf("ok the request's form; key's and entry's tables read for their form alone\n");
+  if (!quiet)
+    printf("ok the request's form; %s read for their form alone\n",
+           (PS.frame.non_zk && !planOnly && !ask.entryB) ? "key's anchor table" : "key's and entry's tables");
   /* The accounting (blocks/numbers/accounting.h) is that of the plan which the proof's checker
      follows. The deciding comparison is exact: every round's error, proof of work counted, is at
      most 2^-sec (the parameter file's line `sec`), and the requested bits must not exceed sec. */
   acctOfH(confH->proof(), "a proof", "request", false);
   // The call above compared the proof file's plan. The record for the parent is the whole call's:
-  // all three files' plans together, as in a planning call. Stages key and leaf compare and record
-  // their own.
-  acctNote = blk::account(blk::merged(confH->sized().d.set, {confH->key(), confH->entry(), confH->proof()}));
+  // all three files' plans together, as in a planning call (or key + proof in anchor-only non_zk mode).
+  acctNote = (PS.frame.non_zk && !planOnly && !ask.entryB)
+                 ? blk::account(blk::merged(confH->sized().d.set, {confH->key(), confH->proof()}))
+                 : blk::account(blk::merged(confH->sized().d.set, {confH->key(), confH->entry(), confH->proof()}));
 
   // The conditions of the standard parameter form; `Served` (vf_common.h) explains each. Three
   // cannot fail here, since such inputs are rejected earlier; they stay to keep the list complete:
@@ -2526,6 +2556,10 @@ static int runStage(const StageInputs &in) {
       printf("plan: MI direction sub-proof MI%llu on layer %d (group %llu, layer_in_group %llu)\n", (unsigned long long)miG, PS.miLayer, (unsigned long long)miG, (unsigned long long)miLam);
     if (miJSpaceSlots > 0)
       printf("plan: MI_JSPACE low-rank projection verification with %u slots across all %llu layers\n", miJSpaceSlots, (unsigned long long)h.L);
+    if (miTapSlots > 0)
+      printf("plan: MI_LINEAR_TAP unified linear tap verification with %u slots across all %llu layers\n", miTapSlots, (unsigned long long)h.L);
+    if (PS.frame.non_zk)
+      printf("WARNING: non-zk mode (weights and activations are NOT hidden)\n");
     if (tblAt == TBLW)
       printf("plan: this program's four public tables match the parameter file's digests (lines tsilu0 .. texp%u)\n",
              DW - 1);
@@ -2542,7 +2576,7 @@ static int runStage(const StageInputs &in) {
      through runLinksH, then their pending claims on the weight table. The tests that identify
      format and commitment are done (see namingDone). */
   namingDone = true;
-  const blk::UnprovedTable &tableH = further; // named by its root; blocks/ reads its opened columns
+  const blk::UnprovedTable &tableH = (PS.frame.non_zk && !ask.entryB) ? first : further; // named by its root; blocks/ reads its opened columns
   string requestH = bytesOfH(stNoReplyH);
   if (!miOn) {
     if (!ask.miDirectionSpecs.empty() || !ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
@@ -2551,6 +2585,10 @@ static int runStage(const StageInputs &in) {
   if (miJSpaceSlots == 0) {
     if (!ask.miJSpacePaths.empty() || !ask.miJSpaceCoordsPath.empty())
       refuseWhyH("mi-jspace-unexpected-flags", "MI_JSPACE CLI flags given, but policy.txt has no mi_jspace");
+  }
+  if (miTapSlots == 0) {
+    if (!ask.miTapPaths.empty() || !ask.miTapCoordsPath.empty())
+      refuseWhyH("mi-linear-tap-unexpected-flags", "MI_LINEAR_TAP CLI flags given, but policy.txt has no mi_linear_tap");
   }
   if (miAny) {
     mi::MIRequestConfig miCfg;
@@ -2620,6 +2658,48 @@ static int runStage(const StageInputs &in) {
       }
       miCfg.jspace_slots_policy = miJSpaceSlots;
     }
+    if (miTapSlots > 0) {
+      if (ask.miTapCoordsPath.empty())
+        refuseWhyH("mi-linear-tap-coords-missing", "policy has mi_linear_tap, so -mi-tap-coords <file.tap> is required");
+      if (ask.miTapPaths.size() > (size_t)miTapSlots)
+        refuseWhyH("mi-linear-tap-overflow", "more -mi-tap flags than policy mi_linear_tap slots");
+      const bool hasQaShort = !rdQS.empty();
+      vector<mi::MITapBasis> bases(ask.miTapPaths.size());
+      for (size_t s = 0; s < ask.miTapPaths.size(); s++) {
+        string perr;
+        if (!mi::mi_tap_basis_read(ask.miTapPaths[s], (uint32_t)h.L, 0u, bases[s], perr))
+          refuseWhyH("mi-linear-tap-basis-invalid", perr);
+        mi::MITapSiteInfo sinfo;
+        if (!mi::mi_resolve_site(bases[s].site_id, (uint32_t)d, (uint32_t)f, hasQaShort, sinfo, perr, (uint32_t)y.dq))
+          refuseWhyH("mi-linear-tap-site-unsupported", perr);
+        if (!sinfo.wired_in_g)
+          refuseWhyH("mi-linear-tap-site-unsupported",
+                     "site_id " + std::to_string(bases[s].site_id) + " (" + sinfo.name + ") is not wired at short point zt_g in G_g");
+        if (bases[s].site_dim != sinfo.site_dim)
+          refuseWhyH("mi-linear-tap-basis-invalid",
+                     "FPLT site_dim (" + std::to_string(bases[s].site_dim) + ") != site " + sinfo.name + " dim (" +
+                         std::to_string(sinfo.site_dim) + ")");
+        if (bases[s].max_abs_wire < sinfo.default_max_abs_wire)
+          refuseWhyH("mi-linear-tap-basis-invalid",
+                     "FPLT max_abs_wire (" + std::to_string(bases[s].max_abs_wire) + ") < circuit wire bound (" +
+                         std::to_string(sinfo.default_max_abs_wire) + ")");
+        if (!mi::mi_tap_check_no_overflow(bases[s].site_dim, (uint32_t)T, bases[s].rows, bases[s].max_abs_v,
+                                          bases[s].max_abs_wire, perr))
+          refuseWhyH("mi-linear-tap-overflow-parameters", perr);
+      }
+      vector<mi::MITapCoordsSlot> coords;
+      {
+        string perr;
+        if (!mi::mi_tap_coords_read(ask.miTapCoordsPath, miTapSlots, (uint32_t)h.L, (uint32_t)T, coords, perr))
+          refuseWhyH("mi-linear-tap-coords-invalid", perr);
+      }
+      {
+        string perr;
+        if (!mi::mi_tap_attach_coords(bases, coords, miTapSlots, (uint32_t)T, miCfg.tap_slots, perr))
+          refuseWhyH("mi-linear-tap-mismatch", perr);
+      }
+      miCfg.tap_slots_policy = miTapSlots;
+    }
     miBoundH = std::make_unique<mi::BoundMIRequest>(mi::bind_mi_request(std::move(miCfg), requestH));
   }
   const string fileWordsH = bytesOfH(so.req); // the request file's words
@@ -2666,6 +2746,18 @@ static int runStage(const StageInputs &in) {
       printf("mi-jspace: slot=%u layer=%u rank=%u T=%u max_abs_v=%u basis_digest=%s coords_digest=%s\n", s,
              js.basis.layer, js.basis.rank, js.T, js.basis.max_abs_v,
              mi::mi_digest_hex(js.basis.digest).c_str(), mi::mi_digest_hex(js.C_digest).c_str());
+    }
+  }
+  if (miTapSlots > 0) {
+    if (!miBoundH) refuse("internal-mi-unbound");
+    const mi::MIRequestConfig &miCfg = miBoundH->cfg();
+    for (unsigned s = 0; s < miTapSlots; s++) {
+      if (!miCfg.tap_slots[s].active) continue;
+      const mi::MITapSlot &ts = miCfg.tap_slots[s];
+      printf("mi-linear-tap: slot=%u layer=%u site=%u repr=%u dim=%u rows=%u T=%u max_v=%u max_w=%u basis_digest=%s coords_digest=%s\n",
+             s, ts.basis.layer, ts.basis.site_id, ts.basis.repr_kind, ts.basis.site_dim, ts.basis.rows, ts.T,
+             ts.basis.max_abs_v, ts.basis.max_abs_wire,
+             mi::mi_digest_hex(ts.basis.digest).c_str(), mi::mi_digest_hex(ts.C_digest).c_str());
     }
   }
   if (!quiet)
@@ -2780,6 +2872,8 @@ struct CpId {
   bool policyGiven = false; // the call had -policy
   bool showStages = false;  // -show-stages: prints the stages' output also if the call cannot pass
   bool noWork = false;      // -no-proof-of-work: no pass if a round meets the target only with its work
+  bool nonZk = false;       // policy.txt has non_zk 1
+  bool anchorOnly = false;  // non_zk 1 anchor-only mode (2 stages: key + request, no leaf/<k>.bin)
 };
 // What cpCovered() returns. line: "covered: ..". policy: the parameter file's acceptance policy,
 // as printed after "WITHIN LIMITS: ". otherKind: a request token was checked under one other than
@@ -3070,8 +3164,10 @@ static int cpStagesRun(const vector<CpStage> &stages, const char *good, int good
               (call.by_work == 1 ? " round meets" : " rounds meet") + " the parameter file's target only with proof of work counted)\n";
   // No run of a verifier can know how the masks were made.
   // Names the files as a planning call does (blocks/frame/prints.h), so the outputs are comparable.
-  blk::print_accounting(call, stages.size() > 1 ? "key, entry and proof" : !strcmp(stages[0].name, "key") ? "the key" : "an entry");
+  blk::print_accounting(call, stages.size() > 1 ? (id.anchorOnly ? "key and proof" : "key, entry and proof")
+                                                : !strcmp(stages[0].name, "key") ? "the key" : "an entry");
   printf("accounting: asked of this call: %g bits\n", asked);
+  if (id.nonZk) printf("WARNING: non-zk mode (weights and activations are NOT hidden)\n");
   // -key and -leaf print no IDLINE: a committer that copies their output still prints at most one.
   const string idLine = covered ? string(IDLINE) + (hideId ? IDHIDDEN : idHex.c_str()) + "\n" : "";
   printf("%s%sid: %s\nh_par=%s\n%s"
@@ -3097,10 +3193,18 @@ static int cpStagesRun(const vector<CpStage> &stages, const char *good, int good
   // to be hex digits. Of the request: what "covered:" shows, no token or digest of tokens.
   auto resultLine = [&](int status) {
     if (!covered) return;
-    printf(RESULTWORD " status=%d claim=%s id=%s bits=%.0f work=%u work-rounds=%llu least-round=%.2f least-round-without-work=%.2f commitment-assumed-rounds=%llu record=1 %s "
-                      "stages=key,leaf,request dw=%u build=%s\n",
-           status, about.claim, hideId ? IDHIDDEN : idHex.c_str(), asked, call.needs_work ? mostWork : 0u, (unsigned long long)(call.needs_work ? call.by_work : 0),
-           blk::cut2(call.groups[0].all()), blk::cut2(call.lists.bits), (unsigned long long)oneTimeAssumed, about.fields.c_str(), DW, VF_SOURCE_DIGEST);
+    if (id.nonZk) {
+      printf(RESULTWORD " status=%d claim=%s id=%s bits=%.0f work=%u work-rounds=%llu least-round=%.2f least-round-without-work=%.2f commitment-assumed-rounds=%llu record=1 %s "
+                        "stages=%s non-zk=1 dw=%u build=%s\n",
+             status, about.claim, hideId ? IDHIDDEN : idHex.c_str(), asked, call.needs_work ? mostWork : 0u, (unsigned long long)(call.needs_work ? call.by_work : 0),
+             blk::cut2(call.groups[0].all()), blk::cut2(call.lists.bits), (unsigned long long)oneTimeAssumed, about.fields.c_str(),
+             id.anchorOnly ? "key,request" : "key,leaf,request", DW, VF_SOURCE_DIGEST);
+    } else {
+      printf(RESULTWORD " status=%d claim=%s id=%s bits=%.0f work=%u work-rounds=%llu least-round=%.2f least-round-without-work=%.2f commitment-assumed-rounds=%llu record=1 %s "
+                        "stages=key,leaf,request dw=%u build=%s\n",
+             status, about.claim, hideId ? IDHIDDEN : idHex.c_str(), asked, call.needs_work ? mostWork : 0u, (unsigned long long)(call.needs_work ? call.by_work : 0),
+             blk::cut2(call.groups[0].all()), blk::cut2(call.lists.bits), (unsigned long long)oneTimeAssumed, about.fields.c_str(), DW, VF_SOURCE_DIGEST);
+    }
   };
   // Each stage has checked belowBar and TEST_BUILD for itself; both are checked again here.
   if (!causes.empty() || belowBar || TEST_BUILD) {
@@ -3198,6 +3302,7 @@ static int cpUsage(const string &fault) {
       "    [-policy <kind>,<C>,<theta>,<cap>,<s>,<sh>]\n"
       "    [-mi-direction <file.bin>:<tau_max|off>:<tau_mean|off> ...]\n"
       "    [-mi-jspace <file.jbasis> ...] [-mi-jspace-coords <file.jspace>]\n"
+      "    [-mi-tap <file.tapbasis> ...] [-mi-tap-coords <file.tap>] [-allow-non-zk]\n"
       "  one call checks ivk's key.bin, the entry ivk/leaf/<k>.bin that the proof names, and the proof\n"
       "  -id: the commitment's ID, which names the key's table and the three files of the config folder together. Take it\n"
       "    from where the commitment is published, or from whoever vouches for the model, before you send your request,\n"
@@ -3243,6 +3348,9 @@ static int cpUsage(const string &fault) {
       "    the rejected files: use it to find out which check failed, and trust or copy nothing in it\n"
       "  -mi-jspace <file.jbasis>: repeatable (up to policy mi_jspace slots) FPJS low-rank projection basis file\n"
       "  -mi-jspace-coords <file.jspace>: required when policy.txt has mi_jspace; FPJC public integer coordinates file\n"
+      "  -mi-tap <file.tapbasis>: repeatable (up to policy mi_linear_tap slots) FPLT linear tap basis file\n"
+      "  -mi-tap-coords <file.tap>: required when policy.txt has mi_linear_tap; FPLC public integer coordinates file\n"
+      "  -allow-non-zk: explicitly allow verifying a non_zk 1 soundness-only commitment/proof (weights and activations are NOT hidden)\n"
       "  last line and status:\n"
       "    YES, 0\n"
       "    WITHIN LIMITS: <the policy>, %d: as YES, with a token of the request checked under the policy that you named,\n"
@@ -3463,8 +3571,9 @@ static int cpMain(int argc, char **argv) {
   const char *bitsArg = nullptr, *jArg = nullptr, *idArg = nullptr;
   const char *probeArg = nullptr, *tauMaxArg = nullptr, *tauMeanArg = nullptr;
   const char *miJSpaceCoordsArg = nullptr;
-  vector<string> miDirArgs, miJSpaceArgs;
-  bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false;
+  const char *miTapCoordsArg = nullptr;
+  vector<string> miDirArgs, miJSpaceArgs, miTapArgs;
+  bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false, allowNonZk = false;
   PolicyNamed policy;
   for (int i = first + places; i < argc; i++) {
     if (!strcmp(argv[i], "-bits") && !bitsArg && i + 1 < argc)
@@ -3479,6 +3588,8 @@ static int cpMain(int argc, char **argv) {
       showStages = true;
     else if (!strcmp(argv[i], "-no-proof-of-work"))
       noWork = true;
+    else if (!strcmp(argv[i], "-allow-non-zk"))
+      allowNonZk = true;
     else if (!strcmp(argv[i], "-next-token") && !keyPart && !leafPart)
       nextTokenAsked = true;
     else if (!strcmp(argv[i], "-probe") && !probeArg && !keyPart && !leafPart && i + 1 < argc)
@@ -3493,6 +3604,10 @@ static int cpMain(int argc, char **argv) {
       miJSpaceArgs.emplace_back(argv[++i]);
     else if (!strcmp(argv[i], "-mi-jspace-coords") && !miJSpaceCoordsArg && !keyPart && !leafPart && i + 1 < argc)
       miJSpaceCoordsArg = argv[++i];
+    else if (!strcmp(argv[i], "-mi-tap") && !keyPart && !leafPart && i + 1 < argc)
+      miTapArgs.emplace_back(argv[++i]);
+    else if (!strcmp(argv[i], "-mi-tap-coords") && !miTapCoordsArg && !keyPart && !leafPart && i + 1 < argc)
+      miTapCoordsArg = argv[++i];
     else if (!strcmp(argv[i], "-policy") && !policy.given && !keyPart && !leafPart && i + 1 < argc) {
       if (!policyNamedRead(argv[++i], policy)) {
         fprintf(stderr, "%s\n", POLICY_OPTION_FORM_TEXT);
@@ -3534,6 +3649,8 @@ static int cpMain(int argc, char **argv) {
   about.miDirectionSpecs = std::move(miDirArgs);
   about.miJSpacePaths = std::move(miJSpaceArgs);
   if (miJSpaceCoordsArg) about.miJSpaceCoordsPath = miJSpaceCoordsArg;
+  about.miTapPaths = std::move(miTapArgs);
+  if (miTapCoordsArg) about.miTapCoordsPath = miTapCoordsArg;
   if (tauMaxArg) {
     if (!parseSigned64(tauMaxArg, about.miTauMax)) return cpUsage("invalid -tau-max integer");
     about.miCheckMax = true;
@@ -3543,16 +3660,25 @@ static int cpMain(int argc, char **argv) {
     about.miCheckMean = true;
   }
   const CpConf conf = cpConfRead(at[0]);
+  CpId id;
+  blk::Parameters framePar;
+  {
+    string frameWhy;
+    if (blk::read_parameters(conf.pol, framePar, frameWhy) && framePar.non_zk) {
+      if (!allowNonZk) refuse("non-zk-not-allowed");
+      id.nonZk = true;
+    }
+  }
   needBytes(keyPart || leafPart ? at[1] : (string(at[1]) + "/key.bin").c_str(), keyB, "key");
   /* hPar alone is computed here; each stage computes the commitment ID:
      docs/format/FORMAT.md, "13.5 The commitment ID". */
-  CpId id;
   id.hPar = hex64(hParOf(conf.pol, conf.KL, conf.layout()).w);
   id.named = idArg != nullptr, id.asked = idAsked;
   id.needed = !keyPart && !leafPart;
   id.policyGiven = policy.given, id.showStages = showStages, id.noWork = noWork;
   const u32 polVer = cpPolicyWord(conf.pol);
   cpKeyHead(keyB, polVer);
+  bool anchorOnly = false;
   if (leafPart) {
     needBytes(at[2], entryB, "entry");
   } else if (!keyPart) {
@@ -3567,13 +3693,19 @@ static int cpMain(int argc, char **argv) {
     needBytes(at[4], proofB, "proof");
     const u32 k = cpProofHead(proofB, polVer);
     about.entry = k;
-    if (!readWholeFile((string(at[1]) + "/leaf/" + std::to_string(k) + ".bin").c_str(), entryB))
-      refuse("cp-entry-missing"); // k is the proof header's: a rejection, not an unreadable input
+    if (!readWholeFile((string(at[1]) + "/leaf/" + std::to_string(k) + ".bin").c_str(), entryB)) {
+      if (id.nonZk && k == 0) {
+        anchorOnly = true;
+        id.anchorOnly = true;
+      } else {
+        refuse("cp-entry-missing"); // k is the proof header's: a rejection, not an unreadable input
+      }
+    }
   }
 
   /* The stages, each `runStage` in its own process: key checks key.bin; leaf checks
-     the leaf file, trusting key.bin's table; request checks the proof, trusting the leaf file's. A
-     YES needs all three. */
+     the leaf file, trusting key.bin's table (omitted in non_zk anchor-only mode);
+     request checks the proof, trusting the leaf file's (or anchor's) table. */
   {
     auto stageOn = [&](const char *name, int oneTime, int threads) {
       return CpStage{name, threads, [&, oneTime]() {
@@ -3581,7 +3713,7 @@ static int cpMain(int argc, char **argv) {
                          if (!oneTime) printf("leaf number %u\n", (unsigned)about.entry); // in the stage's output; `stagesText` says when that is printed
                          if (!oneTime) a = about, a.proofB = &proofB, a.nextTokenAsked = nextTokenAsked, a.policy = policy;
                          a.keyB = &keyB;
-                         if (oneTime != 1) a.entryB = &entryB;
+                         if (oneTime != 1 && !anchorOnly) a.entryB = &entryB;
                          a.idAsked = idAsked;
                          const SealedCallInputs sealed(std::move(a));
                          StageInputs in;
@@ -3592,13 +3724,18 @@ static int cpMain(int argc, char **argv) {
                          in.asked = asked;
                          in.quiet = quiet;
                          in.nthreads = innerThreads;
+                         in.allowNonZk = allowNonZk;
                          return runStage(in);
                        }};
     };
     if (keyPart) return cpStagesRun({stageOn("key", 1, nthreads)}, "PART PASSED: key", 3, belowBar, asked, id);
     if (leafPart) return cpStagesRun({stageOn("leaf", 2, nthreads)}, "PART PASSED: leaf", 3, belowBar, asked, id);
     const int few = std::max(1, nthreads / 8);
-    return cpStagesRun({stageOn("key", 1, few), stageOn("leaf", 2, few), stageOn("request", 0, nthreads)}, "YES", 0, belowBar, asked, id,
+    vector<CpStage> stages;
+    stages.push_back(stageOn("key", 1, few));
+    if (!anchorOnly) stages.push_back(stageOn("leaf", 2, few));
+    stages.push_back(stageOn("request", 0, nthreads));
+    return cpStagesRun(stages, "YES", 0, belowBar, asked, id,
                          [&](const string &result) { return cpCovered(about.request, about.entry, result); });
   }
 }

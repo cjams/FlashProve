@@ -210,7 +210,7 @@ struct PartMaker {
   cudaStream_t st = cudaStreamPerThread;
   PartMaker(const HfParams &P_, int lp_, int s_, const hf_key32 *key_, int np_ = 1)
       : P(P_), D(domain(P_.ln)), lp(lp_), s(s_), np(np_), key(key_), limit(mask_limit(key_)), KD(P_.i0 + P_.nm),
-        code{(unsigned)P_.ln, (size_t)P_.i0, (size_t)P_.nm}, tags(P_.configuration, HF_NUM_F, (u32)P_.R) {
+        code{(unsigned)P_.ln, (size_t)P_.i0, (size_t)P_.nm}, tags(P_.configuration, HF_NUM_F, (u32)P_.R, (u32)P_.salt_bytes) {
     if (lp < 1 || lp > 30 || lp > P.ln || s > lp || s < 0 || np < 1) {
       fprintf(stderr, "cp_commit: internal error: a part of 2^%d positions with nodes kept from level %d\n", lp, s);
       exit(4);
@@ -226,8 +226,8 @@ struct PartMaker {
     commit_room(&tw, part_table_bytes(lp, np));
     if (parts_share_a_table(lp)) code_groups::small_table(D, lp, tw, st);
     commit_room(&state, np * chain_bytes((u64)1 << lp));
-    commit_room(&masks, 16 * 8 * mask_stride);
-    commit_room(&own_room, masks_own_room_bytes(16));
+    if (mask_stride) commit_room(&masks, 16 * 8 * mask_stride);
+    if (P.nm) commit_room(&own_room, masks_own_room_bytes(16));
     commit_room(&high, 8 * (size_t)nx * np);
   }
   [[noreturn]] void pads_failed(int end) {
@@ -284,24 +284,26 @@ struct PartMaker {
       size_t cell_stride = 0;
       const int8_t *c = cells.rows(16 * b, 16, &cell_stride, st);
       SPLIT_MARK(CELLS);
-      masks_of_rows(key, limit, 16 * b, (u32)rows, 0, mask_blocks(P.nm), P.nm, masks, mask_stride, st);
-      if (TableFault::planted() == TableFault::ENTRIES_BEFORE) CK(cudaMemsetAsync(masks, 0, (size_t)rows * mask_stride * 8, st));
-      SPLIT_MARK(MASKS);
-      if (!masks_passed) {
-        const int end = masks_own_test(key_again, limit, 16 * b, (u32)rows, 0, mask_blocks(P.nm), P.nm, masks,
-                                       mask_stride, own_room, st);
-        if (end != OWN_GOOD) {
-          fprintf(stderr, "%s: the masks of the rows from %u on are not those of the key's second copy; no table is made\n",
-                  own_stop(end), 16 * b);
-          pads_looked_again = true; // the run is ending: close() erases without comparing again
-          close();
-          exit(4);
+      if (P.nm > 0) {
+        masks_of_rows(key, limit, 16 * b, (u32)rows, 0, mask_blocks(P.nm), P.nm, masks, mask_stride, st);
+        if (TableFault::planted() == TableFault::ENTRIES_BEFORE) CK(cudaMemsetAsync(masks, 0, (size_t)rows * mask_stride * 8, st));
+        SPLIT_MARK(MASKS);
+        if (!masks_passed) {
+          const int end = masks_own_test(key_again, limit, 16 * b, (u32)rows, 0, mask_blocks(P.nm), P.nm, masks,
+                                         mask_stride, own_room, st);
+          if (end != OWN_GOOD) {
+            fprintf(stderr, "%s: the masks of the rows from %u on are not those of the key's second copy; no table is made\n",
+                    own_stop(end), 16 * b);
+            pads_looked_again = true; // the run is ending: close() erases without comparing again
+            close();
+            exit(4);
+          }
+          // [own-test-second-text]: cp_commit checks all the slab's masks by a second implementation.
+          HELD_TO_THE_DERIVATION_CHECK(slab_masks(16 * b, (u32)rows, P.nm, hf_mask_limit_in_use(limit), masks, mask_stride, st))
+          SPLIT_MARK(MASKS_TEST);
         }
-        // [own-test-second-text]: cp_commit checks all the slab's masks by a second implementation.
-        HELD_TO_THE_DERIVATION_CHECK(slab_masks(16 * b, (u32)rows, P.nm, hf_mask_limit_in_use(limit), masks, mask_stride, st))
-        SPLIT_MARK(MASKS_TEST);
+        if (TableFault::planted() == TableFault::ENTRIES_BEHIND) CK(cudaMemsetAsync(masks, 0, (size_t)rows * mask_stride * 8, st));
       }
-      if (TableFault::planted() == TableFault::ENTRIES_BEHIND) CK(cudaMemsetAsync(masks, 0, (size_t)rows * mask_stride * 8, st));
       for (int j = 0; j < count; j++) {
         k_fold_slab<<<dim3((unsigned)std::min<u64>((A + 255) / 256, 8192), 16), 256, 0, st>>>(
             c, cell_stride, masks, mask_stride, P.l, code.message_at(), code.tail_at(), P.nm, lp, high_of(j), nx, rows, V);
@@ -349,7 +351,7 @@ struct PartMaker {
     pads_host.wipe();
     CK(cudaMemsetAsync(V, 0, (size_t)128 << lp, st));
     CK(cudaMemsetAsync(state, 0, np * chain_bytes((u64)1 << lp), st));
-    CK(cudaMemsetAsync(masks, 0, 16 * 8 * mask_stride, st));
+    if (masks) CK(cudaMemsetAsync(masks, 0, 16 * 8 * mask_stride, st));
     if (pads) CK(cudaMemsetAsync(pads, 0, pads_card_bytes(P), st));
     CK(cudaStreamSynchronize(st));
     for (u64 *p : {V, tw, state, masks, high, own_room, pads})
@@ -388,7 +390,7 @@ static inline bool make_table(const HfParams &P, const TablePlan &plan, const hf
   cells->release();
   delete cells;
   CK(cudaGetLastError()); // finds an unread launch error (prover/docs/cuda-status.md, "The rule")
-  kept_rebuild(heap, P.ln, plan.lp, TreeTags(P.configuration, HF_NUM_F, (u32)P.R));
+  kept_rebuild(heap, P.ln, plan.lp, TreeTags(P.configuration, HF_NUM_F, (u32)P.R, (u32)P.salt_bytes));
   if (plan.lines)
     printf("cp_commit: the table's tree: %llu parts: %.1f s\n", (unsigned long long)parts,
            std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());

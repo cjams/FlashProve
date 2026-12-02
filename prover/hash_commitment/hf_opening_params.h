@@ -258,6 +258,8 @@ struct HfParams : HfTableParams {
       return 2;
     }
     hb = s8::now.hb, fhb = s8::now.fhb, pow = s8::now.pow, pows = s8::now.pows, powc = s8::now.powc;
+    non_zk = frame.non_zk;
+    salt_bytes = (int)frame.salt;
     lk = (int)frame.block_log, b = (int)frame.table_rows_log, ln = (int)frame.table_log_n;
     i0 = (uint32_t)frame.table_data, nm = (uint32_t)frame.table_random;
     while ((uint64_t)1 << leafd < frame.slots) leafd++; // `slots` is a power of two

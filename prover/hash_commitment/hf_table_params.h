@@ -62,6 +62,9 @@ struct HfTableParams {
   int ln = 0;              // fln
   // How many answers the table's record stores for each row: policy.txt's line `answers`.
   int answers = 0;
+  // Salt length in bytes (default 40; may be 0 only when non_zk == true) and soundness-only flag.
+  int salt_bytes = 4 * SALTW;
+  bool non_zk = false;
   // The configuration digest, a hash of the public configuration files
   // (docs/format/FORMAT.md, R4.9), as eight words: every hash of T's tree starts from it. The
   // code that reads the public files sets it. While it is all zero, no tag for the tree's hashes
@@ -146,9 +149,13 @@ struct HfTableParams {
     l = (uint64_t)m0 << lcl;
     if (i0 >> 32 || nm >> 32) return "internal-hc-derive: a line's value is below 2^32";
     if (l > i0) return "policy-mask-place: fi0 must be at least the number of a row's data coefficients, " + number(l);
-    if (!(nm & 1)) return "policy-mask-shape: fnm must be odd";
-    if (i0 % power_of_two_at_least(nm))
-      return "policy-mask-place: fi0 must be a multiple of the least power of two that is at least fnm";
+    if (!(nm == 0 && non_zk)) {
+      if (!(nm & 1)) return "policy-mask-shape: fnm must be odd";
+      if (i0 % power_of_two_at_least(nm))
+        return "policy-mask-place: fi0 must be a multiple of the least power of two that is at least fnm";
+    }
+    if (salt_bytes != 4 * SALTW && !(non_zk && salt_bytes == 0))
+      return "policy-salt: weight table salt must be 40 bytes (or 0 in non_zk mode)";
     if (i0 & 1) return "policy-mask-place: fi0 must be even";
     // A row's message, fi0 entries, is a whole number of runs of 2^(lkW - fb) entries.
     if (i0 & (((uint64_t)1 << lcl) - 1)) return "policy-mask-place: fi0 must be a multiple of 2^(lkW - fb)";
