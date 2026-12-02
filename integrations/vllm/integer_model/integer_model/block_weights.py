@@ -86,6 +86,7 @@ from typing import Protocol, cast
 
 import torch
 
+from ._int_gemm import split_to_2limb
 from .parameters import ParameterError, Parameters, given_digests, read_bytes
 from .synthetic_weights import mix64, shift_right64, signed64, stream_entries
 from .weights import NotEnoughMemory, WeightsRejected
@@ -1195,9 +1196,11 @@ class BlockWeights:
         pin_memory: bool | None = None,
         sha256: dict[str, str] | None = None,
         check_free_memory: bool = True,
+        presplit_limbs: bool = True,
     ):
         self.device = torch.device(device)
         self._p = parameters
+        self._presplit_limbs = presplit_limbs and self.device.type == "cuda"
         if (setup_folder is not None or shards is not None) and blocks != "gguf":
             raise ValueError(
                 'setup_folder and shards need blocks = "gguf": only then does this class open what '
@@ -1226,6 +1229,7 @@ class BlockWeights:
         self._slabs = _HostSlabs(self.device.type == "cuda" if pin_memory is None else pin_memory)
         self._stored: dict[tuple[str, int | None], _Stored] = {}
         self._on_device: dict[tuple[str, int | None], torch.Tensor] = {}
+        self._on_device_limbs: dict[tuple[str, int | None], tuple[torch.Tensor, torch.Tensor]] = {}
         self._on_host: dict[tuple[str, int | None, int | None], torch.Tensor] = {}
         # In host memory: one row of blocks per token id.
         self._embedding = torch.empty(0, dtype=torch.uint8)
@@ -1349,6 +1353,20 @@ class BlockWeights:
                         rows.start, rows.stop, dtype=torch.int64, device=self.device
                     )
                     self._hash(digest, self.embedding_rows(token_ids).to(torch.int32))
+            elif self._presplit_limbs:
+                # Store non-routed GPU matrices pre-split as two separate >=256B-aligned balanced
+                # base-256 signed-byte tensors (w_lo, w_hi): exact same memory footprint as int16
+                # (2 bytes/weight) and ready for aligned exact INT8->INT32 GEMM/GEMV.
+                w_lo = torch.empty((outputs, inputs), dtype=torch.int8, device=self.device)
+                w_hi = torch.empty((outputs, inputs), dtype=torch.int8, device=self.device)
+                self._on_device_limbs[(name, layer)] = (w_lo, w_hi)
+                for rows in pieces:
+                    blocks = source.blocks(name, layer, rows).to(self.device)
+                    chunk = self._integers(stored, blocks, torch.int16)
+                    self._hash(digest, chunk)
+                    c_lo, c_hi = split_to_2limb(chunk)
+                    w_lo[rows.start : rows.stop].copy_(c_lo)
+                    w_hi[rows.start : rows.stop].copy_(c_hi)
             else:
                 kept = self._on_device[(name, layer)] = torch.empty(
                     (outputs, inputs), dtype=torch.int16, device=self.device
@@ -1400,7 +1418,22 @@ class BlockWeights:
             return self._integers(
                 stored, blocks.view(-1, BLOCK_BYTES[stored.storage_type]), torch.int16
             )
+        limbs = self._on_device_limbs.get((name, layer))
+        if limbs is not None:
+            w_lo, w_hi = limbs
+            return (w_hi.to(torch.int16) << 8) + w_lo.to(torch.int16)
         return self._on_device[(name, layer)]
+
+    def matrix_limbs(
+        self, name: str, layer: int | None = None, expert: int | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Returns pre-split balanced base-256 int8 limbs (w_lo, w_hi) for a CUDA matrix, where
+        w = w_lo + 256 * w_hi exactly, or None when not pre-split (e.g. on CPU)."""
+        if name in _ROUTED:
+            if self.device.type != "cuda":
+                return None
+            return split_to_2limb(self.matrix(name, layer, expert))
+        return self._on_device_limbs.get((name, layer))
 
     def embedding_rows(self, token_ids: torch.Tensor) -> torch.Tensor:
         if token_ids.numel() and not 0 <= int(token_ids.min()) <= int(token_ids.max()) < self._p.V:

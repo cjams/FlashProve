@@ -31,8 +31,10 @@ from .arithmetic import (
     balanced_low_byte,
     clamp,
     exact_product,
+    exact_product_presplit,
     first_argmax,
     floor_quotient,
+    get_exact_product_backend,
     rounded_quotient,
     wide_add,
     wide_isqrt,
@@ -353,9 +355,26 @@ class IntegerModel:
         outputs: int,
         layer: int | None = None,
         expert: int | None = None,
+        *,
+        x_limbs: int = 2,
     ) -> torch.Tensor:
         """The rows of x times one weight matrix. The weights' range is not tested here: the weight
         source must guarantee it (WeightSource)."""
+        if (
+            self.device.type == "cuda"
+            and get_exact_product_backend() != "fp64"
+            and hasattr(self.weights, "matrix_limbs")
+        ):
+            limbs = self.weights.matrix_limbs(name, layer, expert)
+            if limbs is not None:
+                w_lo, w_hi = limbs
+                if tuple(w_lo.shape) != (outputs, x.shape[1]):
+                    where = f" of layer {layer}" if layer is not None else ""
+                    raise ValueError(
+                        f"The weight matrix {name}{where} has shape {tuple(w_lo.shape)}, not "
+                        f"{(outputs, x.shape[1])}."
+                    )
+                return exact_product_presplit(x, w_lo, w_hi, x_limbs=x_limbs)
         w = self.weights.matrix(name, layer, expert)
         if tuple(w.shape) != (outputs, x.shape[1]):
             where = f" of layer {layer}" if layer is not None else ""
@@ -363,7 +382,7 @@ class IntegerModel:
                 f"The weight matrix {name}{where} has shape {tuple(w.shape)}, not "
                 f"{(outputs, x.shape[1])}."
             )
-        return exact_product(x, w)
+        return exact_product(x, w, x_limbs=x_limbs, w_is_2limb=True)
 
     def _norm(
         self,
@@ -471,16 +490,21 @@ class IntegerModel:
         for g in range(p.n_g):
             keys_g = seq.keys[layer, :end, g * p.dh : (g + 1) * p.dh]
             values_g = seq.values[layer, :end, g * p.dh : (g + 1) * p.dh]
-            # Exact by bound (b).
-            s = exact_product(q[:, g].reshape(n * heads_per_group, p.dh), keys_g)
+            # Exact by bound (b). Both q and keys_g are clamped to [-2047, 2047] (2-limb).
+            s = exact_product(
+                q[:, g].reshape(n * heads_per_group, p.dh), keys_g, x_limbs=2, w_is_2limb=True
+            )
             s = torch.where(causal[:, None, :], s.view(n, heads_per_group, end), _MASKED_SCORE)
             m = s.amax(dim=-1, keepdim=True)
             u = (m - s) >> k.sh
             # Entry u0 is 0; it is also used for the later positions.
             e = self.tables.softmax[torch.clamp(u, max=u0)]
             # Z >= EX[0] > 0 (EX: the softmax table), because u = 0 at the maximal score.
+            # e is in [0, 2^expS] (<= 16384) and values_g in [-2047, 2047] (both 2-limb).
             Z = e.sum(dim=-1, keepdim=True)
-            acc = exact_product(e.view(n * heads_per_group, end), values_g.T)  # exact by bound (c)
+            acc = exact_product(
+                e.view(n * heads_per_group, end), values_g.T, x_limbs=2, w_is_2limb=True
+            )  # exact by bound (c)
             acc = acc.view(n, heads_per_group, p.dh)
             o[:, g] = floor_quotient(2 * acc + Z, 2 * Z).view(n, heads_per_group * p.dh)
         o = o.view(n, p.dq)
@@ -566,10 +590,11 @@ class IntegerModel:
 
         # Down projection and residual. The shared and the routed part are added before the one
         # shift kd. The sum over all f hidden units is exact by bound (e), and so is each part.
+        # |s| <= smax <= 4095 and |u| <= 32768 -> |su| <= 134,184,960 (exact 4-limb x times 2-limb w).
         su = s * u
-        ad = self._product(su[:, :shared], "Wd", p.d, layer)
+        ad = self._product(su[:, :shared], "Wd", p.d, layer, x_limbs=4)
         for e, rows in rows_of_expert:
-            ad[rows] += self._product(su[rows, shared:], "Wdr", p.d, layer, e)
+            ad[rows] += self._product(su[rows, shared:], "Wdr", p.d, layer, e, x_limbs=4)
         return x + rounded_quotient(ad, k.kd)
 
 

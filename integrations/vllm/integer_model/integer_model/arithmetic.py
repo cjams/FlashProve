@@ -11,9 +11,34 @@ such as a + 2^(k-1) in rounded_quotient. exact_product and wide_isqrt go through
 their docstrings state what they need of the numerical library.
 """
 
+import os
+
 import torch
 
+from ._int_gemm import exact_matmul_cuda, exact_matmul_presplit
+
 FLOAT64_EXACT = 1 << 53  # float64 represents every integer of absolute value up to 2^53
+
+# Exact matmul backend selector:
+#   "auto" (default): exact 2-limb / 4x2-limb INT8->INT32 CUDA kernel on CUDA (with clean FP64
+#                     fallback for CPU, K > 65536, or out-of-range values).
+#   "int8":           same as "auto" (explicitly request INT8->INT32 CUDA kernel).
+#   "fp64":           force stock FP64 matmul path (for parity verification and benchmarking).
+_EXACT_BACKEND = os.environ.get("INTEGER_MODEL_EXACT_BACKEND", "auto").strip().lower()
+
+
+def get_exact_product_backend() -> str:
+    """Return the active exact_product backend ('auto', 'int8', or 'fp64')."""
+    return _EXACT_BACKEND
+
+
+def set_exact_product_backend(backend: str) -> None:
+    """Set the active exact_product backend ('auto', 'int8', or 'fp64')."""
+    global _EXACT_BACKEND
+    b = backend.strip().lower()
+    if b not in ("auto", "int8", "fp64"):
+        raise ValueError(f"Unknown exact_product backend {backend!r}; expected 'auto', 'int8', or 'fp64'.")
+    _EXACT_BACKEND = b
 
 
 def rounded_quotient(a: torch.Tensor, k: int) -> torch.Tensor:
@@ -58,35 +83,75 @@ def first_argmax(a: torch.Tensor) -> torch.Tensor:
 _SLICE_ELEMENTS = 1 << 25
 
 
-def exact_product(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    """x @ w.T, exactly: out[i][j] = sum over k of x[i][k] * w[j][k], for x of shape (n, inputs) and
-    an integer w of shape (outputs, inputs).
-
-    The product runs in float64, because PyTorch has no int64 matrix product on CUDA
-    (https://github.com/pytorch/pytorch/issues/44428). It is exact if, for every i and j, the sum
-    over k of |x[i][k] * w[j][k]| is below 2^53. Then every product and every partial sum, in any
-    order and with or without fused multiply-add, is an integer that float64 represents.
-
-    Exactness also requires the library to form each entry as an ordinary inner product in true
-    float64: not by a Strassen-like algorithm, which multiplies sums of entries (arXiv:cs/0601133,
-    section 3.2.3), nor by cuBLAS's emulated FP64 (the Ozaki scheme). Nothing here can check this.
-    To check the serving GPU: in integrations/vllm/integer_model/,
-    OPERATING.md, "Check that float64 products are exact on your GPU".
-
-    w is converted one slice of output rows at a time, so no float64 copy of a large w exists.
-
-    Prior work: Dumas, Giorgi and Pernet, FFLAS and FFPACK (arXiv:cs/0601133); Slalom
-    (arXiv:1806.03287); CryptGPU (arXiv:2104.10949); CrypTen (arXiv:2109.00984).
-    PUBLISHED-WORKS.md, "Published methods of the integer model in vLLM", lists more.
-    """
+def exact_product_fp64(
+    x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Reference FP64 implementation of exact x @ w.T (+ optional int64 bias)."""
     x64 = x.to(torch.float64)
     out = torch.empty((x.shape[0], w.shape[0]), dtype=torch.int64, device=x.device)
-    rows = max(1, _SLICE_ELEMENTS // w.shape[1])
+    rows = max(1, _SLICE_ELEMENTS // max(1, w.shape[1]))
     for start in range(0, w.shape[0], rows):
         out[:, start : start + rows] = (x64 @ w[start : start + rows].to(torch.float64).T).to(
             torch.int64
         )
+    if bias is not None:
+        out += bias.to(dtype=torch.int64, device=x.device)
     return out
+
+
+def exact_product_presplit(
+    x: torch.Tensor,
+    w_lo: torch.Tensor,
+    w_hi: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    *,
+    x_limbs: int = 2,
+) -> torch.Tensor:
+    """Exact int64 x @ w.T (+ optional int64 bias) using pre-split balanced base-256 int8 limbs
+    (w_lo, w_hi) where w = w_lo + 256 * w_hi.
+
+    Uses the native CUDA INT8->INT32 engine (coalesced __dp4a GEMV for M < 16, cublasLtMatmul
+    Tensor Cores + fused int64 recombine for M >= 16) when active and K <= 65536; otherwise
+    reconstructs w and falls back cleanly to exact_product_fp64.
+    """
+    if (
+        _EXACT_BACKEND != "fp64"
+        and x.is_cuda
+        and w_lo.is_cuda
+        and w_hi.is_cuda
+        and x.shape[1] <= 65536
+    ):
+        try:
+            return exact_matmul_presplit(x, w_lo, w_hi, bias=bias, x_limbs=x_limbs)
+        except RuntimeError:
+            pass
+    w = (w_hi.to(torch.int16) << 8) + w_lo.to(torch.int16)
+    return exact_product_fp64(x, w, bias=bias)
+
+
+def exact_product(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    *,
+    x_limbs: int = 0,
+    w_is_2limb: bool = False,
+) -> torch.Tensor:
+    """x @ w.T (+ optional int64 bias), bit-for-bit exact: out[i][j] = sum_k x[i][k] * w[j][k]
+    (+ bias[j]), for x of shape (n, inputs) and an integer w of shape (outputs, inputs).
+
+    On CUDA, uses the exact balanced signed-byte INT8->INT32 CUDA engine (2-limb or 4-limb x times
+    2-limb w, with coalesced __dp4a GEMV for M < 16 and cublasLtMatmul Tensor Cores for M >= 16)
+    whenever K <= 65536 and operand values lie within the exact limb bounds; falls back cleanly to
+    exact_product_fp64 otherwise (and on CPU, or when backend == 'fp64').
+    """
+    if _EXACT_BACKEND != "fp64" and x.is_cuda and w.is_cuda:
+        res = exact_matmul_cuda(
+            x, w, bias=bias, x_limbs=x_limbs, w_is_2limb=w_is_2limb
+        )
+        if res is not None:
+            return res
+    return exact_product_fp64(x, w, bias=bias)
 
 
 # Wide numbers. A norm's sum of squares can exceed 64 bits. A wide number is a pair (high, low) of

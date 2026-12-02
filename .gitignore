@@ -13,6 +13,7 @@
 /integrations/build/
 /integrations/*.egg-info/
 /integrations/vllm/integer_model/build/
+/integrations/vllm/integer_model/integer_model/_csrc/*.so
 /integrations/vllm/integer_model/*.egg-info/
 
 # What Python and pytest leave behind.
