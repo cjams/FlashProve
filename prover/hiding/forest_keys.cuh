@@ -280,20 +280,18 @@ template <> struct Form<LimbSrc> : ByValues<Form<LimbSrc>> {
 // not below the row count is not reported: its entry is 0, so its value is the key, no row's value,
 // and lookup_tie::k_tie() raises OWN_TEST (no proof). Same for a range table of under 2^16 rows.
 template <> struct Form<PackedSrc> : ByValues<Form<PackedSrc>> {
-  static constexpr int THREADS = 512;
-  static __host__ __device__ int shared(const PackedSrc &) { return POWERS_BYTES + 131072; }
+  static constexpr int THREADS = 256;
+  static __host__ __device__ int shared(const PackedSrc &) { return POWERS_BYTES; }
   const uint16_t *tab;
   __device__ __forceinline__ void init(const PackedSrc &s, const T &alpha, void *sh) {
     set_powers(alpha, sh);
     init_values(s, sh);
+    __syncthreads();
   }
   static constexpr int BITS = 44, NB0 = 4;
-  __device__ __forceinline__ void init_values(const PackedSrc &s, void *sh) {
-    tab = (const uint16_t *)((u8 *)sh + POWERS_BYTES);
-    stage((u8 *)sh + POWERS_BYTES, s.ctab, 131072);
-  }
-  __device__ __forceinline__ u64 value(u32 k) const { return (u64)k + ((u64)tab[k] << 28); }
-  __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)tab[k] << 16; }
+  __device__ __forceinline__ void init_values(const PackedSrc &s, void *) { tab = s.ctab; }
+  __device__ __forceinline__ u64 value(u32 k) const { return (u64)k + ((u64)__ldg(tab + k) << 28); }
+  __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)__ldg(tab + k) << 16; }
   static __host__ __device__ constexpr int turn0(int b) { return b < 2 ? 8 * b : 12 + 8 * b; }
 };
 // Any other table (GENERAL): the row values are read from GPU memory, 8 bytes per key. A key not
@@ -360,7 +358,7 @@ template <class S> inline Launch launch_of(const S &src, const void *kernel, siz
     if (asked.insert(kernel).second)
       CK_ATTRIBUTE(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, l.shared);
   }
-  const int at_once = std::min(227 * 1024 / (l.shared + 1024), 2048 / l.threads);
+  const int at_once = std::max(1, std::min(99 * 1024 / (l.shared + 1024), 1536 / l.threads));
   l.blocks = (int)std::min<size_t>((threads + l.threads - 1) / l.threads, (size_t)g_sms * at_once);
   return l;
 }

@@ -120,12 +120,74 @@ struct Borrowed {
 // and allow for `times` and `add`. lda, ldb and ldc must fit in an int. A, B and C are GPU memory.
 // cuBLAS supports these types only if the addresses A and B, lda and ldb are multiples of 4, and
 // its integer tensor-core kernels accept only the TN form, with m and k divisible by 4.
+#ifdef __CUDACC__
+static __device__ __forceinline__ int load4_i8(const int8_t *row, int c, int k) {
+  if (c + 3 < k && (((uintptr_t)(row + c)) & 3u) == 0) {
+    return *reinterpret_cast<const int *>(row + c);
+  }
+  uint32_t w = 0;
+  for (int b = 0; b < 4; b++) {
+    if (c + b < k) w |= (uint32_t)(uint8_t)row[c + b] << (8 * b);
+  }
+  return (int)w;
+}
+static __global__ void k_gemm_tn_fallback(int m, int n, int k, const int8_t *A, size_t lda, size_t strideA,
+                                          const int8_t *B, size_t ldb, size_t strideB, int *C, size_t ldc,
+                                          size_t strideC, bool add, int times) {
+  __shared__ int sA[16][17], sB[16][17];
+  const int tx = threadIdx.x, ty = threadIdx.y;
+  const int i = blockIdx.x * 16 + tx;
+  const int j = blockIdx.y * 16 + ty;
+  const size_t b = blockIdx.z;
+  const int8_t *Ab = A + b * strideA;
+  const int8_t *Bb = B + b * strideB;
+  int *Cb = C + b * strideC;
+  int acc = 0;
+  for (int c0 = 0; c0 < k; c0 += 64) {
+    const int ca = c0 + 4 * ty;
+    const int cb = c0 + 4 * tx;
+    sA[tx][ty] = (i < m && ca < k) ? load4_i8(Ab + (size_t)i * lda, ca, k) : 0;
+    sB[ty][tx] = (j < n && cb < k) ? load4_i8(Bb + (size_t)j * ldb, cb, k) : 0;
+    __syncthreads();
+#pragma unroll
+    for (int w = 0; w < 16; w++) {
+      acc = __dp4a(sA[tx][w], sB[ty][w], acc);
+    }
+    __syncthreads();
+  }
+  if (i < m && j < n) {
+    const size_t idx = (size_t)j * ldc + i;
+    Cb[idx] = (add ? Cb[idx] : 0) + times * acc;
+  }
+}
+static inline void gemm_tn_fallback(int m, int n, int k, const int8_t *A, size_t lda, size_t strideA, const int8_t *B,
+                                    size_t ldb, size_t strideB, int *C, size_t ldc, size_t strideC, int batch, bool add,
+                                    int times, cudaStream_t stream) {
+  if (m <= 0 || n <= 0 || batch <= 0) return;
+  const int n_chunk = 65535 * 16;
+  for (int j0 = 0; j0 < n; j0 += n_chunk) {
+    const int nj = (n - j0 < n_chunk) ? (n - j0) : n_chunk;
+    const dim3 grid((m + 15) / 16, (nj + 15) / 16, batch);
+    const dim3 block(16, 16);
+    k_gemm_tn_fallback<<<grid, block, 0, stream>>>(m, nj, k, A, lda, strideA, B + (size_t)j0 * ldb, ldb, strideB,
+                                                   C + (size_t)j0 * ldc, ldc, strideC, add, times);
+  }
+}
+#endif
 static inline void gemm_tn(cublasHandle_t handle, int m, int n, int k, const int8_t *A, size_t lda, const int8_t *B,
                            size_t ldb, int *C, size_t ldc, bool add, int times = 1) {
   const int beta = add ? 1 : 0;
   const cublasStatus_t status =
       cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, m, n, k, &times, A, CUDA_R_8I, (int)lda, B, CUDA_R_8I, (int)ldb,
                    &beta, C, CUDA_R_32I, (int)ldc, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
+#ifdef __CUDACC__
+  if (status == CUBLAS_STATUS_NOT_SUPPORTED) {
+    cudaStream_t st = cudaStreamPerThread;
+    cublasGetStream(handle, &st);
+    gemm_tn_fallback(m, n, k, A, lda, 0, B, ldb, 0, C, ldc, 0, 1, add, times, st);
+    return;
+  }
+#endif
   if (status != CUBLAS_STATUS_SUCCESS) {
     // n is not printed: in the routed experts' product (grouped_blocks() in
     // prover/weights_blocks/experts.cuh) it depends on the number of tokens routed to an expert,

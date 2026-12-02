@@ -275,7 +275,7 @@ static inline void ws_of(int xl, const long long *xst, int T_, int d, int NI, lo
   if (xl == 5)
     k_ws<5, 16><<<dim3((T_ + 31) / 32, NI), dim3(32, 16)>>>(xst, T_, d, Ws);
   else
-    k_ws<4, 32><<<dim3((T_ + 31) / 32, NI), dim3(32, 32)>>>(xst, T_, d, Ws);
+    k_ws<4, 16><<<dim3((T_ + 31) / 32, NI), dim3(32, 16)>>>(xst, T_, d, Ws);
 }
 // o[q] = sum_t e[t] * fn(q, t), masked. o must point into the sub-proof's message array: what is
 // stored is the sum plus the mask entry of the slot o + q, a random element (sc_door::claim(),

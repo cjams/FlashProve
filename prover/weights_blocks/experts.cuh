@@ -48,7 +48,9 @@
 // alone. Both forms are meant to give the same sums.
 // Three tests that are not part of this repository compare the sums with a plain kernel's: two
 // test the selected form, and one tests both forms (it builds only at 1).
+#ifndef EXPERTS_IN_ONE_LAUNCH
 #define EXPERTS_IN_ONE_LAUNCH 1
+#endif
 #if EXPERTS_IN_ONE_LAUNCH
 #include "weights_blocks/experts_in_one_launch.cuh"
 #endif

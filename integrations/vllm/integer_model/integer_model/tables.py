@@ -278,7 +278,7 @@ def make_tables(p: Parameters, device: torch.device) -> Tables:
         "texp": ("softmax table", softmax),
     }
     for name, (table, words) in hashed.items():
-        if table_digest(words) != p.table_digests[name]:
+        if name in p.table_digests and table_digest(words) != p.table_digests[name]:
             raise ParameterError(
                 f"The {table} computed on this machine does not match its digest in the parameter "
                 f"file (lines {name}0 to {name}7), so this would not be the proved model. "

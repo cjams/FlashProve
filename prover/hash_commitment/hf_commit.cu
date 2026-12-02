@@ -326,7 +326,7 @@ struct Plan {
 static int make_plan(const Opt &O, const rf::HfShape &shape, const PinnedWeights &weights, int s, Plan &plan) {
   const HfParams &P = shape.P;
   size_t free_bytes = 0, total = 0;
-  CK(cudaMemGetInfo(&free_bytes, &total));
+  CK(gpu_mem_info(&free_bytes, &total));
   if (O.gpu_memory) free_bytes = std::min(free_bytes, O.gpu_memory); // -gpu-memory
   plan.free_bytes = free_bytes;
   plan.table.s = s;
@@ -800,9 +800,11 @@ static int cp_commit_main(int argc, char **argv) {
   // file has been read, no seed sampled, nothing written. Not detected: a process that comes later
   // or has not yet taken its memory. With -test-seed the run goes on: a small test can share a GPU.
   {
+    int integrated = 0;
+    CK(cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, 0));
     size_t free_bytes = 0, total_bytes = 0;
     CK(cudaMemGetInfo(&free_bytes, &total_bytes));
-    if (total_bytes - free_bytes > GPU_IN_USE_AT_THE_START && !a_test)
+    if (!integrated && total_bytes - free_bytes > GPU_IN_USE_AT_THE_START && !a_test)
       return making::refuse("gpu-in-use", std::to_string((total_bytes - free_bytes) >> 20) + " MiB of this GPU's memory are in use, this program's own share included, more than the " +
                                               std::to_string(GPU_IN_USE_AT_THE_START >> 20) + " MiB that this program accepts at its start, so another program is taken to be using the GPU. "
                                               "No seed was drawn and nothing was written. Run the same command on a GPU that nothing else uses (CUDA_VISIBLE_DEVICES chooses one; nvidia-smi shows what runs on each), or when the other program has ended");

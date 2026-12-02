@@ -219,6 +219,10 @@ static inline void prover_gemm(cublasHandle_t h, const i8 *A, const i8 *B, int *
   int one = 1, be = acc;
   cublasStatus_t e = cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, T, N, K, &one, A, CUDA_R_8I, lda, B, CUDA_R_8I, K, &be,
                                   C, CUDA_R_32I, T, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
+  if (e == CUBLAS_STATUS_NOT_SUPPORTED) {
+    blas::gemm_tn_fallback(T, N, K, A, lda, 0, B, K, 0, C, T, 0, 1, acc != 0, 1, s);
+    return;
+  }
   if (e != CUBLAS_STATUS_SUCCESS) {
     printf("GPU error: the cuBLAS int8 matrix multiply failed with status %d (T %d N %d K %d); the program stops\n",
            (int)e, T, N, K);

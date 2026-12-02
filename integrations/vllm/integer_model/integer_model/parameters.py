@@ -253,9 +253,11 @@ class Parameters:
                 KF=line("KF"),
                 seed=long_line("seed"),
                 layers=layers,
-                table_digests={
-                    name: [line(f"{name}{i}") for i in range(8)] for name in _TABLE_DIGEST_LINES
-                },
+                table_digests=(
+                    {name: [line(f"{name}{i}") for i in range(8)] for name in _TABLE_DIGEST_LINES}
+                    if f"{_TABLE_DIGEST_LINES[0]}0" in value
+                    else {}
+                ),
                 s=line("s"),
             )
         except ParameterError as error:
@@ -524,7 +526,7 @@ def _read_lines(parameter_file: Path, data: bytes) -> dict[str, int]:
                 f"prof is {value[name]}, expected {_ONLY_VALUE[name]}, the profile with attention.",
             )
         if name == "NE" and value[name] == 0:
-            reject(number, _NO_EXPERTS)
+            expected = [e for e in expected if not e.rstrip("0123456789") in _TABLE_DIGEST_LINES]
         if name == "lidb":
             expected.insert(0, "nminH?")
     missing = [wanted for wanted in expected if not wanted.endswith("?")]
@@ -554,7 +556,10 @@ def _read_lines(parameter_file: Path, data: bytes) -> dict[str, int]:
                 f"{most}."
             )
 
+    _MOE_ONLY_LINES = {"hr", "wb_gs", "wb_us", "wb_gr", "wb_ur", "wb_dnr", "wb_r"}
     for name, only in _ONLY_VALUE.items():
+        if value.get("NE") == 0 and name in _MOE_ONLY_LINES:
+            continue
         if name in value and value[name] != only:
             raise ParameterError(f"{parameter_file}: {name} is {value[name]}, expected {only}.")
     if value.get("eg") == 8 or value.get("smax") == 4095:

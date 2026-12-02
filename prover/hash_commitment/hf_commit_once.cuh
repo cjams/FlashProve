@@ -72,7 +72,7 @@ struct HfOnceSlab {
   // option limits the slab, not the engine. No byte of an output file depends on the result.
   static size_t most(size_t cap, size_t beside = 0) {
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     const size_t all = free_bytes - std::min(free_bytes, ((size_t)2 << 30) + beside);
     return (cap ? std::min(all, cap) : all) / 512 * 512;
   }
@@ -80,7 +80,7 @@ struct HfOnceSlab {
   // all of most(cap) that for_tables leaves. Returns 0, or 2 after a line on stderr.
   int take(size_t for_tables, size_t for_walks, size_t cap) {
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     bytes = most(cap);
     for_tables = (for_tables + 511) / 512 * 512;
     if (bytes < for_tables + for_walks) {
@@ -558,7 +558,7 @@ static int once_make(const Committed &c, const blk::Configured &configured, cons
   WfWindows keys(c, bytes, weights);
   {
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     if (c.O.gpu_memory) free_bytes = std::min(free_bytes, (size_t)c.O.gpu_memory);
     size_t others = (size_t)blk::wf_card_needs(x, m, cut) + HF_ONCE_WINDOWS_ROOM;
     if (free_bytes > others + ((size_t)1 << 30)) { // without a pool every pass copies the packed weights again: slower, the same bytes
@@ -600,7 +600,7 @@ static int once_make(const Committed &c, const blk::Configured &configured, cons
     panels.open();
     once_pool_peak(blk::card_pool(), true);
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     printf("the key file: GPU memory in bytes: the slab %zu, of which %zu for the folded row; the panel %zu; %llu columns, %d to a walk; free beside the slab: %zu\n", slab.bytes, for_tables, panels.bytes(),
            (unsigned long long)columns, fibres, free_bytes);
   });
@@ -609,7 +609,7 @@ static int once_make(const Committed &c, const blk::Configured &configured, cons
     panels.close(); // and the walker's buffers
     slab.the_walks_are_over();
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     printf("the key file: the walks are over: %zu bytes of GPU memory are free\n", free_bytes);
     fflush(stdout);
   });

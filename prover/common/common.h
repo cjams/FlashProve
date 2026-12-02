@@ -53,6 +53,30 @@ static void dev_info() {
 // larger on another driver or GPU. By then no GPU memory is sized by the model: cp_prove has only
 // ChainHost::init()'s ROOTW words, cp_commit none.
 constexpr size_t GPU_IN_USE_AT_THE_START = (size_t)2 << 30;
+// Like cudaMemGetInfo, but on integrated/unified-memory GPUs (e.g. GB10) Linux page cache makes
+// cudaMemGetInfo report MemFree instead of MemAvailable. Read MemAvailable from /proc/meminfo
+// (leaving 16 GiB for the host and capping at 64 GiB) so memory budgeting sees reclaimable memory.
+static inline cudaError_t gpu_mem_info(size_t *free_bytes, size_t *total_bytes) {
+  cudaError_t e = cudaMemGetInfo(free_bytes, total_bytes);
+  if (e != cudaSuccess) return e;
+  int integrated = 0;
+  if (cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, 0) == cudaSuccess && integrated) {
+    if (FILE *f = fopen("/proc/meminfo", "r")) {
+      char line[256];
+      unsigned long long kb = 0;
+      while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) break;
+      }
+      fclose(f);
+      const size_t avail = (size_t)kb * 1024;
+      const size_t reserve = (size_t)16 << 30;
+      const size_t usable = avail > reserve ? avail - reserve : 0;
+      const size_t capped = std::min(usable, (size_t)64 << 30);
+      if (capped > *free_bytes) *free_bytes = std::min(capped, *total_bytes);
+    }
+  }
+  return cudaSuccess;
+}
 // The gf_ functions work modulo p (FIELD_P): they wrap the field_ functions of
 // prover/field/field_names.h. gf_times_nonresidue() multiplies by FIELD_W = 2.
 

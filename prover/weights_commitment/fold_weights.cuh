@@ -172,18 +172,25 @@ __global__ void integers(const uint8_t *bytes, uint32_t type, uint64_t first, ui
   }
 }
 // The norm whose gains multiply a tensor ("": none), and c_0, the c of gains(): sqrt(d) / 64,
-// for attn_q also divided by sqrt(dh); right only for width d = 5,120 and head dimension dh = 128.
+// for attn_q also divided by sqrt(dh).
 struct Reads {
   const char *norm;
   uint32_t c_word;
 };
-inline Reads reads(const std::string &kind) {
-  if (kind == "attn_q") return {"attn_norm", 0x3DCA62C2u};
-  if (kind == "attn_k" || kind == "attn_v") return {"attn_norm", 0x3F8F1BBDu};
+inline uint32_t float_word(float v) {
+  uint32_t w = 0;
+  memcpy(&w, &v, 4);
+  return w;
+}
+inline Reads reads(const std::string &kind, uint64_t d = 5120, uint64_t dh = 128) {
+  const uint32_t norm_c = float_word((float)(sqrt((double)d) / 64.0));
+  const uint32_t query_c = float_word((float)(sqrt((double)d) / 64.0 / sqrt((double)dh)));
+  if (kind == "attn_q") return {"attn_norm", query_c};
+  if (kind == "attn_k" || kind == "attn_v") return {"attn_norm", norm_c};
   for (const char *k :
        {"ffn_gate", "ffn_up", "ffn_gate_inp", "ffn_gate_shexp", "ffn_up_shexp", "ffn_gate_exps", "ffn_up_exps"})
-    if (kind == k) return {"ffn_norm", 0x3F8F1BBDu};
-  if (kind == "output") return {"output_norm", 0x3F8F1BBDu};
+    if (kind == k) return {"ffn_norm", norm_c};
+  if (kind == "output") return {"output_norm", norm_c};
   return {"", 0};
 }
 

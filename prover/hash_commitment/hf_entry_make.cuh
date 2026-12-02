@@ -216,7 +216,7 @@ static int entry_make(const Committed &c, const LinkAnchor &anchor, const blk::C
     panels.close(); // also frees the weight walker's buffers
     slab.the_walks_are_over();
     size_t free_bytes = 0, total = 0;
-    CK(cudaMemGetInfo(&free_bytes, &total));
+    CK(gpu_mem_info(&free_bytes, &total));
     printf("the entry: the walks are over: %zu bytes of GPU memory are free\n", free_bytes);
     fflush(stdout);
   };

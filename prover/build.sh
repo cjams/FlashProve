@@ -614,7 +614,19 @@ tools() {
   file_of device-compiler "$middle/cicc" || return 1
   file_of device-assembler "$(PATH=$looks command -v ptxas)"
 }
-nvcc_base=(nvcc -O3 -std=c++17 -arch=sm_90a --extended-lambda --default-stream per-thread -I. -Xcompiler -fno-ipa-modref -DCCCL_DISABLE_NVTX -DDIGEST_WORDS=$dw)
+cuda_arch=${CUDA_ARCH:-}
+if [ -z "$cuda_arch" ]; then
+  if cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1) && [[ $cap =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    cuda_arch="sm_${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    if [ "$cuda_arch" = sm_90 ]; then cuda_arch=sm_90a; fi
+  else
+    cuda_arch=sm_90a
+  fi
+fi
+nvcc_base=(nvcc -O3 -std=c++17 -arch="$cuda_arch" --extended-lambda --default-stream per-thread -I. -Xcompiler -fno-ipa-modref -DCCCL_DISABLE_NVTX -DDIGEST_WORDS=$dw)
+if [ "$cuda_arch" != sm_90a ]; then
+  nvcc_base+=(-DFOREST_FUSED=0 -DEXPERTS_IN_ONE_LAUNCH=0)
+fi
 # -fno-ipa-modref, for the host compiler here and in the g++ lines below, works around a bug in g++
 # 13.3.0, which can silently delete the stores that fill an object passed by reference
 # (verifier/tests/compiler_pass_control.sh reproduces it). cuBLASLt is for
@@ -630,7 +642,12 @@ nvcc_base+=(-lcublasLt "${field_flags[@]}")
 form=()
 if [ -n "${EIDB:-}" ]; then form+=("-DEIDB=$EIDB"); fi
 if [ -n "${ETAU:-}" ]; then form+=("-DETAU=$ETAU"); fi
-sha=(-Xcompiler "-msha,-msse4.1,-mssse3")
+sha=()
+sha_host=()
+if [[ $(uname -m) == x86_64 ]]; then
+  sha=(-Xcompiler "-msha,-msse4.1,-mssse3")
+  sha_host=(-msha -msse4.1 -mssse3)
+fi
 # keeper_unit <directory> [<flags>]: compiles the table holder (`keeper` in identifiers), the one
 # translation unit of cp_prove that reads the weight table's internals
 # (prover/hash_commitment/hf_keeper_unit.h), into <directory>/hf_keeper.o, hf_keeper_2.o and
@@ -875,7 +892,7 @@ case "${1:-}" in
     "${nvcc_base[@]}" -o "$work/compiler_sample" compiler_sample.cu
     ;;
   make_model)
-    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -msha -msse4.1 -mssse3 -pthread -I. "${field_flags[@]}" -o "$work/make_model" \
+    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw "${sha_host[@]}" -pthread -I. "${field_flags[@]}" -o "$work/make_model" \
       tests/weights_blocks/make_model.cpp
     ;;
   # From here to hc_host_test the targets build into $OUT/hc/test_build, except the two serving
@@ -966,7 +983,7 @@ case "${1:-}" in
     if [ ! -f "$from" ]; then from=hash_commitment/$2.cu to=hc/test_build/$2_host; fi
     programs=$to
     mkdir -p "$OUT/hc/test_build/tests"
-    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -Wall -Wextra -pthread -msha -msse4.1 -mssse3 -I. "${field_flags[@]}" -o "$work/${to##*/}" -x c++ "$from"
+    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -Wall -Wextra -pthread "${sha_host[@]}" -I. "${field_flags[@]}" -o "$work/${to##*/}" -x c++ "$from"
     ;;
   all)
     programs=

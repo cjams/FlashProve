@@ -690,11 +690,24 @@ inline void locate(Tensor &tensor, const Shard &shard) {
 // The only model width (metadata key embedding_length) and head dimension (attention.key_length)
 // that plan() accepts. The two constants below are right for these values only. kQueryConstant
 // includes the attention scale, 1 / sqrt(128).
-constexpr std::uint32_t kWidth = 5120;
 constexpr std::uint32_t kHeadDimension = 128;
 
-constexpr std::uint32_t kNormConstant = 0x3F8F1BBDu;  // RN32(sqrt(5120) / 64), as a binary32 bit pattern
-constexpr std::uint32_t kQueryConstant = 0x3DCA62C2u; // RN32(sqrt(5120) / 64 / sqrt(128)), as a binary32 bit pattern
+inline std::uint32_t norm_constant_word(std::uint64_t width) {
+  const float value = static_cast<float>(std::sqrt(static_cast<double>(width)) / 64.0);
+  std::uint32_t word = 0;
+  std::memcpy(&word, &value, 4);
+  return word;
+}
+
+inline std::uint32_t query_constant_word(std::uint64_t width, std::uint64_t head_dimension) {
+  const float value =
+      static_cast<float>(std::sqrt(static_cast<double>(width)) / 64.0 / std::sqrt(static_cast<double>(head_dimension)));
+  std::uint32_t word = 0;
+  std::memcpy(&word, &value, 4);
+  return word;
+}
+
+enum class ConstantKind { none, norm, query };
 
 // A tensor with the role matrix or embedding is committed. The output head has the role matrix.
 enum class Role { ignored, norm, matrix, embedding };
@@ -712,35 +725,36 @@ struct LayerKind {
   const char *kind;
   Role role;
   const char *norm; // the kind of the norm that the matrix reads, or nullptr
-  std::uint32_t constant;
+  ConstantKind constant;
 };
 
 constexpr LayerKind kLayerKinds[] = {
-    {"attn_norm", Role::norm, nullptr, 0},
-    {"ffn_norm", Role::norm, nullptr, 0},
-    {"attn_q", Role::matrix, "attn_norm", kQueryConstant},
-    {"attn_k", Role::matrix, "attn_norm", kNormConstant},
-    {"attn_v", Role::matrix, "attn_norm", kNormConstant},
-    {"attn_output", Role::matrix, nullptr, 0},
-    {"ffn_gate", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_up", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_down", Role::matrix, nullptr, 0},
-    {"ffn_gate_inp", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_gate_shexp", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_up_shexp", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_down_shexp", Role::matrix, nullptr, 0},
-    {"ffn_gate_exps", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_up_exps", Role::matrix, "ffn_norm", kNormConstant},
-    {"ffn_down_exps", Role::matrix, nullptr, 0},
+    {"attn_norm", Role::norm, nullptr, ConstantKind::none},
+    {"ffn_norm", Role::norm, nullptr, ConstantKind::none},
+    {"attn_q", Role::matrix, "attn_norm", ConstantKind::query},
+    {"attn_k", Role::matrix, "attn_norm", ConstantKind::norm},
+    {"attn_v", Role::matrix, "attn_norm", ConstantKind::norm},
+    {"attn_output", Role::matrix, nullptr, ConstantKind::none},
+    {"ffn_gate", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_up", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_down", Role::matrix, nullptr, ConstantKind::none},
+    {"ffn_gate_inp", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_gate_shexp", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_up_shexp", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_down_shexp", Role::matrix, nullptr, ConstantKind::none},
+    {"ffn_gate_exps", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_up_exps", Role::matrix, "ffn_norm", ConstantKind::norm},
+    {"ffn_down_exps", Role::matrix, nullptr, ConstantKind::none},
 };
 
 // Returns how the rule uses the tensor `name` in a model with `layers` layers. A layer number has
 // one to nine decimal digits (a limit of this program) and no leading zero, except in "0". A name
 // of any other form, or of an unknown kind, is ignored. A name of a known kind whose layer number
 // is `layers` or more is an error.
-inline Use classify(const std::string &name, std::uint64_t layers) {
+inline Use classify(const std::string &name, std::uint64_t layers, std::uint32_t norm_const,
+                    std::uint32_t query_const) {
   if (name == "token_embd.weight") return {Role::embedding, "", 0};
-  if (name == "output.weight") return {Role::matrix, "output_norm.weight", kNormConstant};
+  if (name == "output.weight") return {Role::matrix, "output_norm.weight", norm_const};
   if (name == "output_norm.weight") return {Role::norm, "", 0};
 
   const std::string prefix = "blk.";
@@ -762,7 +776,9 @@ inline Use classify(const std::string &name, std::uint64_t layers) {
     Use use;
     use.role = known.role;
     if (known.norm != nullptr) use.norm = prefix + digits + "." + known.norm + ".weight";
-    use.constant = known.constant;
+    use.constant = known.constant == ConstantKind::query ? query_const
+                 : known.constant == ConstantKind::norm  ? norm_const
+                                                         : 0;
     return use;
   }
   return {};
@@ -1282,10 +1298,12 @@ inline std::vector<Job> plan(std::vector<Shard> &shards) {
   const auto key_length = first.metadata.find(prefix + ".attention.key_length");
   const bool has_head_dimension = key_length != first.metadata.end() && key_length->second.is_unsigned();
   const std::uint64_t head_dimension = has_head_dimension ? key_length->second.number : kHeadDimension;
-  if (width != kWidth) outside_the_rule(Status::bound, first.path + ": the embedding_length is not 5120.");
+  if (width == 0 || width > (1u << 20)) outside_the_rule(Status::bound, first.path + ": embedding_length out of range.");
   if (head_dimension != kHeadDimension) {
     outside_the_rule(Status::bound, first.path + ": the attention.key_length is not 128.");
   }
+  const std::uint32_t norm_const = norm_constant_word(width);
+  const std::uint32_t query_const = query_constant_word(width, head_dimension);
 
   std::map<std::string, const Tensor *> by_name;
   std::vector<std::pair<const Tensor *, Use>> committed;
@@ -1296,15 +1314,15 @@ inline std::vector<Job> plan(std::vector<Shard> &shards) {
         fail(Status::container, shard.path + ": entry " + std::to_string(i + 1) + " of the tensor table has the same " +
                                     "name as an earlier tensor of this command. Check that no file is named twice.");
       }
-      const Use use = classify(tensor.name, layers);
+      const Use use = classify(tensor.name, layers, norm_const, query_const);
       if (use.role == Role::ignored) continue;
       // From here on a message may give the tensor's name, because the name has one of the
       // forms that classify() knows. (The message in classify() gives only such a name.) In a
       // damaged file, any other name can be tensor data: see read_shard().
       if (use.role == Role::norm) {
         if (tensor.type != kTypeF32) fail(Status::type, "The norm " + tensor.name + " must have the storage type F32.");
-        if (tensor.elements != kWidth) {
-          fail(Status::container, "The norm " + tensor.name + " does not have 5120 elements.");
+        if (tensor.elements != width) {
+          fail(Status::container, "The norm " + tensor.name + " does not have " + std::to_string(width) + " elements.");
         }
       } else {
         if (tensor.type != kTypeF32 && tensor.type != kTypeQ4K && tensor.type != kTypeQ5K && tensor.type != kTypeQ6K &&
@@ -1324,8 +1342,9 @@ inline std::vector<Job> plan(std::vector<Shard> &shards) {
     job.tensor = tensor;
     job.embedding = use.role == Role::embedding;
     if (!use.norm.empty()) {
-      if (tensor->dims[0] != kWidth) {
-        fail(Status::container, "The tensor " + tensor->name + " reads a norm, so its first dimension must be 5120.");
+      if (tensor->dims[0] != width) {
+        fail(Status::container,
+             "The tensor " + tensor->name + " reads a norm, so its first dimension must be " + std::to_string(width) + ".");
       }
       const auto norm = by_name.find(use.norm);
       if (norm == by_name.end()) {

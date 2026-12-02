@@ -698,7 +698,7 @@ struct RangeWindows {
   size_t jobs() const { return jobs_.size(); }
 
 private:
-  static constexpr int COUNT_BITS = 15; // the counting kernel's bins: 2^15 words, 128 KiB of shared memory
+  static constexpr int COUNT_BITS = 14; // the counting kernel's bins: 2^14 words, 64 KiB of shared memory (fits 99 KiB opt-in)
   static constexpr size_t NO_UNIT = ~(size_t)0, NOT_COVERED = ~(size_t)0 - 1;
   struct Unit {
     ::hfw::FoldUnit u;  // index rules; each `step` is for the model file's order

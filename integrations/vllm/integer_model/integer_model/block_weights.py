@@ -597,11 +597,10 @@ class GgufBlocks:
                 )
                 head = metadata.get(prefix + "attention.key_length", 128)
                 # As in _read_shard, the values are not printed.
-                if (width, head) != (5120, 128):
+                if not isinstance(width, int) or width < 1 or head != 128:
                     raise WeightsRejected(
-                        f"{shard}: the metadata do not give width 5,120 and head dimension 128. "
-                        "The conversion rule is defined only for these. This must be the model's "
-                        "first file, which holds the metadata."
+                        f"{shard}: the metadata must give positive width and head dimension 128. "
+                        "This must be the model's first file, which holds the metadata."
                     )
                 if (width, head, layers) != (p.d, p.dh, p.L):
                     raise WeightsRejected(
@@ -783,7 +782,10 @@ class GgufBlocks:
             return None
         stored = torch.empty(4 * self._p.d, dtype=torch.uint8)
         self._read(self._tensors[norm], 0, 4 * self._p.d, stored)
-        constant = torch.tensor([_KINDS[name].constant], dtype=torch.int32).view(torch.float32)
+        val = math.sqrt(self._p.d) / 64.0
+        if name == "Wq":
+            val /= math.sqrt(self._p.dh)
+        constant = torch.tensor([val], dtype=torch.float32)
         return stored.view(torch.float32) * constant
 
     def blocks(self, name: str, layer: int | None, rows: range) -> torch.Tensor:

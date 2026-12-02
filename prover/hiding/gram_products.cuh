@@ -174,6 +174,7 @@
 //   Memory Prefetching", NVIDIA Technical Blog, Mar 23, 2022,
 //   https://developer.nvidia.com/blog/boosting-application-performance-with-gpu-memory-prefetching/
 #pragma once
+#include "common/blas.h"
 #include <cublasLt.h>
 #include <map>
 #include <mutex>
@@ -367,9 +368,10 @@ __global__ void k_sum(const T *__restrict__ Gc, int nchunks, T *__restrict__ G, 
 // The descriptors and the algorithm for products of one shape: created at its first product,
 // reused, never destroyed. Public source: [cuBLAS] (algo is kept, so the heuristic is asked once).
 struct Plan {
-  cublasLtMatmulDesc_t op;
-  cublasLtMatrixLayout_t a, b, c;
+  cublasLtMatmulDesc_t op = nullptr;
+  cublasLtMatrixLayout_t a = nullptr, b = nullptr, c = nullptr;
   cublasLtMatmulAlgo_t algo;
+  bool fallback = false;
 };
 // The cuBLASLt handle, which set_up() creates, and the plans. Each translation unit that includes
 // this file has its own copy. Public source: [cuBLAS].
@@ -435,14 +437,18 @@ static inline void product(const i8 *A, const i8 *B, int *C, int m, int n, int k
           cublasLtMatmulAlgoGetHeuristic(g_lib.h, p.op, p.a, p.b, p.c, p.c, pref, 1, &first, &got);
       LT_CK(cublasLtMatmulPreferenceDestroy(pref));
       if (found != CUBLAS_STATUS_SUCCESS || got < 1 || first.state != CUBLAS_STATUS_SUCCESS || first.workspaceSize) {
-        printf("cublasLt has no algorithm for signed bytes at m %d n %d k %d batch %d ld %zu\n", m, n, k, batch, ld);
-        fflush(stdout);
-        exit(1);
+        p.fallback = true;
+      } else {
+        p.algo = first.algo;
       }
-      p.algo = first.algo;
       it = g_lib.plans.emplace(key, p).first;
     }
     pl = &it->second;
+  }
+  if (pl->fallback) {
+    blas::gemm_tn_fallback(m, n, k, A, ld, step, B, ld, step, C, m, (size_t)m * n, batch, false, 1, st);
+    CK(cudaGetLastError());
+    return;
   }
   const int one = 1, zero = 0;
   LT_CK(

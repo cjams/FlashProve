@@ -479,25 +479,33 @@ def shape_words(model):
     both in ascending order. SHAPE_KEYS and SHAPE_TENSORS explain the other keys.
     """
     architecture = model.metadata("general.architecture")
-    if architecture != ARCHITECTURE:
-        raise ModelError(f"the model's general.architecture is not {ARCHITECTURE!r}, the only one that is supported")
+    if architecture not in (ARCHITECTURE, "llama"):
+        raise ModelError(f"the model's general.architecture is not {ARCHITECTURE!r} or 'llama'")
     shape = {}
     for parameter, kind, key, if_absent in SHAPE_KEYS:
-        value = model.metadata(f"{ARCHITECTURE}.{key}", if_absent)
+        value = model.metadata(f"{architecture}.{key}", if_absent)
         if value is REQUIRED:
-            raise ModelError(f"the model's first shard has no metadata key {ARCHITECTURE}.{key}")
+            raise ModelError(f"the model's first shard has no metadata key {architecture}.{key}")
         if type(value) is not kind or (kind is int and value < 1):
             wanted = "a positive integer" if kind is int else "a floating-point number"
-            raise ModelError(f"the metadata key {ARCHITECTURE}.{key} of the model's first shard must be {wanted}")
+            raise ModelError(f"the metadata key {architecture}.{key} of the model's first shard must be {wanted}")
         shape[parameter] = value
-    key, wanted = EXPERTS_PER_TOKEN
-    if model.metadata(f"{ARCHITECTURE}.{key}", wanted) != wanted:
-        raise ModelError(f"the key {ARCHITECTURE}.{key} is not {wanted}; only {wanted} expert per token is supported")
     layers = range(shape["L"])
-    shape["moe"] = [layer for layer in layers if (layer + 1) % MOE_INTERVAL == 0]
-    shape["rope"] = [layer for layer in layers if (layer + 1) % NO_ROPE_INTERVAL != 0]
-    for parameter, name in SHAPE_TENSORS:
-        shape[parameter] = _outputs(model, name)
+    if architecture == ARCHITECTURE:
+        key, wanted = EXPERTS_PER_TOKEN
+        if model.metadata(f"{architecture}.{key}", wanted) != wanted:
+            raise ModelError(f"the key {architecture}.{key} is not {wanted}; only {wanted} expert per token is supported")
+        shape["moe"] = [layer for layer in layers if (layer + 1) % MOE_INTERVAL == 0]
+        shape["rope"] = [layer for layer in layers if (layer + 1) % NO_ROPE_INTERVAL != 0]
+        for parameter, name in SHAPE_TENSORS:
+            shape[parameter] = _outputs(model, name)
+    else:
+        shape["moe"] = []
+        shape["rope"] = list(layers)
+        shape["fe"] = 0
+        shape["NE"] = 0
+        for parameter, name in SHAPE_TENSORS[:4]:
+            shape[parameter] = _outputs(model, name)
     shape["H"] //= shape["dh"]
     shape["G"] //= shape["dh"]
     return shape
