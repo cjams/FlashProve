@@ -22,10 +22,12 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import struct
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # Mathematical spec constants
 P = (1 << 64) - (1 << 32) + 1  # Goldilocks prime: 18446744069414584321
@@ -37,6 +39,19 @@ MI_OFF = 1 << 37
 MI_MEAN_COL0 = 38
 MI_MEAN_HALF_BITS = 23
 MI_MEAN_BITS = 46
+
+# MI_JSPACE spec constants (must match prover/mi/plan_rounds.h)
+MI_MAX_T = 256
+MI_MAX_ABS_A = 2047
+MI_JSPACE_MAX_SLOTS = 8
+MI_JSPACE_MAX_RANK = 512
+MI_JSPACE_MAX_ABS_V = 32767
+MI_JSPACE_MAX_BMAX = 1 << 40
+BLK_DOMAIN_STATEMENT = 168
+JSPACE_BASIS_HASH_IDX = 0x46504A530001
+JSPACE_C_HASH_IDX = 0x46504A430001
+JSPACE_REQ_HASH_IDX = 0x46504A520001
+JSPACE_GAMMA_HASH_IDX = 0x46504A470001
 
 
 class E:
@@ -392,6 +407,7 @@ def self_test_field() -> None:
     """Quick algebraic sanity check of F_p and E = F_p[X]/(X^3 - 2) arithmetic."""
     # Verify Goldilocks prime p = 2^64 - 2^32 + 1
     assert P == 0xFFFFFFFF00000001
+    assert 2 * MI_JSPACE_MAX_BMAX < P
     # Verify X^3 = 2 in E
     X = E(0, 1, 0)
     assert X * X * X == E(NR, 0, 0)
@@ -404,10 +420,528 @@ def self_test_field() -> None:
     assert E.from_int(-5000000) + E.from_int(5000000) == ZERO
 
 
+# ---- Independent Pure-Python MI_JSPACE Twin Verifier ----
+
+
+def blk_blake2b(domain: int, index: int, data: bytes, tree: int = 0) -> bytes:
+    """Exact Python equivalent of blk::Hasher(Tag(domain, tree), index) with BLK_HASH=1 (BLAKE2b)."""
+    label = struct.pack("<QQ", domain + 65536 * tree, index)
+    return hashlib.blake2b(label + data, digest_size=32).digest()
+
+
+def jspace_check_no_overflow(d: int, T: int, rank: int, max_abs_v: int) -> Tuple[bool, str]:
+    if d <= 0:
+        return False, f"d={d} must be > 0"
+    if not (2 <= T <= MI_MAX_T):
+        return False, f"T={T} out of [2, {MI_MAX_T}]"
+    if not (1 <= rank <= MI_JSPACE_MAX_RANK):
+        return False, f"rank={rank} out of [1, {MI_JSPACE_MAX_RANK}]"
+    if not (1 <= max_abs_v <= MI_JSPACE_MAX_ABS_V):
+        return False, f"max_abs_v={max_abs_v} out of [1, {MI_JSPACE_MAX_ABS_V}]"
+    b_max = d * max_abs_v * MI_MAX_ABS_A
+    if b_max > MI_JSPACE_MAX_BMAX:
+        return False, f"B_max={b_max} > MI_JSPACE_MAX_BMAX={MI_JSPACE_MAX_BMAX}"
+    return True, ""
+
+
+def build_fpjs_bytes(
+    layer: int, d: int, rank: int, max_abs_v: int, scales: List[float], V_tilde: List[int]
+) -> bytes:
+    assert len(scales) == rank
+    assert len(V_tilde) == rank * d
+    hdr = b"FPJS" + struct.pack("<5I", 1, layer, d, rank, max_abs_v)
+    sc_bytes = struct.pack(f"<{rank}f", *scales)
+    v_bytes = struct.pack(f"<{rank * d}i", *V_tilde)
+    return hdr + sc_bytes + v_bytes
+
+
+def parse_fpjs_bytes(
+    raw: bytes, expected_d: Optional[int] = None, num_layers: Optional[int] = None
+) -> Tuple[bool, Optional[dict], str]:
+    if len(raw) < 24:
+        return False, None, f"FPJS too small ({len(raw)} bytes)"
+    if raw[:4] != b"FPJS":
+        return False, None, f"bad FPJS magic {raw[:4]!r}"
+    ver, layer, d, rank, max_abs_v = struct.unpack_from("<5I", raw, 4)
+    if ver != 1:
+        return False, None, f"unsupported FPJS version {ver}"
+    if num_layers is not None and layer >= num_layers:
+        return False, None, f"FPJS layer {layer} >= num_layers {num_layers}"
+    if expected_d is not None and d != expected_d:
+        return False, None, f"FPJS d={d} != expected_d={expected_d}"
+    ok, err = jspace_check_no_overflow(d, 2, rank, max_abs_v)
+    if not ok:
+        return False, None, f"FPJS overflow guard: {err}"
+    expected_len = 24 + 4 * rank + 4 * rank * d
+    if len(raw) != expected_len:
+        return False, None, f"FPJS size mismatch: {len(raw)} != {expected_len}"
+    scales = list(struct.unpack_from(f"<{rank}f", raw, 24))
+    for s in scales:
+        if not math.isfinite(s) or s < 0.0:
+            return False, None, f"FPJS invalid scale {s}"
+    V_tilde = list(struct.unpack_from(f"<{rank * d}i", raw, 24 + 4 * rank))
+    for idx, v in enumerate(V_tilde):
+        if abs(v) > max_abs_v:
+            return False, None, f"FPJS |V_tilde[{idx}]|={abs(v)} > max_abs_v={max_abs_v}"
+    basis_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, JSPACE_BASIS_HASH_IDX, raw)
+    return (
+        True,
+        {
+            "version": ver,
+            "layer": layer,
+            "d": d,
+            "rank": rank,
+            "max_abs_v": max_abs_v,
+            "scales": scales,
+            "V_tilde": V_tilde,
+            "basis_digest": basis_digest,
+        },
+        "",
+    )
+
+
+def build_fpjc_bytes(slots: List[dict]) -> bytes:
+    parts = [b"FPJC", struct.pack("<2I", 1, len(slots))]
+    for s in slots:
+        if not s["active"]:
+            parts.append(struct.pack("<5I", 0, 0, 0, 0, 0) + (b"\x00" * 32))
+            continue
+        bd = s["basis_digest"]
+        assert len(bd) == 32
+        T = s["T"]
+        rank = s["rank"]
+        C = s["C"]
+        assert len(C) == T * rank
+        parts.append(struct.pack("<5I", 1, s["layer"], rank, T, s["max_abs_v"]) + bd)
+        parts.append(struct.pack(f"<{T * rank}q", *C))
+    return b"".join(parts)
+
+
+def parse_fpjc_bytes(
+    raw: bytes,
+    expected_n_slots: Optional[int] = None,
+    expected_d: int = 4096,
+    expected_T: Optional[int] = None,
+) -> Tuple[bool, Optional[List[dict]], str]:
+    if len(raw) < 12:
+        return False, None, f"FPJC too small ({len(raw)} bytes)"
+    if raw[:4] != b"FPJC":
+        return False, None, f"bad FPJC magic {raw[:4]!r}"
+    ver, n_slots = struct.unpack_from("<2I", raw, 4)
+    if ver != 1:
+        return False, None, f"unsupported FPJC version {ver}"
+    if not (1 <= n_slots <= MI_JSPACE_MAX_SLOTS):
+        return False, None, f"FPJC n_slots={n_slots} out of [1, {MI_JSPACE_MAX_SLOTS}]"
+    if expected_n_slots is not None and n_slots != expected_n_slots:
+        return False, None, f"FPJC n_slots={n_slots} != expected {expected_n_slots}"
+
+    off = 12
+    out: List[dict] = []
+    for s in range(n_slots):
+        if off + 52 > len(raw):
+            return False, None, f"FPJC truncated at slot {s} header"
+        active, layer, rank, T, max_abs_v = struct.unpack_from("<5I", raw, off)
+        basis_digest = raw[off + 20 : off + 52]
+        off += 52
+        if active == 0:
+            if layer != 0 or rank != 0 or T != 0 or max_abs_v != 0 or basis_digest != (b"\x00" * 32):
+                return False, None, f"FPJC inactive slot {s} has non-zero header fields"
+            out.append(
+                {
+                    "active": False,
+                    "layer": 0,
+                    "rank": 0,
+                    "T": 0,
+                    "max_abs_v": 0,
+                    "basis_digest": b"\x00" * 32,
+                    "C_digest": b"\x00" * 32,
+                    "C": [],
+                }
+            )
+            continue
+        if active != 1:
+            return False, None, f"FPJC slot {s} invalid active={active}"
+        ok, err = jspace_check_no_overflow(expected_d, T, rank, max_abs_v)
+        if not ok:
+            return False, None, f"FPJC slot {s} overflow guard: {err}"
+        if expected_T is not None and T != expected_T:
+            return False, None, f"FPJC slot {s} T={T} != expected_T={expected_T}"
+        n_bytes = 8 * T * rank
+        if off + n_bytes > len(raw):
+            return False, None, f"FPJC slot {s} truncated payload"
+        c_bytes = raw[off : off + n_bytes]
+        off += n_bytes
+        C = list(struct.unpack(f"<{T * rank}q", c_bytes))
+        b_max = expected_d * max_abs_v * MI_MAX_ABS_A
+        for idx, val in enumerate(C):
+            if abs(val) > b_max:
+                return False, None, f"FPJC slot {s} |C[{idx}]|={abs(val)} > B_max={b_max}"
+        c_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, JSPACE_C_HASH_IDX, c_bytes)
+        out.append(
+            {
+                "active": True,
+                "layer": layer,
+                "rank": rank,
+                "T": T,
+                "max_abs_v": max_abs_v,
+                "basis_digest": basis_digest,
+                "C_digest": c_digest,
+                "C": C,
+            }
+        )
+    if off != len(raw):
+        return False, None, f"FPJC trailing bytes: {len(raw) - off}"
+    return True, out, ""
+
+
+def compute_jspace_binding_bytes(jspace_slots_policy: int, jspace_slots: List[dict]) -> bytes:
+    """Canonical MI_JSPACE binding bytes appended to mi_binding_bytes when jspace_slots_policy > 0."""
+    if jspace_slots_policy == 0:
+        return b""
+    assert len(jspace_slots) == jspace_slots_policy
+    parts = [b"FPJSPACE", struct.pack("<I", jspace_slots_policy)]
+    for s in jspace_slots:
+        if not s["active"]:
+            parts.append(b"\x00" * 84)
+            continue
+        bd = bytes.fromhex(s["basis_digest_hex"]) if "basis_digest_hex" in s else s["basis_digest"]
+        cd = bytes.fromhex(s["C_digest_hex"]) if "C_digest_hex" in s else s["C_digest"]
+        assert len(bd) == 32 and len(cd) == 32
+        part = struct.pack("<5I", 1, s["layer"], s["rank"], s["T"], s["max_abs_v"]) + bd + cd
+        assert len(part) == 84
+        parts.append(part)
+    out = b"".join(parts)
+    assert len(out) == 12 + 84 * jspace_slots_policy
+    return out
+
+
+def compute_combined_binding_hex(
+    bank_enabled: bool,
+    bank_mode: bool,
+    bank_size: int,
+    bank_slots: List[dict],
+    jspace_slots_policy: int,
+    jspace_slots: List[dict],
+) -> str:
+    prefix = bytes.fromhex(compute_canonical_binding_hex(bank_mode, bank_size, bank_slots)) if bank_enabled else b""
+    suffix = compute_jspace_binding_bytes(jspace_slots_policy, jspace_slots)
+    return (prefix + suffix).hex()
+
+
+def mi_derive_jspace_gamma(req_digest: bytes, slot_s: int) -> E:
+    """Independent pure-Python twin of mi::mi_derive_jspace_gamma(req_digest, slot_s)."""
+    assert len(req_digest) == 32
+    limbs: List[int] = []
+    ctr = 0
+    while len(limbs) < 3:
+        msg = b"FPJSGAMMA" + req_digest + struct.pack("<II", slot_s, ctr)
+        digest = blk_blake2b(BLK_DOMAIN_STATEMENT, JSPACE_GAMMA_HASH_IDX, msg)
+        for i in range(4):
+            w = struct.unpack_from("<Q", digest, 8 * i)[0]
+            if w < P:
+                limbs.append(w)
+                if len(limbs) == 3:
+                    break
+        ctr += 1
+    return E(limbs[0], limbs[1], limbs[2])
+
+
+def jspace_fold_basis(V_tilde: List[int], d: int, rank: int, gamma: E) -> List[E]:
+    """Compute w_j = sum_{m=0}^{rank-1} gamma^m * V_tilde[m * d + j] in E."""
+    assert len(V_tilde) == rank * d
+    w = [ZERO] * d
+    g_pow = ONE
+    for m in range(rank):
+        base = m * d
+        for j in range(d):
+            v = V_tilde[base + j]
+            if v != 0:
+                w[j] = w[j] + g_pow * E.from_int(v)
+        g_pow = g_pow * gamma
+    return w
+
+
+def jspace_eval_lhs(a_matrix: List[List[int]], w: List[E], zt_msb: List[E]) -> E:
+    """Compute sum_{j=0}^{d-1} w_j * (sum_{t=0}^{T-1} eq(zt_msb, t) * a[t][j]) in E."""
+    eq_t = eq_table_msb(zt_msb)
+    T = len(eq_t)
+    d = len(w)
+    assert len(a_matrix) == T
+    acc = ZERO
+    for j in range(d):
+        a_at_z = ZERO
+        for t in range(T):
+            a_tj = a_matrix[t][j]
+            if a_tj != 0:
+                a_at_z = a_at_z + eq_t[t] * E.from_int(a_tj)
+        acc = acc + w[j] * a_at_z
+    return acc
+
+
+def jspace_eval_rhs(C: List[int], T: int, rank: int, gamma: E, zt_msb: List[E]) -> E:
+    """Compute sum_{m=0}^{rank-1} gamma^m * (sum_{t=0}^{T-1} eq(zt_msb, t) * C[t * rank + m]) in E."""
+    eq_t = eq_table_msb(zt_msb)
+    assert len(eq_t) == T and len(C) == T * rank
+    acc = ZERO
+    g_pow = ONE
+    for m in range(rank):
+        c_at_z = ZERO
+        for t in range(T):
+            c_tm = C[t * rank + m]
+            if c_tm != 0:
+                c_at_z = c_at_z + eq_t[t] * E.from_int(c_tm)
+        acc = acc + g_pow * c_at_z
+        g_pow = g_pow * gamma
+    return acc
+
+
+def verify_jspace_vector(vec: dict) -> Tuple[bool, str]:
+    """Cross-check one dumped MI_JSPACE vector from mi_soundness_test against independent Python twin."""
+    name = vec["name"]
+    expect_pass = vec["expect_pass"]
+    d = vec["d"]
+    lt = vec["lt"]
+    T = 1 << lt
+    rank = vec["rank"]
+    max_abs_v = vec["max_abs_v"]
+    V_tilde = vec["V_tilde"]
+    C = vec["C"]
+    a_matrix = vec["a"]
+    req_digest = bytes.fromhex(vec["req_digest_hex"])
+    slot_s = vec["slot_s"]
+    zt_msb = [E.from_list(x) for x in vec["zt_msb"]]
+
+    # 1. Cross-check gamma derivation if provided
+    gamma = mi_derive_jspace_gamma(req_digest, slot_s)
+    if "cpp_gamma" in vec:
+        cpp_gamma = E.from_list(vec["cpp_gamma"])
+        if gamma != cpp_gamma:
+            return False, f"{name}: gamma mismatch python={gamma} != cpp={cpp_gamma}"
+
+    # 2. Cross-check canonical binding bytes if provided
+    if "verifier_binding_hex" in vec:
+        expected_bind = compute_combined_binding_hex(
+            bank_enabled=vec.get("bank_enabled", False),
+            bank_mode=vec.get("bank_mode", False),
+            bank_size=vec.get("bank_size", 1),
+            bank_slots=vec.get("bank_slots", []),
+            jspace_slots_policy=vec["jspace_slots_policy"],
+            jspace_slots=vec["jspace_slots"],
+        )
+        if expected_bind != vec["verifier_binding_hex"]:
+            return False, f"{name}: jspace binding mismatch python={expected_bind[:32]}... != cpp={vec['verifier_binding_hex'][:32]}..."
+
+    # 3. Check integer bounds
+    ok_ov, err_ov = jspace_check_no_overflow(d, T, rank, max_abs_v)
+    b_max = d * max_abs_v * MI_MAX_ABS_A
+    bounds_ok = ok_ov and all(abs(c) <= b_max for c in C)
+
+    # 4. Evaluate gamma-folded linear claim in E
+    w = jspace_fold_basis(V_tilde, d, rank, gamma)
+    lhs = jspace_eval_lhs(a_matrix, w, zt_msb)
+    rhs = jspace_eval_rhs(C, T, rank, gamma, zt_msb)
+    claim_ok = bounds_ok and (lhs == rhs)
+
+    if "cpp_rhs" in vec:
+        cpp_rhs = E.from_list(vec["cpp_rhs"])
+        if rhs != cpp_rhs:
+            return False, f"{name}: rhs mismatch python={rhs} != cpp={cpp_rhs}"
+    if "cpp_ok" in vec and claim_ok != vec["cpp_ok"]:
+        return False, f"{name}: Python claim_ok={claim_ok} != C++ cpp_ok={vec['cpp_ok']}"
+    if claim_ok != expect_pass:
+        return False, f"{name}: claim_ok={claim_ok} != expect_pass={expect_pass} (bounds_ok={bounds_ok}, lhs==rhs:{lhs==rhs})"
+
+    return True, f"expect={'ACCEPT' if expect_pass else 'REJECT'} bounds={int(bounds_ok)} claim={int(lhs == rhs)}"
+
+
+def self_test_jspace() -> Tuple[int, int]:
+    """Run independent pure-Python MI_JSPACE soundness & parser adversarial self-tests."""
+    passed = 0
+    failed = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"[PASS] jspace_py/{name:<42s} {detail}")
+        else:
+            failed += 1
+            print(f"[FAIL] jspace_py/{name:<42s} {detail}")
+
+    # Deterministic small parameters for fast pure-Python exact tests
+    d = 16
+    lt = 3
+    T = 1 << lt  # 8
+    rank = 4
+    max_abs_v = MI_JSPACE_MAX_ABS_V
+
+    # Build activations a[t][j] including boundary +/-2047
+    a_mat = [
+        [(((t * 131 + j * 977) % 4095) - 2047) for j in range(d)]
+        for t in range(T)
+    ]
+    a_mat[0][0] = 2047
+    a_mat[T - 1][d - 1] = -2047
+
+    # Build V_tilde[m*d + j] including boundary +/-32767
+    V_tilde = [
+        (((m * 4093 + j * 1237) % (2 * max_abs_v + 1)) - max_abs_v)
+        for m in range(rank)
+        for j in range(d)
+    ]
+    V_tilde[0] = max_abs_v
+    V_tilde[-1] = -max_abs_v
+    scales = [1.0 / (m + 1) for m in range(rank)]
+
+    # Exact integer C_true[t*rank + m] = sum_j V_tilde[m, j] * a[t, j]
+    C_true = [
+        sum(V_tilde[m * d + j] * a_mat[t][j] for j in range(d))
+        for t in range(T)
+        for m in range(rank)
+    ]
+
+    fpjs_raw = build_fpjs_bytes(layer=15, d=d, rank=rank, max_abs_v=max_abs_v, scales=scales, V_tilde=V_tilde)
+    ok_b, basis, err_b = parse_fpjs_bytes(fpjs_raw, expected_d=d, num_layers=32)
+    check("fpjs_honest_parse", ok_b and basis is not None, err_b)
+    assert basis is not None
+
+    fpjc_raw = build_fpjc_bytes(
+        [
+            {
+                "active": True,
+                "layer": 15,
+                "rank": rank,
+                "T": T,
+                "max_abs_v": max_abs_v,
+                "basis_digest": basis["basis_digest"],
+                "C": C_true,
+            },
+            {"active": False},
+        ]
+    )
+    ok_c, slots, err_c = parse_fpjc_bytes(fpjc_raw, expected_n_slots=2, expected_d=d, expected_T=T)
+    check("fpjc_honest_parse", ok_c and slots is not None and len(slots) == 2, err_c)
+    assert slots is not None
+
+    req_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, 0x1234, b"test_req_digest")
+    gamma = mi_derive_jspace_gamma(req_digest, 0)
+    zt_msb = [E(17, 29, 43), E(101, 211, 307), E(997, 1009, 1013)]
+    w = jspace_fold_basis(V_tilde, d, rank, gamma)
+    lhs = jspace_eval_lhs(a_mat, w, zt_msb)
+    rhs = jspace_eval_rhs(C_true, T, rank, gamma, zt_msb)
+    check("honest_exact_match", lhs == rhs, f"T={T} d={d} r={rank}")
+
+    # 2. Single-coordinate forgery C[t*, m*] + 1
+    C_forge1 = list(C_true)
+    C_forge1[3 * rank + 2] += 1
+    rhs_f1 = jspace_eval_rhs(C_forge1, T, rank, gamma, zt_msb)
+    check("single_coord_forgery_plus1_rejected", lhs != rhs_f1)
+
+    # 3. Mod-p wraparound forgery C[t*, m*] + p (would fool E equality if unbounded, caught by |C| <= B_max!)
+    b_max = d * max_abs_v * MI_MAX_ABS_A
+    C_forge_p = list(C_true)
+    C_forge_p[1 * rank + 1] += P
+    rhs_fp = jspace_eval_rhs(C_forge_p, T, rank, gamma, zt_msb)
+    bounds_fp = all(abs(c) <= b_max for c in C_forge_p)
+    check("mod_p_wraparound_caught_by_bound", (lhs == rhs_fp) and (not bounds_fp))
+
+    # 4. Overflow |C| = B_max + 1 rejected by FPJC parser
+    C_ov = list(C_true)
+    C_ov[0] = b_max + 1
+    fpjc_ov = build_fpjc_bytes(
+        [
+            {
+                "active": True,
+                "layer": 15,
+                "rank": rank,
+                "T": T,
+                "max_abs_v": max_abs_v,
+                "basis_digest": basis["basis_digest"],
+                "C": C_ov,
+            }
+        ]
+    )
+    ok_ov, _, err_ov = parse_fpjc_bytes(fpjc_ov, expected_n_slots=1, expected_d=d, expected_T=T)
+    check("overflow_bmax_plus1_rejected", not ok_ov, err_ov)
+
+    # 5. Wrong basis_digest detected
+    bad_bd = bytes([basis["basis_digest"][0] ^ 0xFF]) + basis["basis_digest"][1:]
+    fpjc_bad_bd = build_fpjc_bytes(
+        [
+            {
+                "active": True,
+                "layer": 15,
+                "rank": rank,
+                "T": T,
+                "max_abs_v": max_abs_v,
+                "basis_digest": bad_bd,
+                "C": C_true,
+            }
+        ]
+    )
+    ok_bd, slots_bd, _ = parse_fpjc_bytes(fpjc_bad_bd, expected_n_slots=1, expected_d=d, expected_T=T)
+    check("wrong_basis_digest_detected", ok_bd and slots_bd is not None and slots_bd[0]["basis_digest"] != basis["basis_digest"])
+
+    # 6. Inactive-slot garbage rejected
+    bad_inactive = bytearray(fpjc_raw)
+    # Slot 1 header starts at 12 + 52 + 8*T*rank; flip layer byte in inactive slot 1
+    bad_inactive[12 + 52 + 8 * T * rank + 4] = 1
+    ok_inact, _, err_inact = parse_fpjc_bytes(bytes(bad_inactive), expected_n_slots=2, expected_d=d, expected_T=T)
+    check("inactive_slot_garbage_rejected", not ok_inact, err_inact)
+
+    # 7. Rank 0 and rank 513 rejected
+    fpjs_r0 = b"FPJS" + struct.pack("<5I", 1, 15, d, 0, max_abs_v)
+    ok_r0, _, err_r0 = parse_fpjs_bytes(fpjs_r0, expected_d=d, num_layers=32)
+    check("rank_0_rejected", not ok_r0, err_r0)
+    fpjs_r513 = b"FPJS" + struct.pack("<5I", 1, 15, d, 513, max_abs_v)
+    ok_r513, _, err_r513 = parse_fpjs_bytes(fpjs_r513, expected_d=d, num_layers=32)
+    check("rank_513_rejected", not ok_r513, err_r513)
+
+    # 8. Overflow guard d=5000, max_abs_v=32767 rejected (5000*32767*2047 > 2^40? No, check exact!)
+    # 4096 * 32767 * 2047 = 274,735,448,064 <= 2^40 = 1,099,511,627,776; d=17000 exceeds 2^40
+    ok_llama, _ = jspace_check_no_overflow(4096, 256, 128, 32767)
+    ok_big_d, err_big_d = jspace_check_no_overflow(17000, 256, 128, 32767)
+    ok_t257, err_t257 = jspace_check_no_overflow(4096, 257, 128, 32767)
+    check("overflow_guard_bounds", ok_llama and (not ok_big_d) and (not ok_t257), f"{err_big_d}; {err_t257}")
+
+    # 9. Combined mi_bank + mi_jspace domain separation & backward compat when jspace_slots_policy == 0
+    bank_slots = [
+        {
+            "active": True,
+            "layer": 10,
+            "check_max": True,
+            "check_mean": False,
+            "tau_max": 5000000,
+            "tau_mean": 0,
+            "digest_hex": ("ab" * 32),
+        },
+        {"active": False},
+        {"active": False},
+        {"active": False},
+    ]
+    b_bank_only_old = compute_canonical_binding_hex(True, 4, bank_slots)
+    b_bank_only_new = compute_combined_binding_hex(True, True, 4, bank_slots, 0, [])
+    b_jspace_only = compute_combined_binding_hex(False, False, 1, [], 2, slots)
+    b_combined = compute_combined_binding_hex(True, True, 4, bank_slots, 2, slots)
+    check(
+        "domain_separation_and_compat",
+        (b_bank_only_old == b_bank_only_new)
+        and (len({b_bank_only_new, b_jspace_only, b_combined}) == 3),
+        f"lens=({len(b_bank_only_new)//2},{len(b_jspace_only)//2},{len(b_combined)//2}B)",
+    )
+
+    return passed, failed
+
+
 def main() -> int:
     self_test_field()
+    if len(sys.argv) == 2 and sys.argv[1] == "--jspace-selftest":
+        jp, jf = self_test_jspace()
+        print(f"mi_twin_ref.py --jspace-selftest: {jp}/{jp + jf} passed ({jf} failed)")
+        return 1 if jf else 0
+
     if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} <mi_vectors.json>", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} [--jspace-selftest | <mi_vectors.json>]", file=sys.stderr)
         return 2
 
     with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -416,10 +950,8 @@ def main() -> int:
     assert data["p"] == P, f"Prime mismatch: {data['p']} != {P}"
     assert data["nr"] == NR, f"NR mismatch: {data['nr']} != {NR}"
 
-    vectors = data["vectors"]
-    passed = 0
-    failed = 0
-    for vec in vectors:
+    passed, failed = self_test_jspace()
+    for vec in data.get("vectors", []):
         ok, msg = verify_vector(vec)
         if ok:
             passed += 1
@@ -428,7 +960,16 @@ def main() -> int:
             failed += 1
             print(f"[FAIL] {msg}")
 
-    print(f"mi_twin_ref.py: {passed}/{passed + failed} vectors verified independently ({failed} failed)")
+    for jvec in data.get("jspace_vectors", []):
+        ok, msg = verify_jspace_vector(jvec)
+        if ok:
+            passed += 1
+            print(f"[PASS] {jvec['name']:<46s} ({msg})")
+        else:
+            failed += 1
+            print(f"[FAIL] {msg}")
+
+    print(f"mi_twin_ref.py: {passed}/{passed + failed} checks verified independently ({failed} failed)")
     return 1 if failed else 0
 
 

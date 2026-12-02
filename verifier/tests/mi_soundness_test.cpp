@@ -608,7 +608,44 @@ static void write_E_json(std::ostream &os, const E &x) {
   os << "[" << x.c[0].v << "," << x.c[1].v << "," << x.c[2].v << "]";
 }
 
-static void write_vectors_json(const std::string &path, const std::vector<TestVector> &vecs) {
+struct JSpaceTestVector {
+  std::string name;
+  bool expect_pass = false;
+  uint32_t d = 0;
+  unsigned lt = 0;
+  uint32_t rank = 0;
+  uint32_t max_abs_v = 0;
+  uint32_t slot_s = 0;
+  std::vector<int32_t> V_tilde;
+  std::vector<int64_t> C;
+  std::vector<std::vector<int32_t>> a;  // T x d
+  Digest req_digest{};
+  std::vector<E> zt_msb;
+  E cpp_gamma = E::zero();
+  E cpp_rhs = E::zero();
+  bool cpp_ok = false;
+  bool has_binding = false;
+  mi::MIRequestConfig verifier_cfg;
+  std::vector<u8> verifier_binding;
+};
+
+static E eval_jspace_lhs(const std::vector<int32_t> &a_td, uint32_t T, uint32_t d, const std::vector<E> &w,
+                         const std::vector<E> &zt_msb) {
+  const std::vector<E> eq_t = mi::mi_eq_table_msb(zt_msb);
+  E acc = E::zero();
+  for (uint32_t j = 0; j < d; j++) {
+    E a_at_z = E::zero();
+    for (uint32_t t = 0; t < T; t++) {
+      const int32_t a_tj = a_td[(size_t)t * (size_t)d + (size_t)j];
+      if (a_tj) a_at_z += eq_t[t] * mi::mi_from_i64((int64_t)a_tj);
+    }
+    acc += w[j] * a_at_z;
+  }
+  return acc;
+}
+
+static void write_vectors_json(const std::string &path, const std::vector<TestVector> &vecs,
+                               const std::vector<JSpaceTestVector> &jvecs) {
   std::ofstream os(path);
   if (!os) {
     fprintf(stderr, "ERROR: cannot open %s for writing\n", path.c_str());
@@ -716,6 +753,83 @@ static void write_vectors_json(const std::string &path, const std::vector<TestVe
     }
     os << "]\n      }\n";
     os << "    }" << (vi + 1 < vecs.size() ? "," : "") << "\n";
+  }
+  os << "  ],\n  \"jspace_vectors\": [\n";
+  for (size_t ji = 0; ji < jvecs.size(); ji++) {
+    const JSpaceTestVector &jv = jvecs[ji];
+    os << "    {\n";
+    os << "      \"name\": \"" << jv.name << "\",\n";
+    os << "      \"expect_pass\": " << (jv.expect_pass ? "true" : "false") << ",\n";
+    os << "      \"d\": " << jv.d << ",\n";
+    os << "      \"lt\": " << jv.lt << ",\n";
+    os << "      \"rank\": " << jv.rank << ",\n";
+    os << "      \"max_abs_v\": " << jv.max_abs_v << ",\n";
+    os << "      \"slot_s\": " << jv.slot_s << ",\n";
+    os << "      \"req_digest_hex\": \"" << mi::mi_digest_hex(jv.req_digest) << "\",\n";
+    os << "      \"cpp_gamma\": ";
+    write_E_json(os, jv.cpp_gamma);
+    os << ",\n      \"cpp_rhs\": ";
+    write_E_json(os, jv.cpp_rhs);
+    os << ",\n      \"cpp_ok\": " << (jv.cpp_ok ? "true" : "false") << ",\n";
+    if (jv.has_binding) {
+      os << "      \"bank_enabled\": " << (jv.verifier_cfg.enabled ? "true" : "false") << ",\n";
+      os << "      \"bank_mode\": " << (jv.verifier_cfg.bank_mode ? "true" : "false") << ",\n";
+      os << "      \"bank_size\": " << jv.verifier_cfg.bank_size << ",\n";
+      os << "      \"bank_slots\": [";
+      for (size_t p = 0; p < jv.verifier_cfg.slots.size(); p++) {
+        if (p) os << ",";
+        const mi::MISlot &s = jv.verifier_cfg.slots[p];
+        os << "{\"active\":" << (s.active ? "true" : "false")
+           << ",\"check_max\":" << (s.check_max ? "true" : "false")
+           << ",\"check_mean\":" << (s.check_mean ? "true" : "false")
+           << ",\"tau_max\":" << s.tau_max
+           << ",\"tau_mean\":" << s.tau_mean
+           << ",\"layer\":" << s.dir.layer
+           << ",\"digest_hex\":\"" << mi::mi_digest_hex(s.dir.digest) << "\"}";
+      }
+      os << "],\n";
+      os << "      \"jspace_slots_policy\": " << jv.verifier_cfg.jspace_slots_policy << ",\n";
+      os << "      \"jspace_slots\": [";
+      for (size_t s = 0; s < jv.verifier_cfg.jspace_slots.size(); s++) {
+        if (s) os << ",";
+        const mi::MIJSpaceSlot &js = jv.verifier_cfg.jspace_slots[s];
+        os << "{\"active\":" << (js.active ? "true" : "false")
+           << ",\"layer\":" << js.basis.layer
+           << ",\"rank\":" << js.basis.rank
+           << ",\"T\":" << js.T
+           << ",\"max_abs_v\":" << js.basis.max_abs_v
+           << ",\"basis_digest_hex\":\"" << mi::mi_digest_hex(js.basis.digest) << "\""
+           << ",\"C_digest_hex\":\"" << mi::mi_digest_hex(js.C_digest) << "\"}";
+      }
+      os << "],\n";
+      os << "      \"verifier_binding_hex\": \"" << to_hex(jv.verifier_binding) << "\",\n";
+    }
+    os << "      \"V_tilde\": [";
+    for (size_t k = 0; k < jv.V_tilde.size(); k++) {
+      if (k) os << ",";
+      os << jv.V_tilde[k];
+    }
+    os << "],\n      \"C\": [";
+    for (size_t k = 0; k < jv.C.size(); k++) {
+      if (k) os << ",";
+      os << jv.C[k];
+    }
+    os << "],\n      \"a\": [";
+    for (size_t t = 0; t < jv.a.size(); t++) {
+      if (t) os << ",";
+      os << "[";
+      for (size_t j = 0; j < jv.a[t].size(); j++) {
+        if (j) os << ",";
+        os << jv.a[t][j];
+      }
+      os << "]";
+    }
+    os << "],\n      \"zt_msb\": [";
+    for (size_t q = 0; q < jv.zt_msb.size(); q++) {
+      if (q) os << ",";
+      write_E_json(os, jv.zt_msb[q]);
+    }
+    os << "]\n    }" << (ji + 1 < jvecs.size() ? "," : "") << "\n";
   }
   os << "  ]\n}\n";
 }
@@ -1835,9 +1949,387 @@ int main(int argc, char **argv) {
     check_bool("n3_is_bound_in_catches_tamper", bound_checks_ok);
   }
 
+  // =========================================================================
+  // (o) MI_JSPACE soundness, FPJS/FPJC parsing, overflow guards, domain separation & twin-ref vectors
+  // =========================================================================
+  std::vector<JSpaceTestVector> dumped_jspace;
+  {
+    auto check_bool = [&](const char *label, bool cond) {
+      if (cond) {
+        passed++;
+        printf("[PASS] %-46s\n", label);
+      } else {
+        failed++;
+        printf("[FAIL] %-46s\n", label);
+      }
+    };
+
+    auto make_jspace_basis = [](uint32_t layer, uint32_t d, uint32_t rank, uint32_t max_abs_v, uint64_t seed) {
+      Rng rng(seed);
+      mi::MIJSpaceBasis b;
+      b.layer = layer;
+      b.d = d;
+      b.rank = rank;
+      b.max_abs_v = max_abs_v;
+      b.scales.resize(rank);
+      for (uint32_t m = 0; m < rank; m++) b.scales[m] = 1.0f / float(m + 1);
+      b.V_tilde.resize((size_t)rank * (size_t)d);
+      for (size_t k = 0; k < b.V_tilde.size(); k++) {
+        b.V_tilde[k] = rng.next_i32_range(-(int32_t)max_abs_v, (int32_t)max_abs_v);
+      }
+      // Exercise exact signed boundary +/-max_abs_v
+      b.V_tilde[0] = (int32_t)max_abs_v;
+      b.V_tilde[b.V_tilde.size() - 1] = -(int32_t)max_abs_v;
+      const std::vector<u8> raw = mi::mi_jspace_basis_serialize(b);
+      b.digest = mi::mi_compute_jspace_basis_digest(raw.data(), raw.size());
+      return b;
+    };
+
+    auto make_jspace_acts = [](uint32_t T, uint32_t d, uint64_t seed) {
+      Rng rng(seed);
+      std::vector<int32_t> a((size_t)T * (size_t)d);
+      for (size_t k = 0; k < a.size(); k++) a[k] = rng.next_i32_range(-2047, 2047);
+      // Exercise exact signed boundary +/-2047
+      a[0] = 2047;
+      a[a.size() - 1] = -2047;
+      return a;
+    };
+
+    // (o1..o3) Honest exact match across r = 1, 64, 128 with negative entries & boundary |v|=32767, |a|=2047
+    const uint32_t test_ranks[3] = {1u, 64u, 128u};
+    const char *rank_names[3] = {
+        "o1_jspace_honest_exact_r1",
+        "o2_jspace_honest_exact_r64",
+        "o3_jspace_honest_exact_r128",
+    };
+    for (int ri = 0; ri < 3; ri++) {
+      const uint32_t rank = test_ranks[ri];
+      const uint32_t d = (rank == 128u) ? 64u : 32u;
+      const unsigned lt = 3;
+      const uint32_t T = 1u << lt;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, mi::MI_JSPACE_MAX_ABS_V, 2000ull + (uint64_t)ri);
+      const std::vector<int32_t> a_td = make_jspace_acts(T, d, 3000ull + (uint64_t)ri);
+      const std::vector<int64_t> C = mi::mi_jspace_compute_coords(basis, a_td.data(), T);
+
+      // Roundtrip FPJS & FPJC serialize -> parse -> attach
+      std::string err;
+      const std::vector<u8> fpjs_bytes = mi::mi_jspace_basis_serialize(basis);
+      mi::MIJSpaceBasis parsed_b;
+      const bool b_ok = mi::mi_jspace_basis_parse(fpjs_bytes.data(), fpjs_bytes.size(), 32u, d, parsed_b, err);
+
+      std::vector<mi::MIJSpaceSlot> slots_in(2);
+      slots_in[0].active = true;
+      slots_in[0].T = T;
+      slots_in[0].basis = parsed_b;
+      slots_in[0].C = C;
+      slots_in[0].C_digest = mi::mi_compute_jspace_coords_digest(C);
+      const std::vector<u8> fpjc_bytes = mi::mi_jspace_coords_serialize(slots_in);
+      std::vector<mi::MIJSpaceCoordsSlot> parsed_c;
+      const bool c_ok = mi::mi_jspace_coords_parse(fpjc_bytes.data(), fpjc_bytes.size(), 2u, 32u, d, T, parsed_c, err);
+      std::vector<mi::MIJSpaceSlot> attached;
+      const bool att_ok = mi::mi_jspace_attach_coords({parsed_b}, parsed_c, 2u, T, attached, err);
+
+      mi::MIRequestConfig cfg;
+      cfg.enabled = false;
+      cfg.jspace_slots_policy = 2;
+      cfg.jspace_slots = attached;
+      std::string reqH = "jspace_honest_req_prefix";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+
+      Rng ch_rng(4000ull + (uint64_t)ri);
+      std::vector<E> zt_msb(lt);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+
+      E gamma = E::zero(), y_pub = E::zero();
+      std::vector<E> w;
+      mi::mi_jspace_build_slot_claim(bound, 0u, zt_msb, gamma, w, y_pub);
+      const E lhs = eval_jspace_lhs(a_td, T, d, w, zt_msb);
+      const bool ok = b_ok && c_ok && att_ok && (parsed_b.digest == basis.digest) && (lhs == y_pub);
+      check_bool(rank_names[ri], ok);
+
+      // Dump r=1 and r=64 vectors for exact Python twin-ref cross-check (gamma, binding_bytes, rhs, verdict)
+      if (!dump_path.empty() && ri <= 1) {
+        JSpaceTestVector jv;
+        jv.name = rank_names[ri];
+        jv.expect_pass = true;
+        jv.d = d;
+        jv.lt = lt;
+        jv.rank = rank;
+        jv.max_abs_v = mi::MI_JSPACE_MAX_ABS_V;
+        jv.slot_s = 0;
+        jv.V_tilde = basis.V_tilde;
+        jv.C = C;
+        jv.a.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) jv.a[t][j] = a_td[(size_t)t * d + j];
+        jv.req_digest = bound.req_digest();
+        jv.zt_msb = zt_msb;
+        jv.cpp_gamma = gamma;
+        jv.cpp_rhs = y_pub;
+        jv.cpp_ok = ok;
+        jv.has_binding = true;
+        jv.verifier_cfg = bound.cfg();
+        jv.verifier_binding = bound.binding_bytes();
+        dumped_jspace.push_back(std::move(jv));
+      }
+    }
+
+    // (o4) Single-coordinate forgery C[t*, m*] += 1 rejected (lhs != y_pub)
+    {
+      const uint32_t d = 32u, rank = 16u, T = 8u;
+      const unsigned lt = 3;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, mi::MI_JSPACE_MAX_ABS_V, 2101ull);
+      const std::vector<int32_t> a_td = make_jspace_acts(T, d, 3101ull);
+      std::vector<int64_t> C = mi::mi_jspace_compute_coords(basis, a_td.data(), T);
+      C[5u * rank + 7u] += 1;  // single-coordinate +1 forgery!
+
+      mi::MIRequestConfig cfg;
+      cfg.enabled = false;
+      cfg.jspace_slots_policy = 1;
+      cfg.jspace_slots.resize(1);
+      cfg.jspace_slots[0].active = true;
+      cfg.jspace_slots[0].T = T;
+      cfg.jspace_slots[0].basis = basis;
+      cfg.jspace_slots[0].C = C;
+      cfg.jspace_slots[0].C_digest = mi::mi_compute_jspace_coords_digest(C);
+      std::string reqH = "jspace_forge1_req_prefix";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+
+      Rng ch_rng(4101ull);
+      std::vector<E> zt_msb(lt);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+      E gamma = E::zero(), y_pub = E::zero();
+      std::vector<E> w;
+      mi::mi_jspace_build_slot_claim(bound, 0u, zt_msb, gamma, w, y_pub);
+      const E lhs = eval_jspace_lhs(a_td, T, d, w, zt_msb);
+      check_bool("o4_jspace_single_coord_plus1_rejected", lhs != y_pub);
+
+      if (!dump_path.empty()) {
+        JSpaceTestVector jv;
+        jv.name = "o4_jspace_single_coord_plus1_rejected";
+        jv.expect_pass = false;
+        jv.d = d;
+        jv.lt = lt;
+        jv.rank = rank;
+        jv.max_abs_v = mi::MI_JSPACE_MAX_ABS_V;
+        jv.slot_s = 0;
+        jv.V_tilde = basis.V_tilde;
+        jv.C = C;
+        jv.a.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) jv.a[t][j] = a_td[(size_t)t * d + j];
+        jv.req_digest = bound.req_digest();
+        jv.zt_msb = zt_msb;
+        jv.cpp_gamma = gamma;
+        jv.cpp_rhs = y_pub;
+        jv.cpp_ok = (lhs == y_pub);
+        jv.has_binding = true;
+        jv.verifier_cfg = bound.cfg();
+        jv.verifier_binding = bound.binding_bytes();
+        dumped_jspace.push_back(std::move(jv));
+      }
+    }
+
+    // (o5) Mod-p wraparound / overflow |C| = B_max + 1 and -(B_max + 1) rejected by FPJC parser
+    {
+      const uint32_t d = 16u, rank = 4u, T = 8u;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, mi::MI_JSPACE_MAX_ABS_V, 2102ull);
+      const uint64_t B_max = (uint64_t)d * (uint64_t)mi::MI_JSPACE_MAX_ABS_V * 2047ull;
+      std::vector<mi::MIJSpaceSlot> slots_ov(1);
+      slots_ov[0].active = true;
+      slots_ov[0].T = T;
+      slots_ov[0].basis = basis;
+      slots_ov[0].C.assign((size_t)T * rank, 0);
+      slots_ov[0].C[0] = (int64_t)B_max + 1;
+      const std::vector<u8> raw_pos = mi::mi_jspace_coords_serialize(slots_ov);
+      std::vector<mi::MIJSpaceCoordsSlot> out_c;
+      std::string err;
+      const bool rej_pos = !mi::mi_jspace_coords_parse(raw_pos.data(), raw_pos.size(), 1u, 32u, d, T, out_c, err);
+
+      slots_ov[0].C[0] = -(int64_t)B_max - 1;
+      const std::vector<u8> raw_neg = mi::mi_jspace_coords_serialize(slots_ov);
+      const bool rej_neg = !mi::mi_jspace_coords_parse(raw_neg.data(), raw_neg.size(), 1u, 32u, d, T, out_c, err);
+      check_bool("o5_jspace_coord_bmax_plus1_rejected", rej_pos && rej_neg);
+    }
+
+    // (o6) mi_jspace_check_no_overflow guards: Llama-3-8B accepted; d_overflow / r=0 / r=513 / T=1 / T=257 / v=32768 rejected
+    {
+      std::string err;
+      const bool ok_llama = mi::mi_jspace_check_no_overflow(4096u, 256u, 128u, 32767u, err);
+      const bool rej_d0 = !mi::mi_jspace_check_no_overflow(0u, 256u, 128u, 32767u, err);
+      const bool rej_dbig = !mi::mi_jspace_check_no_overflow(16500u, 256u, 128u, 32767u, err);
+      const bool rej_r0 = !mi::mi_jspace_check_no_overflow(4096u, 256u, 0u, 32767u, err);
+      const bool rej_r513 = !mi::mi_jspace_check_no_overflow(4096u, 256u, 513u, 32767u, err);
+      const bool rej_t1 = !mi::mi_jspace_check_no_overflow(4096u, 1u, 128u, 32767u, err);
+      const bool rej_t257 = !mi::mi_jspace_check_no_overflow(4096u, 257u, 128u, 32767u, err);
+      const bool rej_v0 = !mi::mi_jspace_check_no_overflow(4096u, 256u, 128u, 0u, err);
+      const bool rej_vbig = !mi::mi_jspace_check_no_overflow(4096u, 256u, 128u, 32768u, err);
+      check_bool("o6_jspace_overflow_guards",
+                 ok_llama && rej_d0 && rej_dbig && rej_r0 && rej_r513 && rej_t1 && rej_t257 && rej_v0 && rej_vbig);
+    }
+
+    // (o7) Tampered FPJS rejected: |v| = max_abs_v + 1, wrong d, truncated, trailing byte, bad layer
+    {
+      const uint32_t d = 16u, rank = 4u, max_v = 1000u;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, max_v, 2103ull);
+      const std::vector<u8> good_raw = mi::mi_jspace_basis_serialize(basis);
+      mi::MIJSpaceBasis out_b;
+      std::string err;
+
+      // |v| = max_abs_v + 1
+      std::vector<u8> bad_v = good_raw;
+      const int32_t over_v = (int32_t)max_v + 1;
+      std::memcpy(bad_v.data() + 24 + 4 * rank, &over_v, 4);
+      const bool rej_v = !mi::mi_jspace_basis_parse(bad_v.data(), bad_v.size(), 32u, d, out_b, err);
+
+      // wrong expected_d
+      const bool rej_d = !mi::mi_jspace_basis_parse(good_raw.data(), good_raw.size(), 32u, d + 1, out_b, err);
+
+      // truncated
+      const bool rej_trunc = !mi::mi_jspace_basis_parse(good_raw.data(), good_raw.size() - 4, 32u, d, out_b, err);
+
+      // trailing byte
+      std::vector<u8> trail = good_raw;
+      trail.push_back(0);
+      const bool rej_trail = !mi::mi_jspace_basis_parse(trail.data(), trail.size(), 32u, d, out_b, err);
+
+      // layer >= num_layers
+      const bool rej_layer = !mi::mi_jspace_basis_parse(good_raw.data(), good_raw.size(), 15u, d, out_b, err);
+
+      check_bool("o7_jspace_tampered_fpjs_rejected", rej_v && rej_d && rej_trunc && rej_trail && rej_layer);
+    }
+
+    // (o8) Tampered FPJC rejected: dirty inactive slot, mismatched basis_digest, wrong T, truncated
+    {
+      const uint32_t d = 16u, rank = 4u, T = 8u;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, mi::MI_JSPACE_MAX_ABS_V, 2104ull);
+      const std::vector<int32_t> a_td = make_jspace_acts(T, d, 3104ull);
+      const std::vector<int64_t> C = mi::mi_jspace_compute_coords(basis, a_td.data(), T);
+      std::vector<mi::MIJSpaceSlot> slots_in(2);
+      slots_in[0].active = true;
+      slots_in[0].T = T;
+      slots_in[0].basis = basis;
+      slots_in[0].C = C;
+      slots_in[0].C_digest = mi::mi_compute_jspace_coords_digest(C);
+      const std::vector<u8> good_raw = mi::mi_jspace_coords_serialize(slots_in);
+      std::vector<mi::MIJSpaceCoordsSlot> out_c;
+      std::string err;
+
+      // Dirty inactive slot 1 (flip layer byte in slot 1 header)
+      std::vector<u8> dirty = good_raw;
+      const size_t slot1_off = 12 + 52 + 8 * (size_t)T * rank;
+      dirty[slot1_off + 4] = 1;
+      const bool rej_dirty = !mi::mi_jspace_coords_parse(dirty.data(), dirty.size(), 2u, 32u, d, T, out_c, err);
+
+      // Mismatched basis_digest caught by mi_jspace_attach_coords
+      std::vector<u8> bad_dig = good_raw;
+      bad_dig[12 + 20] ^= 0xFF;
+      const bool parse_ok = mi::mi_jspace_coords_parse(bad_dig.data(), bad_dig.size(), 2u, 32u, d, T, out_c, err);
+      std::vector<mi::MIJSpaceSlot> attached;
+      const bool rej_dig = parse_ok && !mi::mi_jspace_attach_coords({basis}, out_c, 2u, T, attached, err);
+
+      // Wrong T
+      const bool rej_t = !mi::mi_jspace_coords_parse(good_raw.data(), good_raw.size(), 2u, 32u, d, T * 2, out_c, err);
+
+      // Truncated
+      const bool rej_trunc = !mi::mi_jspace_coords_parse(good_raw.data(), good_raw.size() - 8, 2u, 32u, d, T, out_c, err);
+
+      check_bool("o8_jspace_tampered_fpjc_rejected", rej_dirty && rej_dig && rej_t && rej_trunc);
+    }
+
+    // (o9) Domain separation (mi_bank 4 alone vs mi_jspace 2 alone vs mi_bank 4 + mi_jspace 2)
+    //      & exact backward compat when jspace_slots_policy == 0 + is_bound_in + distinct gammas
+    {
+      const uint32_t d = 16u, rank = 4u, T = 8u;
+      const unsigned lt = 3;
+      const mi::MIJSpaceBasis basis = make_jspace_basis(15u, d, rank, mi::MI_JSPACE_MAX_ABS_V, 2105ull);
+      const std::vector<int32_t> a_td = make_jspace_acts(T, d, 3105ull);
+      const std::vector<int64_t> C = mi::mi_jspace_compute_coords(basis, a_td.data(), T);
+
+      auto cfg_bank = make_bank_cfg(4, true);
+      cfg_bank.slots[0].active = true;
+      cfg_bank.slots[0].check_max = true;
+      cfg_bank.slots[0].tau_max = 5000;
+      cfg_bank.slots[0].dir = make_dir(10, std::vector<int32_t>(d, 3));
+      cfg_bank.jspace_slots_policy = 0;
+
+      mi::MIRequestConfig cfg_js;
+      cfg_js.enabled = false;
+      cfg_js.jspace_slots_policy = 2;
+      cfg_js.jspace_slots.resize(2);
+      cfg_js.jspace_slots[0].active = true;
+      cfg_js.jspace_slots[0].T = T;
+      cfg_js.jspace_slots[0].basis = basis;
+      cfg_js.jspace_slots[0].C = C;
+      cfg_js.jspace_slots[0].C_digest = mi::mi_compute_jspace_coords_digest(C);
+
+      mi::MIRequestConfig cfg_both = cfg_bank;
+      cfg_both.jspace_slots_policy = 2;
+      cfg_both.jspace_slots = cfg_js.jspace_slots;
+
+      std::string r_bank = "same_req_prefix", r_js = "same_req_prefix", r_both = "same_req_prefix";
+      const mi::BoundMIRequest b_bank = mi::bind_mi_request(cfg_bank, r_bank);
+      const mi::BoundMIRequest b_js = mi::bind_mi_request(cfg_js, r_js);
+      const mi::BoundMIRequest b_both = mi::bind_mi_request(cfg_both, r_both);
+
+      const bool lens_ok = (b_bank.binding_bytes().size() == 56u * 4u) &&
+                           (b_js.binding_bytes().size() == 12u + 84u * 2u) &&
+                           (b_both.binding_bytes().size() == 56u * 4u + 12u + 84u * 2u);
+      const bool distinct_digests = (b_bank.req_digest() != b_js.req_digest()) &&
+                                    (b_bank.req_digest() != b_both.req_digest()) &&
+                                    (b_js.req_digest() != b_both.req_digest());
+      const std::vector<u8> full_both(r_both.begin(), r_both.end());
+      std::vector<u8> flip_both = full_both;
+      flip_both[0] ^= 1;  // tamper prefix (caught by req_digest check in is_bound_in!)
+      const bool bound_ok = b_both.is_bound_in(full_both) && !b_both.is_bound_in(flip_both);
+
+      const E g0 = mi::mi_derive_jspace_gamma(b_both.req_digest(), 0u);
+      const E g1 = mi::mi_derive_jspace_gamma(b_both.req_digest(), 1u);
+      const E g0_js = mi::mi_derive_jspace_gamma(b_js.req_digest(), 0u);
+      const bool gamma_distinct = (g0 != g1) && (g0 != g0_js);
+
+      check_bool("o9_jspace_domain_sep_and_compat", lens_ok && distinct_digests && bound_ok && gamma_distinct);
+
+      // Dump combined mi_bank 4 + mi_jspace 2 vector for Python twin cross-check!
+      if (!dump_path.empty()) {
+        Rng ch_rng(4105ull);
+        std::vector<E> zt_msb(lt);
+        for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+        E gamma = E::zero(), y_pub = E::zero();
+        std::vector<E> w;
+        mi::mi_jspace_build_slot_claim(b_both, 0u, zt_msb, gamma, w, y_pub);
+        const E lhs = eval_jspace_lhs(a_td, T, d, w, zt_msb);
+
+        JSpaceTestVector jv;
+        jv.name = "o9_combined_bank4_jspace2_honest";
+        jv.expect_pass = true;
+        jv.d = d;
+        jv.lt = lt;
+        jv.rank = rank;
+        jv.max_abs_v = mi::MI_JSPACE_MAX_ABS_V;
+        jv.slot_s = 0;
+        jv.V_tilde = basis.V_tilde;
+        jv.C = C;
+        jv.a.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) jv.a[t][j] = a_td[(size_t)t * d + j];
+        jv.req_digest = b_both.req_digest();
+        jv.zt_msb = zt_msb;
+        jv.cpp_gamma = gamma;
+        jv.cpp_rhs = y_pub;
+        jv.cpp_ok = (lhs == y_pub);
+        jv.has_binding = true;
+        jv.verifier_cfg = b_both.cfg();
+        jv.verifier_binding = b_both.binding_bytes();
+        dumped_jspace.push_back(std::move(jv));
+      }
+    }
+  }
+
   if (!dump_path.empty()) {
-    write_vectors_json(dump_path, dumped);
-    printf("Dumped %zu test vectors to %s\n", dumped.size(), dump_path.c_str());
+    write_vectors_json(dump_path, dumped, dumped_jspace);
+    printf("Dumped %zu MI_BANK + %zu MI_JSPACE test vectors to %s\n",
+           dumped.size(), dumped_jspace.size(), dump_path.c_str());
   }
 
   printf("mi_soundness_test: %d/%d passed (%d failed)\n", passed, passed + failed, failed);
