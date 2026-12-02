@@ -1,0 +1,6 @@
+name = "lean_mi"
+version = "0.1.0"
+defaultTargets = ["MIBank"]
+
+[[lean_lib]]
+name = "MIBank"
