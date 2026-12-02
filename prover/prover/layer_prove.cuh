@@ -81,14 +81,24 @@ inline void Prover::prove_mi_link(int g) {
 }
 
 // Pre-passes the wave through groups 0 .. max_active_g using the real weight_stream so every
-// request in the wave has exact integer scores s_t = <a_t^(ell), v> ready before Link 0 (MI_BANK).
+// request in the wave has exact integer MI_BANK scores s_t = <a_t^(ell), v> and/or MI_JSPACE
+// coordinates C = a^(ell) V_tilde^T ready before chain_begin_request() / Link 0 (MI_BANK).
 inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   int max_active_g = -1;
-  for (unsigned p = 0; p < mi_bank_size; p++)
-    if (mi_cfg.slots[p].active)
-      max_active_g = std::max(max_active_g, (int)(mi_cfg.slots[p].dir.layer / (unsigned)Lam));
+  if (mi_bank_mode) {
+    for (unsigned p = 0; p < mi_bank_size; p++)
+      if (mi_cfg.slots[p].active)
+        max_active_g = std::max(max_active_g, (int)(mi_cfg.slots[p].dir.layer / (unsigned)Lam));
+  }
+  if (mi_jspace_slots > 0) {
+    for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++)
+      max_active_g = std::max(max_active_g, (int)(mi_jspace_bases[idx].layer / (unsigned)Lam));
+  }
 
-  for (Slot *sp : at_place) sp->mi_scores.assign(mi_bank_size, std::vector<int64_t>((size_t)NT, 0));
+  for (Slot *sp : at_place) {
+    if (mi_bank_mode) sp->mi_scores.assign(mi_bank_size, std::vector<int64_t>((size_t)NT, 0));
+    if (mi_jspace_slots > 0) sp->mi_jspace_coords.assign(mi_jspace_slots, {});
+  }
   if (max_active_g < 0) return;
 
   const size_t n = at_place.size();
@@ -96,6 +106,8 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   const size_t nbytes = (size_t)d * (size_t)NT;
   std::vector<std::vector<ResidualInt>> pre_x(n, std::vector<ResidualInt>(res_elems));
   std::vector<i8> a_lo(nbytes), a_hi(nbytes);
+  std::vector<int32_t> a_td;
+  if (mi_jspace_slots > 0 && !mi_jspace_bases.empty()) a_td.resize((size_t)NT * (size_t)d);
 
   for (auto &K : FK) K.g.raise_flags_in(errf);
   CK(cudaMemsetAsync(errf, 0, 4, cudaStreamPerThread));
@@ -122,30 +134,55 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
       K.g.forward(0);
       fork_memory.arena_idle();
       for (int lam = 0; lam < Lam; lam++) {
-        bool needed = false;
-        for (unsigned p = 0; p < mi_bank_size; p++)
-          if (mi_cfg.slots[p].active && (int)(mi_cfg.slots[p].dir.layer / (unsigned)Lam) == g &&
-              (int)(mi_cfg.slots[p].dir.layer % (unsigned)Lam) == lam)
-            needed = true;
-        if (!needed) continue;
+        bool need_bank = false;
+        if (mi_bank_mode) {
+          for (unsigned p = 0; p < mi_bank_size; p++)
+            if (mi_cfg.slots[p].active && (int)(mi_cfg.slots[p].dir.layer / (unsigned)Lam) == g &&
+                (int)(mi_cfg.slots[p].dir.layer % (unsigned)Lam) == lam)
+              need_bank = true;
+        }
+        bool need_jspace = false;
+        if (mi_jspace_slots > 0) {
+          for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++)
+            if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) == g &&
+                (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) == lam)
+              need_jspace = true;
+        }
+        if (!need_bank && !need_jspace) continue;
         CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_a, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
         CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
         CK(cudaStreamSynchronize(cudaStreamPerThread));
-        for (unsigned p = 0; p < mi_bank_size; p++) {
-          const mi::MISlot &slot = mi_cfg.slots[p];
-          if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g ||
-              (int)(slot.dir.layer % (unsigned)Lam) != lam)
-            continue;
-          std::vector<int64_t> &st = s.mi_scores[p];
+        if (need_bank) {
+          for (unsigned p = 0; p < mi_bank_size; p++) {
+            const mi::MISlot &slot = mi_cfg.slots[p];
+            if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g ||
+                (int)(slot.dir.layer % (unsigned)Lam) != lam)
+              continue;
+            std::vector<int64_t> &st = s.mi_scores[p];
+            for (int j = 0; j < d; j++) {
+              const int64_t vj = slot.dir.v[(size_t)j];
+              if (!vj) continue;
+              const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
+              const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
+              for (int t = 0; t < NT; t++) {
+                const int64_t a_val = (int64_t)lo_j[t] + 256 * (int64_t)hi_j[t];
+                st[(size_t)t] += vj * a_val;
+              }
+            }
+          }
+        }
+        if (need_jspace) {
           for (int j = 0; j < d; j++) {
-            const int64_t vj = slot.dir.v[(size_t)j];
-            if (!vj) continue;
             const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
             const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
-            for (int t = 0; t < NT; t++) {
-              const int64_t a_val = (int64_t)lo_j[t] + 256 * (int64_t)hi_j[t];
-              st[(size_t)t] += vj * a_val;
-            }
+            for (int t = 0; t < NT; t++)
+              a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
+          }
+          for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++) {
+            if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) != g ||
+                (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) != lam)
+              continue;
+            s.mi_jspace_coords[idx] = mi::mi_jspace_compute_coords(mi_jspace_bases[idx], a_td.data(), (uint32_t)NT);
           }
         }
       }
@@ -161,6 +198,34 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   if (weights_ready) weight_stream.restart();
   CK(cudaMemsetAsync(errf, 0, 4, cudaStreamPerThread));
   CK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+// Finalizes per-request MI_JSPACE slots, applies optional -mi-jspace-corrupt test shift,
+// computes C_digest for each active slot, and serializes FPJC bytes before chain_begin_request().
+inline void Prover::mi_prepare_jspace_request(Slot &s) {
+  s.mi_jspace_slots.assign(mi_jspace_slots, mi::MIJSpaceSlot{});
+  const u64 r = s.tokens[(size_t)NT];
+  for (unsigned idx = 0; idx < mi_jspace_slots; idx++) {
+    if (idx >= mi_jspace_bases.size()) continue;
+    mi::MIJSpaceSlot &js = s.mi_jspace_slots[idx];
+    js.active = true;
+    js.T = (uint32_t)NT;
+    js.basis = mi_jspace_bases[idx];
+    js.C = s.mi_jspace_coords[idx];
+    if (mi_jspace_corrupt) {
+      const size_t pos = (size_t)r * (size_t)js.basis.rank;
+      const uint64_t B_max = (uint64_t)js.basis.d * (uint64_t)js.basis.max_abs_v * 2047ull;
+      const int64_t delta = (js.C[pos] < (int64_t)B_max) ? 1 : -1;
+      js.C[pos] += delta;
+      printf("# MI_JSPACE [CORRUPT]: slot=%u layer=%u shifted C[r=%llu, 0] by %+lld\n",
+             idx, js.basis.layer, (unsigned long long)r, (long long)delta);
+    }
+    js.C_digest = mi::mi_compute_jspace_coords_digest(js.C);
+    printf("# MI_JSPACE slot=%u (layer=%u, rank=%u, T=%u): basis=%s coords=%s\n",
+           idx, js.basis.layer, js.basis.rank, js.T,
+           mi::mi_digest_hex(js.basis.digest).c_str(), mi::mi_digest_hex(js.C_digest).c_str());
+  }
+  s.mi_jspace_bytes = mi::mi_jspace_coords_serialize(s.mi_jspace_slots);
 }
 
 // Runs the Link-0 MI_BANK fanout sub-proof right after chain_begin_request() in begin_request(s),
@@ -684,6 +749,25 @@ inline int Prover::g_walk(int g) {
   HFk &Q = *K.h;
   HiddenTail &HT = Q.HT;
   HT.make_cv();
+  if (mi_jspace_slots > 0) {
+    const Slot &req = *g_slot_entered;
+    std::vector<T> hw((size_t)d);
+    for (unsigned s = 0; s < mi_jspace_slots; s++) {
+      if (s >= mi_jspace_bases.size() || (int)(mi_jspace_bases[s].layer / (unsigned)Lam) != g) continue;
+      const std::vector<blk::E> &w_e = req.mi_jspace_w_host[s];
+      for (int j = 0; j < d; j++) {
+        const blk::E &e = w_e[(size_t)j];
+        T x{};
+        set_coord(x, 0, e.c[0].v);
+        set_coord(x, 1, e.c[1].v);
+        set_coord(x, 2, e.c[2].v);
+        hw[(size_t)j] = x;
+      }
+      CK(cudaMemcpyAsync(mi_jspace_w_devs[s], hw.data(), (size_t)d * sizeof(T), cudaMemcpyHostToDevice,
+                         cudaStreamPerThread));
+      CK(cudaStreamSynchronize(cudaStreamPerThread));
+    }
+  }
   CK(cudaMemsetAsync(Q.Lall, 0, Q.nLall * sizeof(T)));
   Q.door.clear_async();
   Q.W.finish(tr, Q.door.LS0);
@@ -730,7 +814,8 @@ inline int Prover::g_equations_and_columns(int g) {
     const u64 e = g_slot_entered->tokens[(size_t)NT + 1];
     const std::vector<blk::E> zt_msb = chain_fetch(K.zx_last(lt), (size_t)lt, cudaStreamPerThread);
     const unsigned n_slots = mi_bank_mode ? mi_bank_size : 1u;
-    const std::vector<blk::E> kaps = chain_fetch(Q.W.kap + (Q.W.nclaim - n_slots), n_slots, cudaStreamPerThread);
+    const std::vector<blk::E> kaps =
+        chain_fetch(Q.W.kap + (Q.W.nclaim - n_slots - mi_jspace_slots), n_slots, cudaStreamPerThread);
     for (unsigned p = 0; p < n_slots; p++) {
       const mi::MISlot &slot = mi_cfg.slots[p];
       if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g) continue;

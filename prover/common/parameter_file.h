@@ -178,7 +178,7 @@ inline std::string parse(const std::string &bytes, Parameters &p) {
   for (size_t i = 1; i < fixed.size(); i++)
     if (!value_line(fixed[i], "policy-name-" + fixed[i])) return why;
   if (!optional_line("lidb") || (p.has("lidb") && !optional_line("nminH"))) return why;
-  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank"})
+  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank", "mi_jspace"})
     if (!optional_line(name)) return why;
   if (p.has("mi_layer") && p.has("mi_bank")) return refusal("policy-mi-bank", next, "mi_layer and mi_bank are mutually exclusive");
   // Each of the four public tables' digests takes DW lines: TBLW = 4 DW (prover/common/setting.h).
@@ -322,6 +322,7 @@ inline std::string limit_missed(const Parameters &p) {
       {"xl", 5, 5, "policy-xl"},
       {"mi_layer", 0, (int64_t)v("L") - 1, "policy-mi-layer"},
       {"mi_bank", 1, 16, "policy-mi-bank"},
+      {"mi_jspace", 1, 8, "policy-mi-jspace"},
       {"MF", 24, 47, "policy-norm-F"},
       {"KF", 17, 32, "policy-norm-F"},
       {"s", 0, 63, "policy-gap-words"},

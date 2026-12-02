@@ -239,10 +239,12 @@ inline void Prover::stage_the_proofs(Opening &o) {
         name_the_end("no-first-chain");
         exit(4);
       }
-      ending.proofs_written = spool.stage_answer(s.id, {{"y", &s.y, 4},
-                                                        {"proof", head.data(), head.size()},
-                                                        {"proof", s.part.first->data(), s.part.first->size()}}) &&
-                              ending.proofs_written;
+      std::vector<Spool::File> files = {{"y", &s.y, 4},
+                                        {"proof", head.data(), head.size()},
+                                        {"proof", s.part.first->data(), s.part.first->size()}};
+      if (!s.mi_jspace_bytes.empty())
+        files.push_back({"jspace", s.mi_jspace_bytes.data(), s.mi_jspace_bytes.size()});
+      ending.proofs_written = spool.stage_answer(s.id, files) && ending.proofs_written;
     }
   });
 }

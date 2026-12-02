@@ -17,6 +17,12 @@
 //        Every layer group G_g adds P fixed linear-claim slots (0 extra bytes in G_g's proof):
 //          - active slot p with layer/Lam == g binds G_g's U3[ad@zt_g] at layer%Lam to slice p of B;
 //          - inactive slot or slot targeting another group emits a trivial 0 = 0 claim.
+//   3. Verifiable low-rank J++ Lens projection (`mi_jspace <J>` in policy.txt, J in 1..8):
+//        Composable with `mi_layer <ell>`, `mi_bank <P>`, OR standalone (no Link-0 MI_BANK sub-proof
+//        when used alone). Commits public integer coordinates C = a^(ell) V_tilde^T in requestH via
+//        canonical FPJS/FPJC digests, derives Fiat-Shamir gamma_s in E per slot from finalized
+//        requestH digest, and appends J fixed linear-claim slots to every layer group G_g (0 extra
+//        bytes and 0 foreign array terms in G_g's proof).
 #pragma once
 
 #include <cstdint>
@@ -83,6 +89,22 @@ static constexpr unsigned MI_MAX_BANK = 16;                      // max slots P 
 static constexpr unsigned MI_MAX_LT = 8;                         // max log2(T) so T <= 256
 static constexpr uint32_t MI_MAX_T = 256;                        // max sequence length T so mean slack <= 256 * 2^36 = 2^44 < 2^46
 
+// MI_JSPACE (verifiable low-rank J++ Lens projection) constants and no-wrap invariants:
+static constexpr unsigned MI_JSPACE_MAX_SLOTS = 8;               // max slots J in mi_jspace <J>
+static constexpr uint32_t MI_JSPACE_MAX_RANK = 512;              // max projection rank r
+static constexpr uint32_t MI_JSPACE_MAX_ABS_V = 32767;           // max |V_tilde_{m,j}| (16-bit signed)
+static constexpr uint64_t MI_JSPACE_MAX_BMAX = (1ull << 40);     // max B_max = d * max_abs_v * 2047
+static constexpr uint64_t MI_JSPACE_MAX_FPJS_BYTES =
+    24ull + 4ull * (uint64_t)MI_JSPACE_MAX_RANK + 4ull * (uint64_t)MI_JSPACE_MAX_RANK * 16393ull;  // 33,574,936 B
+static constexpr uint64_t MI_JSPACE_MAX_FPJC_BYTES =
+    12ull + (uint64_t)MI_JSPACE_MAX_SLOTS * (52ull + 8ull * (uint64_t)MI_MAX_T * (uint64_t)MI_JSPACE_MAX_RANK);  // 8,389,036 B
+
+// Domain-separated BLAKE2b hash indices under blk::Domain::STATEMENT (all < 2^63):
+static constexpr u64 MI_JSPACE_BASIS_HASH_IDX = 0x46504a530001ull;   // "FPJS\0\1"
+static constexpr u64 MI_JSPACE_COORDS_HASH_IDX = 0x46504a430001ull;  // "FPJC\0\1"
+static constexpr u64 MI_JSPACE_REQ_HASH_IDX = 0x46504a520001ull;     // "FPJR\0\1"
+static constexpr u64 MI_JSPACE_GAMMA_HASH_IDX = 0x46504a470001ull;   // "FPJG\0\1"
+
 // Compile-time invariants backing the integer no-overflow / no-wrap proof:
 //   - |s_t| <= 2^35 (checked at runtime via d * MI_MAX_ABS_V * 2047 <= 2^35)
 //   - |tau| <= MI_MAX_ABS_TAU <= 2^35
@@ -96,6 +118,42 @@ static_assert(MI_TOK_BITS == 37 && MI_PROMPT_BITS == 38 && MI_MEAN_BITS == 46, "
 static_assert((uint64_t(MI_MAX_T) * ((1ull << 35) + (uint64_t)MI_MAX_ABS_TAU)) < (1ull << MI_MEAN_BITS),
               "MI mean slack worst case must fit in MI_MEAN_BITS");
 static_assert((1ull << MI_MEAN_BITS) < P, "2^MI_MEAN_BITS must be strictly less than field modulus P");
+static_assert(MI_JSPACE_MAX_BMAX <= (UINT64_MAX / 2ull), "2 * MI_JSPACE_MAX_BMAX must not overflow uint64_t");
+static_assert(2ull * MI_JSPACE_MAX_BMAX < P, "2 * MI_JSPACE_MAX_BMAX must be strictly less than blk::P");
+
+// Explicit runtime no-overflow guard for MI_JSPACE.
+inline bool mi_jspace_check_no_overflow(uint32_t d, uint32_t T, uint32_t rank, uint32_t max_abs_v, std::string &err) {
+  if (d == 0) {
+    err = "MI_JSPACE overflow guard: model dimension d must be > 0";
+    return false;
+  }
+  if (T < 2 || T > MI_MAX_T) {
+    err = "MI_JSPACE overflow guard: sequence length T = " + std::to_string(T) + " out of supported range [2, " +
+          std::to_string(MI_MAX_T) + "]";
+    return false;
+  }
+  if (rank < 1 || rank > MI_JSPACE_MAX_RANK) {
+    err = "MI_JSPACE overflow guard: rank = " + std::to_string(rank) + " out of supported range [1, " +
+          std::to_string(MI_JSPACE_MAX_RANK) + "]";
+    return false;
+  }
+  if (max_abs_v < 1 || max_abs_v > MI_JSPACE_MAX_ABS_V) {
+    err = "MI_JSPACE overflow guard: max_abs_v = " + std::to_string(max_abs_v) + " out of supported range [1, " +
+          std::to_string(MI_JSPACE_MAX_ABS_V) + "]";
+    return false;
+  }
+  const uint64_t B_max = (uint64_t)d * (uint64_t)max_abs_v * 2047ull;
+  if (B_max > MI_JSPACE_MAX_BMAX) {
+    err = "MI_JSPACE overflow guard: B_max = d * max_abs_v * 2047 = " + std::to_string(B_max) +
+          " exceeds MI_JSPACE_MAX_BMAX (" + std::to_string(MI_JSPACE_MAX_BMAX) + ")";
+    return false;
+  }
+  return true;
+}
+
+inline bool mi_is_valid_jspace_slots(unsigned j) {
+  return j >= 1 && j <= MI_JSPACE_MAX_SLOTS;
+}
 
 // Explicit runtime no-overflow guard for MI / MI_BANK.
 // Called by both prover (inputs.cuh) and verifier (cp_verify.cpp) before proving/verifying.
@@ -175,6 +233,35 @@ struct MISlot {
   MIDirection dir;
 };
 
+struct MIJSpaceBasis {
+  uint32_t layer = 0;
+  uint32_t d = 0;
+  uint32_t rank = 0;
+  uint32_t max_abs_v = 0;
+  std::vector<float> scales;     // length rank
+  std::vector<int32_t> V_tilde;  // length rank * d, row-major m*d + j
+  Digest digest{};               // Hasher(Domain::STATEMENT, MI_JSPACE_BASIS_HASH_IDX) over exact canonical FPJS bytes
+};
+
+struct MIJSpaceCoordsSlot {
+  bool active = false;
+  uint32_t layer = 0;
+  uint32_t rank = 0;
+  uint32_t T = 0;
+  uint32_t max_abs_v = 0;
+  Digest basis_digest{};
+  std::vector<int64_t> C;  // length T * rank when active (row-major t*rank + m)
+  Digest C_digest{};       // Hasher(Domain::STATEMENT, MI_JSPACE_COORDS_HASH_IDX) over exact 8*T*rank LE bytes (0 if inactive)
+};
+
+struct MIJSpaceSlot {
+  bool active = false;
+  uint32_t T = 0;
+  MIJSpaceBasis basis;
+  std::vector<int64_t> C;  // length T * rank when active (row-major t*rank + m)
+  Digest C_digest{};       // Hasher(Domain::STATEMENT, MI_JSPACE_COORDS_HASH_IDX) over exact 8*T*rank LE bytes (0 if inactive)
+};
+
 struct MIRequestConfig {
   bool enabled = false;    // true when policy.txt sets mi_layer or mi_bank
   bool bank_mode = false;  // true when policy.txt sets mi_bank <P>
@@ -183,6 +270,8 @@ struct MIRequestConfig {
   unsigned log_slots = 0;  // log2(bank_size)
   bool force_prove = false;  // test-only: bypass prover early refusal to test verifier soundness
   std::vector<MISlot> slots;
+  unsigned jspace_slots_policy = 0;        // 0..MI_JSPACE_MAX_SLOTS from policy.txt mi_jspace <J>
+  std::vector<MIJSpaceSlot> jspace_slots;  // length jspace_slots_policy
 };
 
 inline Digest mi_compute_direction_digest(const std::vector<int32_t> &v) {
@@ -332,49 +421,508 @@ inline bool mi_parse_direction_spec(const std::string &spec, std::string &path_o
   return true;
 }
 
-// Canonical request binding bytes appended to requestH before Fiat-Shamir first query:
-//   - Legacy mi_layer mode: 52 bytes: digest[32] || flags[4] || tau_max[8] || tau_mean[8]
-//   - mi_bank <P> mode:     56 * P bytes: for each slot p in 0..P-1:
-//                           digest[32] || layer[4] || flags[4] || tau_max[8] || tau_mean[8]
-inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
-  auto put32 = [](std::vector<u8> &out, size_t off, uint32_t x) {
-    for (int i = 0; i < 4; i++) out[off + i] = (u8)((x >> (8 * i)) & 0xffu);
+// ---- MI_JSPACE digests, FPJS/FPJC binary I/O, and Fiat-Shamir gamma derivation ----
+
+inline Digest mi_compute_jspace_basis_digest(const u8 *raw, size_t len) {
+  Hasher h(Tag(Domain::STATEMENT), MI_JSPACE_BASIS_HASH_IDX);
+  if (len > 0) h.push(raw, len);
+  return h.finish();
+}
+
+inline std::vector<u8> mi_jspace_basis_serialize(const MIJSpaceBasis &b) {
+  BLK_REQUIRE(b.d > 0 && b.rank >= 1 && b.rank <= MI_JSPACE_MAX_RANK, "MI_JSPACE: invalid basis shape");
+  BLK_REQUIRE(b.max_abs_v >= 1 && b.max_abs_v <= MI_JSPACE_MAX_ABS_V, "MI_JSPACE: invalid max_abs_v");
+  BLK_REQUIRE(b.scales.size() == (size_t)b.rank, "MI_JSPACE: scales length mismatch");
+  BLK_REQUIRE(b.V_tilde.size() == (size_t)b.rank * (size_t)b.d, "MI_JSPACE: V_tilde length mismatch");
+  const size_t total = 24 + 4 * (size_t)b.rank + 4 * (size_t)b.rank * (size_t)b.d;
+  std::vector<u8> out(total, 0);
+  auto put32 = [&](size_t off, uint32_t x) {
+    for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
   };
-  auto put64 = [](std::vector<u8> &out, size_t off, uint64_t x) {
-    for (int i = 0; i < 8; i++) out[off + i] = (u8)((x >> (8 * i)) & 0xffu);
-  };
-  if (!cfg.bank_mode) {
-    std::vector<u8> out(52, 0);
-    if (!cfg.slots.empty() && cfg.slots[0].active) {
-      const MISlot &s = cfg.slots[0];
-      digest_to_bytes(s.dir.digest, out.data());
-      const uint32_t flags = (s.check_max ? 1u : 0u) | (s.check_mean ? 2u : 0u);
-      put32(out, 32, flags);
-      put64(out, 36, s.check_max ? (uint64_t)s.tau_max : 0ull);
-      put64(out, 44, s.check_mean ? (uint64_t)s.tau_mean : 0ull);
-    }
-    return out;
+  out[0] = 'F';
+  out[1] = 'P';
+  out[2] = 'J';
+  out[3] = 'S';
+  put32(4, 1u);
+  put32(8, b.layer);
+  put32(12, b.d);
+  put32(16, b.rank);
+  put32(20, b.max_abs_v);
+  size_t pos = 24;
+  for (uint32_t m = 0; m < b.rank; m++) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &b.scales[m], 4);
+    put32(pos, bits);
+    pos += 4;
   }
-  std::vector<u8> out(56 * (size_t)cfg.bank_size, 0);
-  for (unsigned p = 0; p < cfg.bank_size; p++) {
-    if (p >= cfg.slots.size() || !cfg.slots[p].active) continue;
-    const MISlot &s = cfg.slots[p];
-    const size_t base = 56 * (size_t)p;
-    digest_to_bytes(s.dir.digest, out.data() + base);
-    const uint32_t flags = 4u | (s.check_max ? 1u : 0u) | (s.check_mean ? 2u : 0u);
-    put32(out, base + 32, s.dir.layer);
-    put32(out, base + 36, flags);
-    put64(out, base + 40, s.check_max ? (uint64_t)s.tau_max : 0ull);
-    put64(out, base + 48, s.check_mean ? (uint64_t)s.tau_mean : 0ull);
+  for (size_t k = 0; k < b.V_tilde.size(); k++) {
+    const int64_t v = (int64_t)b.V_tilde[k];
+    BLK_REQUIRE(v >= -(int64_t)b.max_abs_v && v <= (int64_t)b.max_abs_v, "MI_JSPACE: V_tilde entry exceeds max_abs_v");
+    put32(pos, (uint32_t)b.V_tilde[k]);
+    pos += 4;
   }
   return out;
 }
 
-// Compile-time-enforced first-query binding envelope for MI request configuration (mirrors
-// SealedCallInputs in cp_verify.cpp). Cannot be default-constructed or constructed directly from
-// an unbound MIRequestConfig; its ONLY factory is bind_mi_request(), which validates & canonicalizes
-// cfg, appends mi_binding_bytes(cfg) to requestH, and records those binding bytes for live-Binder
-// cross-checking via is_bound_in(V.ch.get(x.request)).
+inline Digest mi_compute_jspace_basis_digest(const MIJSpaceBasis &b) {
+  const std::vector<u8> raw = mi_jspace_basis_serialize(b);
+  return mi_compute_jspace_basis_digest(raw.data(), raw.size());
+}
+
+inline Digest mi_compute_jspace_coords_digest(const std::vector<int64_t> &C) {
+  if (C.empty()) return Digest{};
+  Hasher h(Tag(Domain::STATEMENT), MI_JSPACE_COORDS_HASH_IDX);
+  for (int64_t c : C) h.push_u64((u64)c);
+  return h.finish();
+}
+
+inline Digest mi_compute_request_digest(const u8 *request_bytes, size_t len) {
+  Hasher h(Tag(Domain::STATEMENT), MI_JSPACE_REQ_HASH_IDX);
+  if (len > 0) h.push(request_bytes, len);
+  return h.finish();
+}
+
+inline Digest mi_compute_request_digest(const std::string &requestH) {
+  return mi_compute_request_digest(reinterpret_cast<const u8 *>(requestH.data()), requestH.size());
+}
+
+inline Digest mi_compute_request_digest(const std::vector<u8> &request_bytes) {
+  return mi_compute_request_digest(request_bytes.data(), request_bytes.size());
+}
+
+// Parses Binary Format 1 (FPJS / .jbasis):
+//   "FPJS" (4B) | u32 ver==1 | u32 layer (< num_layers) | u32 d (== expected_d) |
+//   u32 rank (1..512) | u32 max_abs_v (1..32767) | float32 scales[rank] | i32 V_tilde[rank * d]
+inline bool mi_jspace_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, uint32_t expected_d,
+                                  MIJSpaceBasis &out, std::string &err) {
+  if (len < 24) {
+    err = "truncated FPJS basis header";
+    return false;
+  }
+  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'J' || raw[3] != 'S') {
+    err = "invalid FPJS magic (expected 'FPJS')";
+    return false;
+  }
+  auto rd32 = [&](size_t off) -> uint32_t {
+    return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) |
+           ((uint32_t)raw[off + 3] << 24);
+  };
+  const uint32_t ver = rd32(4);
+  const uint32_t layer = rd32(8);
+  const uint32_t d = rd32(12);
+  const uint32_t rank = rd32(16);
+  const uint32_t max_abs_v = rd32(20);
+  if (ver != 1) {
+    err = "unsupported FPJS version: " + std::to_string(ver);
+    return false;
+  }
+  if (layer >= num_layers) {
+    err = "FPJS layer (" + std::to_string(layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
+    return false;
+  }
+  if (d != expected_d) {
+    err = "FPJS dimension (" + std::to_string(d) + ") != model d (" + std::to_string(expected_d) + ")";
+    return false;
+  }
+  if (!mi_jspace_check_no_overflow(d, 2u, rank, max_abs_v, err)) return false;
+  const uint64_t expected_bytes = 24ull + 4ull * (uint64_t)rank + 4ull * (uint64_t)rank * (uint64_t)d;
+  if ((uint64_t)len != expected_bytes) {
+    err = "FPJS file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
+    return false;
+  }
+  out.layer = layer;
+  out.d = d;
+  out.rank = rank;
+  out.max_abs_v = max_abs_v;
+  out.scales.resize(rank);
+  size_t pos = 24;
+  for (uint32_t m = 0; m < rank; m++) {
+    const uint32_t bits = rd32(pos);
+    std::memcpy(&out.scales[m], &bits, 4);
+    pos += 4;
+  }
+  const size_t n_v = (size_t)rank * (size_t)d;
+  out.V_tilde.resize(n_v);
+  for (size_t k = 0; k < n_v; k++) {
+    const int32_t x = (int32_t)rd32(pos);
+    const int64_t x64 = (int64_t)x;
+    if (x64 < -(int64_t)max_abs_v || x64 > (int64_t)max_abs_v) {
+      err = "FPJS V_tilde entry (" + std::to_string(x64) + ") exceeds max_abs_v (" + std::to_string(max_abs_v) + ")";
+      return false;
+    }
+    out.V_tilde[k] = x;
+    pos += 4;
+  }
+  out.digest = mi_compute_jspace_basis_digest(raw, len);
+  return true;
+}
+
+inline bool mi_jspace_basis_read(const std::string &path, uint32_t num_layers, uint32_t expected_d,
+                                 MIJSpaceBasis &out, std::string &err) {
+  if (expected_d == 0) {
+    err = "invalid expected_d == 0 for FPJS basis file: " + path;
+    return false;
+  }
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f) {
+    err = "cannot open FPJS basis file: " + path;
+    return false;
+  }
+  const std::streamoff sz = f.tellg();
+  if (!f || sz <= 0) {
+    err = "empty or unreadable FPJS basis file: " + path;
+    return false;
+  }
+  const uint64_t max_for_d =
+      24ull + 4ull * (uint64_t)MI_JSPACE_MAX_RANK + 4ull * (uint64_t)MI_JSPACE_MAX_RANK * (uint64_t)expected_d;
+  const uint64_t max_bytes = max_for_d < MI_JSPACE_MAX_FPJS_BYTES ? max_for_d : MI_JSPACE_MAX_FPJS_BYTES;
+  if ((uint64_t)sz > max_bytes) {
+    err = "FPJS basis file exceeds maximum legal size (" + std::to_string(max_bytes) + " bytes): " + path;
+    return false;
+  }
+  f.seekg(0, std::ios::beg);
+  std::vector<u8> raw((size_t)sz);
+  if (!f.read(reinterpret_cast<char *>(raw.data()), sz) || f.gcount() != sz) {
+    err = "failed reading FPJS basis file: " + path;
+    return false;
+  }
+  return mi_jspace_basis_parse(raw.data(), raw.size(), num_layers, expected_d, out, err);
+}
+
+inline bool mi_jspace_basis_write(const std::string &path, const MIJSpaceBasis &b, std::string &err) {
+  const std::vector<u8> raw = mi_jspace_basis_serialize(b);
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) {
+    err = "cannot open FPJS basis file for writing: " + path;
+    return false;
+  }
+  f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
+  if (!f) {
+    err = "failed writing FPJS basis file: " + path;
+    return false;
+  }
+  return true;
+}
+
+// Serializes Binary Format 2 (FPJC / <req>.jspace):
+//   "FPJC" (4B) | u32 ver==1 | u32 n_slots
+//   Per slot s = 0..n_slots-1:
+//     u32 active (0|1) | u32 layer | u32 rank | u32 T | u32 max_abs_v | u8 basis_digest[32] |
+//     (if active==1: i64 C[T * rank] LE row-major t*rank+m; if active==0: 0 bytes, all header fields 0)
+inline std::vector<u8> mi_jspace_coords_serialize(const std::vector<MIJSpaceSlot> &slots) {
+  BLK_REQUIRE(mi_is_valid_jspace_slots((unsigned)slots.size()), "MI_JSPACE: invalid FPJC slot count");
+  size_t total = 12;
+  for (const MIJSpaceSlot &s : slots) {
+    total += 52;
+    if (s.active) {
+      BLK_REQUIRE(s.T >= 2 && s.T <= MI_MAX_T, "MI_JSPACE: invalid slot T");
+      BLK_REQUIRE(s.basis.rank >= 1 && s.basis.rank <= MI_JSPACE_MAX_RANK, "MI_JSPACE: invalid slot rank");
+      BLK_REQUIRE(s.C.size() == (size_t)s.T * (size_t)s.basis.rank, "MI_JSPACE: slot C size mismatch");
+      total += 8 * s.C.size();
+    }
+  }
+  std::vector<u8> out(total, 0);
+  auto put32 = [&](size_t off, uint32_t x) {
+    for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  auto put64 = [&](size_t off, uint64_t x) {
+    for (int i = 0; i < 8; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  out[0] = 'F';
+  out[1] = 'P';
+  out[2] = 'J';
+  out[3] = 'C';
+  put32(4, 1u);
+  put32(8, (uint32_t)slots.size());
+  size_t pos = 12;
+  for (const MIJSpaceSlot &s : slots) {
+    if (!s.active) {
+      pos += 52;
+      continue;
+    }
+    put32(pos + 0, 1u);
+    put32(pos + 4, s.basis.layer);
+    put32(pos + 8, s.basis.rank);
+    put32(pos + 12, s.T);
+    put32(pos + 16, s.basis.max_abs_v);
+    digest_to_bytes(s.basis.digest, out.data() + pos + 20);
+    pos += 52;
+    for (int64_t c : s.C) {
+      put64(pos, (uint64_t)c);
+      pos += 8;
+    }
+  }
+  return out;
+}
+
+inline bool mi_jspace_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_slots, uint32_t num_layers,
+                                   uint32_t expected_d, uint32_t expected_T, std::vector<MIJSpaceCoordsSlot> &out,
+                                   std::string &err) {
+  if (!mi_is_valid_jspace_slots(expected_n_slots)) {
+    err = "invalid expected FPJC slot count: " + std::to_string(expected_n_slots);
+    return false;
+  }
+  if (len < 12) {
+    err = "truncated FPJC header";
+    return false;
+  }
+  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'J' || raw[3] != 'C') {
+    err = "invalid FPJC magic (expected 'FPJC')";
+    return false;
+  }
+  auto rd32 = [&](size_t off) -> uint32_t {
+    return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) |
+           ((uint32_t)raw[off + 3] << 24);
+  };
+  auto rd64 = [&](size_t off) -> uint64_t {
+    uint64_t x = 0;
+    for (int i = 0; i < 8; i++) x |= (uint64_t)raw[off + (size_t)i] << (8 * i);
+    return x;
+  };
+  const uint32_t ver = rd32(4);
+  const uint32_t n_slots = rd32(8);
+  if (ver != 1) {
+    err = "unsupported FPJC version: " + std::to_string(ver);
+    return false;
+  }
+  if (n_slots != expected_n_slots) {
+    err = "FPJC n_slots (" + std::to_string(n_slots) + ") != policy mi_jspace (" + std::to_string(expected_n_slots) +
+          ")";
+    return false;
+  }
+  out.assign(n_slots, MIJSpaceCoordsSlot{});
+  size_t pos = 12;
+  for (uint32_t s = 0; s < n_slots; s++) {
+    if (pos + 52 > len) {
+      err = "truncated FPJC slot " + std::to_string(s) + " header";
+      return false;
+    }
+    const uint32_t active_u = rd32(pos + 0);
+    const uint32_t layer = rd32(pos + 4);
+    const uint32_t rank = rd32(pos + 8);
+    const uint32_t T = rd32(pos + 12);
+    const uint32_t max_abs_v = rd32(pos + 16);
+    Digest bdig{};
+    blk::digest_from_bytes(raw + pos + 20, bdig);
+    pos += 52;
+    if (active_u == 0) {
+      if (layer != 0 || rank != 0 || T != 0 || max_abs_v != 0 || bdig != Digest{}) {
+        err = "dirty inactive FPJC slot " + std::to_string(s) + " (all header fields must be 0)";
+        return false;
+      }
+      out[s] = MIJSpaceCoordsSlot{};
+      continue;
+    }
+    if (active_u != 1) {
+      err = "invalid FPJC active flag (" + std::to_string(active_u) + ") in slot " + std::to_string(s);
+      return false;
+    }
+    if (layer >= num_layers) {
+      err = "FPJC slot " + std::to_string(s) + " layer (" + std::to_string(layer) + ") >= model layers (" +
+            std::to_string(num_layers) + ")";
+      return false;
+    }
+    if (T != expected_T) {
+      err = "FPJC slot " + std::to_string(s) + " T (" + std::to_string(T) + ") != model T (" +
+            std::to_string(expected_T) + ")";
+      return false;
+    }
+    if (!mi_jspace_check_no_overflow(expected_d, T, rank, max_abs_v, err)) return false;
+    const size_t n_elems = (size_t)T * (size_t)rank;
+    const size_t payload_bytes = 8 * n_elems;
+    if (payload_bytes > len - pos) {
+      err = "truncated FPJC slot " + std::to_string(s) + " coordinate payload";
+      return false;
+    }
+    const uint64_t B_max = (uint64_t)expected_d * (uint64_t)max_abs_v * 2047ull;
+    MIJSpaceCoordsSlot &cs = out[s];
+    cs.active = true;
+    cs.layer = layer;
+    cs.rank = rank;
+    cs.T = T;
+    cs.max_abs_v = max_abs_v;
+    cs.basis_digest = bdig;
+    cs.C.resize(n_elems);
+    for (size_t k = 0; k < n_elems; k++) {
+      const int64_t c = (int64_t)rd64(pos + 8 * k);
+      if (c < -(int64_t)B_max || c > (int64_t)B_max) {
+        err = "FPJC slot " + std::to_string(s) + " coordinate " + std::to_string(c) + " exceeds B_max (" +
+              std::to_string(B_max) + ")";
+        return false;
+      }
+      cs.C[k] = c;
+    }
+    pos += payload_bytes;
+    cs.C_digest = mi_compute_jspace_coords_digest(cs.C);
+  }
+  if (pos != len) {
+    err = "FPJC file has unexpected trailing bytes (" + std::to_string(len - pos) + " extra bytes)";
+    return false;
+  }
+  return true;
+}
+
+inline bool mi_jspace_coords_read(const std::string &path, uint32_t expected_n_slots, uint32_t num_layers,
+                                  uint32_t expected_d, uint32_t expected_T, std::vector<MIJSpaceCoordsSlot> &out,
+                                  std::string &err) {
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f) {
+    err = "cannot open FPJC coordinates file: " + path;
+    return false;
+  }
+  const std::streamoff sz = f.tellg();
+  if (!f || sz <= 0) {
+    err = "empty or unreadable FPJC coordinates file: " + path;
+    return false;
+  }
+  if ((uint64_t)sz > MI_JSPACE_MAX_FPJC_BYTES) {
+    err = "FPJC coordinates file exceeds maximum legal size (" + std::to_string(MI_JSPACE_MAX_FPJC_BYTES) +
+          " bytes): " + path;
+    return false;
+  }
+  f.seekg(0, std::ios::beg);
+  std::vector<u8> raw((size_t)sz);
+  if (!f.read(reinterpret_cast<char *>(raw.data()), sz) || f.gcount() != sz) {
+    err = "failed reading FPJC coordinates file: " + path;
+    return false;
+  }
+  return mi_jspace_coords_parse(raw.data(), raw.size(), expected_n_slots, num_layers, expected_d, expected_T, out, err);
+}
+
+inline bool mi_jspace_coords_write(const std::string &path, const std::vector<MIJSpaceSlot> &slots, std::string &err) {
+  const std::vector<u8> raw = mi_jspace_coords_serialize(slots);
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) {
+    err = "cannot open FPJC coordinates file for writing: " + path;
+    return false;
+  }
+  f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
+  if (!f) {
+    err = "failed writing FPJC coordinates file: " + path;
+    return false;
+  }
+  return true;
+}
+
+// Cross-checks loaded FPJS bases against parsed FPJC coordinate slots and builds MIJSpaceSlot vector.
+inline bool mi_jspace_attach_coords(const std::vector<MIJSpaceBasis> &bases,
+                                    const std::vector<MIJSpaceCoordsSlot> &coords, uint32_t policy_slots,
+                                    uint32_t expected_T, std::vector<MIJSpaceSlot> &out_slots, std::string &err) {
+  if (!mi_is_valid_jspace_slots(policy_slots)) {
+    err = "invalid policy mi_jspace slot count";
+    return false;
+  }
+  if (bases.size() > (size_t)policy_slots) {
+    err = "more -mi-jspace bases (" + std::to_string(bases.size()) + ") than policy mi_jspace slots (" +
+          std::to_string(policy_slots) + ")";
+    return false;
+  }
+  if (coords.size() != (size_t)policy_slots) {
+    err = "FPJC slot count (" + std::to_string(coords.size()) + ") != policy mi_jspace (" +
+          std::to_string(policy_slots) + ")";
+    return false;
+  }
+  out_slots.assign(policy_slots, MIJSpaceSlot{});
+  for (uint32_t s = 0; s < policy_slots; s++) {
+    const MIJSpaceCoordsSlot &cs = coords[s];
+    if (s < bases.size()) {
+      const MIJSpaceBasis &b = bases[s];
+      if (!cs.active) {
+        err = "FPJC slot " + std::to_string(s) + " is inactive, but -mi-jspace basis was provided";
+        return false;
+      }
+      if (cs.layer != b.layer || cs.rank != b.rank || cs.T != expected_T || cs.max_abs_v != b.max_abs_v ||
+          cs.basis_digest != b.digest) {
+        err = "FPJC slot " + std::to_string(s) + " header/digest does not match -mi-jspace basis";
+        return false;
+      }
+      MIJSpaceSlot &dst = out_slots[s];
+      dst.active = true;
+      dst.T = expected_T;
+      dst.basis = b;
+      dst.C = cs.C;
+      dst.C_digest = cs.C_digest;
+    } else {
+      if (cs.active) {
+        err = "FPJC slot " + std::to_string(s) + " is active, but no matching -mi-jspace basis was provided";
+        return false;
+      }
+      out_slots[s] = MIJSpaceSlot{};
+    }
+  }
+  return true;
+}
+
+// Canonical request binding bytes appended to requestH before Fiat-Shamir first query:
+//   - Legacy mi_layer mode: 52 bytes: digest[32] || flags[4] || tau_max[8] || tau_mean[8]
+//   - mi_bank <P> mode:     56 * P bytes: for each slot p in 0..P-1:
+//                           digest[32] || layer[4] || flags[4] || tau_max[8] || tau_mean[8]
+//   - mi_jspace <J> (>0):   appends "FPJSPACE" (8B) || u32(J) || for each slot s in 0..J-1:
+//                           canonical 84 bytes (u32 active || u32 layer || u32 rank || u32 T ||
+//                           u32 max_abs_v || basis_digest[32] || C_digest[32], all 0s if inactive).
+//   When jspace_slots_policy == 0, output is bit-for-bit identical to legacy mi_layer / mi_bank!
+inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
+  auto put32 = [](std::vector<u8> &out, size_t off, uint32_t x) {
+    for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  auto put64 = [](std::vector<u8> &out, size_t off, uint64_t x) {
+    for (int i = 0; i < 8; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
+  };
+  std::vector<u8> out;
+  if (cfg.enabled) {
+    if (!cfg.bank_mode) {
+      out.assign(52, 0);
+      if (!cfg.slots.empty() && cfg.slots[0].active) {
+        const MISlot &s = cfg.slots[0];
+        digest_to_bytes(s.dir.digest, out.data());
+        const uint32_t flags = (s.check_max ? 1u : 0u) | (s.check_mean ? 2u : 0u);
+        put32(out, 32, flags);
+        put64(out, 36, s.check_max ? (uint64_t)s.tau_max : 0ull);
+        put64(out, 44, s.check_mean ? (uint64_t)s.tau_mean : 0ull);
+      }
+    } else {
+      out.assign(56 * (size_t)cfg.bank_size, 0);
+      for (unsigned p = 0; p < cfg.bank_size; p++) {
+        if (p >= cfg.slots.size() || !cfg.slots[p].active) continue;
+        const MISlot &s = cfg.slots[p];
+        const size_t base = 56 * (size_t)p;
+        digest_to_bytes(s.dir.digest, out.data() + base);
+        const uint32_t flags = 4u | (s.check_max ? 1u : 0u) | (s.check_mean ? 2u : 0u);
+        put32(out, base + 32, s.dir.layer);
+        put32(out, base + 36, flags);
+        put64(out, base + 40, s.check_max ? (uint64_t)s.tau_max : 0ull);
+        put64(out, base + 48, s.check_mean ? (uint64_t)s.tau_mean : 0ull);
+      }
+    }
+  }
+  if (cfg.jspace_slots_policy > 0) {
+    const size_t js_off = out.size();
+    const size_t js_bytes = 12 + 84 * (size_t)cfg.jspace_slots_policy;
+    out.resize(js_off + js_bytes, 0);
+    static constexpr char TAG8[8] = {'F', 'P', 'J', 'S', 'P', 'A', 'C', 'E'};
+    std::memcpy(out.data() + js_off, TAG8, 8);
+    put32(out, js_off + 8, (uint32_t)cfg.jspace_slots_policy);
+    for (unsigned s = 0; s < cfg.jspace_slots_policy; s++) {
+      if (s >= cfg.jspace_slots.size() || !cfg.jspace_slots[s].active) continue;
+      const MIJSpaceSlot &js = cfg.jspace_slots[s];
+      const size_t base = js_off + 12 + 84 * (size_t)s;
+      put32(out, base + 0, 1u);
+      put32(out, base + 4, js.basis.layer);
+      put32(out, base + 8, js.basis.rank);
+      put32(out, base + 12, js.T);
+      put32(out, base + 16, js.basis.max_abs_v);
+      digest_to_bytes(js.basis.digest, out.data() + base + 20);
+      digest_to_bytes(js.C_digest, out.data() + base + 52);
+    }
+  }
+  return out;
+}
+
+// Compile-time-enforced first-query binding envelope for MI / MI_JSPACE request configuration
+// (mirrors SealedCallInputs in cp_verify.cpp). Cannot be default-constructed or constructed
+// directly from an unbound MIRequestConfig; its ONLY factory is bind_mi_request(), which validates
+// & canonicalizes cfg, appends mi_binding_bytes(cfg) to requestH, computes req_digest over the
+// finalized requestH, and records both for live-Binder cross-checking via is_bound_in(V.ch.get(x.request)).
 class BoundMIRequest {
 public:
   BoundMIRequest() = delete;
@@ -385,60 +933,102 @@ public:
 
   const MIRequestConfig &cfg() const { return cfg_; }
   const std::vector<u8> &binding_bytes() const { return binding_bytes_; }
+  const Digest &req_digest() const { return req_digest_; }
 
   // Verifies that the live Binder-authenticated request statement bytes end with the exact
-  // canonical MI binding bytes produced when this handle was bound.
+  // canonical MI binding bytes AND match the finalized requestH digest computed when bound.
   bool is_bound_in(const std::vector<u8> &bound_request) const {
     if (binding_bytes_.empty() || bound_request.size() < binding_bytes_.size()) return false;
     const size_t off = bound_request.size() - binding_bytes_.size();
-    return std::memcmp(bound_request.data() + off, binding_bytes_.data(), binding_bytes_.size()) == 0;
+    if (std::memcmp(bound_request.data() + off, binding_bytes_.data(), binding_bytes_.size()) != 0) return false;
+    return mi_compute_request_digest(bound_request) == req_digest_;
   }
 
 private:
-  BoundMIRequest(MIRequestConfig cfg, std::vector<u8> binding_bytes)
-      : cfg_(std::move(cfg)), binding_bytes_(std::move(binding_bytes)) {}
+  BoundMIRequest(MIRequestConfig cfg, std::vector<u8> binding_bytes, Digest req_digest)
+      : cfg_(std::move(cfg)), binding_bytes_(std::move(binding_bytes)), req_digest_(req_digest) {}
   friend BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH);
   MIRequestConfig cfg_;
   std::vector<u8> binding_bytes_;
+  Digest req_digest_{};
 };
 
-// Validates and canonicalizes cfg (zeroing inactive slots and unused thresholds, and checking the
-// 2^35 no-overflow bound on each active direction's dimension), appends mi_binding_bytes(cfg) to
+// Validates and canonicalizes cfg (zeroing inactive slots and unused thresholds, and checking
+// no-overflow bounds on all active MI and MI_JSPACE slots), appends mi_binding_bytes(cfg) to
 // requestH, and returns a BoundMIRequest proving that first-query Fiat-Shamir binding has occurred.
 inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH) {
-  BLK_REQUIRE(cfg.enabled, "MI: bind_mi_request requires enabled config");
-  BLK_REQUIRE(mi_is_valid_bank_size(cfg.bank_size), "MI: invalid bank_size");
-  BLK_REQUIRE(cfg.log_slots == mi_log2_pow2(cfg.bank_size), "MI: log_slots mismatch");
-  BLK_REQUIRE(cfg.slots.size() == (size_t)cfg.bank_size, "MI: slots size mismatch");
-  if (!cfg.bank_mode) {
-    BLK_REQUIRE(cfg.bank_size == 1 && cfg.log_slots == 0, "MI: legacy mi_layer requires bank_size == 1");
-    BLK_REQUIRE(cfg.mi_layer >= 0, "MI: legacy mi_layer must be >= 0");
-    BLK_REQUIRE(cfg.slots[0].active, "MI: legacy mi_layer requires active slot 0");
-    BLK_REQUIRE(cfg.slots[0].dir.layer == (uint32_t)cfg.mi_layer, "MI: legacy mi_layer slot layer mismatch");
-  }
-  for (unsigned p = 0; p < cfg.bank_size; p++) {
-    MISlot &s = cfg.slots[p];
-    if (!s.active) {
-      s = MISlot{};
-      continue;
+  BLK_REQUIRE(cfg.enabled || cfg.jspace_slots_policy > 0, "MI: bind_mi_request requires enabled MI or MI_JSPACE config");
+  if (cfg.enabled) {
+    BLK_REQUIRE(mi_is_valid_bank_size(cfg.bank_size), "MI: invalid bank_size");
+    BLK_REQUIRE(cfg.log_slots == mi_log2_pow2(cfg.bank_size), "MI: log_slots mismatch");
+    BLK_REQUIRE(cfg.slots.size() == (size_t)cfg.bank_size, "MI: slots size mismatch");
+    if (!cfg.bank_mode) {
+      BLK_REQUIRE(cfg.bank_size == 1 && cfg.log_slots == 0, "MI: legacy mi_layer requires bank_size == 1");
+      BLK_REQUIRE(cfg.mi_layer >= 0, "MI: legacy mi_layer must be >= 0");
+      BLK_REQUIRE(cfg.slots[0].active, "MI: legacy mi_layer requires active slot 0");
+      BLK_REQUIRE(cfg.slots[0].dir.layer == (uint32_t)cfg.mi_layer, "MI: legacy mi_layer slot layer mismatch");
     }
-    BLK_REQUIRE(s.check_max || s.check_mean, "MI: active slot must enable tau_max or tau_mean");
-    if (!s.check_max) s.tau_max = 0;
-    if (!s.check_mean) s.tau_mean = 0;
-    BLK_REQUIRE(!s.check_max || (s.tau_max >= -MI_MAX_ABS_TAU && s.tau_max <= MI_MAX_ABS_TAU),
-                "MI: tau_max out of range");
-    BLK_REQUIRE(!s.check_mean || (s.tau_mean >= -MI_MAX_ABS_TAU && s.tau_mean <= MI_MAX_ABS_TAU),
-                "MI: tau_mean out of range");
-    BLK_REQUIRE(s.dir.d > 0 && s.dir.v.size() == (size_t)s.dir.d, "MI: direction vector size mismatch");
-    const uint64_t max_abs_s = (uint64_t)s.dir.d * (uint64_t)MI_MAX_ABS_V * 2047ull;
-    BLK_REQUIRE(max_abs_s <= (1ull << 35), "MI: direction dimension exceeds 2^35 no-overflow bound");
-    for (int32_t x : s.dir.v)
-      BLK_REQUIRE(x >= -MI_MAX_ABS_V && x <= MI_MAX_ABS_V, "MI: direction entry out of 12-bit signed range");
-    BLK_REQUIRE(s.dir.digest == mi_compute_direction_digest(s.dir.v), "MI: direction digest mismatch");
+    for (unsigned p = 0; p < cfg.bank_size; p++) {
+      MISlot &s = cfg.slots[p];
+      if (!s.active) {
+        s = MISlot{};
+        continue;
+      }
+      BLK_REQUIRE(s.check_max || s.check_mean, "MI: active slot must enable tau_max or tau_mean");
+      if (!s.check_max) s.tau_max = 0;
+      if (!s.check_mean) s.tau_mean = 0;
+      BLK_REQUIRE(!s.check_max || (s.tau_max >= -MI_MAX_ABS_TAU && s.tau_max <= MI_MAX_ABS_TAU),
+                  "MI: tau_max out of range");
+      BLK_REQUIRE(!s.check_mean || (s.tau_mean >= -MI_MAX_ABS_TAU && s.tau_mean <= MI_MAX_ABS_TAU),
+                  "MI: tau_mean out of range");
+      BLK_REQUIRE(s.dir.d > 0 && s.dir.v.size() == (size_t)s.dir.d, "MI: direction vector size mismatch");
+      const uint64_t max_abs_s = (uint64_t)s.dir.d * (uint64_t)MI_MAX_ABS_V * 2047ull;
+      BLK_REQUIRE(max_abs_s <= (1ull << 35), "MI: direction dimension exceeds 2^35 no-overflow bound");
+      for (int32_t x : s.dir.v)
+        BLK_REQUIRE(x >= -MI_MAX_ABS_V && x <= MI_MAX_ABS_V, "MI: direction entry out of 12-bit signed range");
+      BLK_REQUIRE(s.dir.digest == mi_compute_direction_digest(s.dir.v), "MI: direction digest mismatch");
+    }
+  } else {
+    cfg.bank_mode = false;
+    cfg.mi_layer = -1;
+    cfg.bank_size = 1;
+    cfg.log_slots = 0;
+    cfg.slots.clear();
+  }
+  if (cfg.jspace_slots_policy > 0) {
+    BLK_REQUIRE(mi_is_valid_jspace_slots(cfg.jspace_slots_policy), "MI_JSPACE: invalid jspace_slots_policy");
+    BLK_REQUIRE(cfg.jspace_slots.size() == (size_t)cfg.jspace_slots_policy, "MI_JSPACE: jspace_slots size mismatch");
+    for (unsigned s = 0; s < cfg.jspace_slots_policy; s++) {
+      MIJSpaceSlot &js = cfg.jspace_slots[s];
+      if (!js.active) {
+        js = MIJSpaceSlot{};
+        continue;
+      }
+      std::string ov_err;
+      BLK_REQUIRE(mi_jspace_check_no_overflow(js.basis.d, js.T, js.basis.rank, js.basis.max_abs_v, ov_err),
+                  "MI_JSPACE: overflow guard failed");
+      BLK_REQUIRE(js.basis.scales.size() == (size_t)js.basis.rank, "MI_JSPACE: scales size mismatch");
+      BLK_REQUIRE(js.basis.V_tilde.size() == (size_t)js.basis.rank * (size_t)js.basis.d,
+                  "MI_JSPACE: V_tilde size mismatch");
+      for (int32_t x : js.basis.V_tilde) {
+        const int64_t x64 = (int64_t)x;
+        BLK_REQUIRE(x64 >= -(int64_t)js.basis.max_abs_v && x64 <= (int64_t)js.basis.max_abs_v,
+                    "MI_JSPACE: V_tilde entry exceeds max_abs_v");
+      }
+      BLK_REQUIRE(js.basis.digest == mi_compute_jspace_basis_digest(js.basis), "MI_JSPACE: basis digest mismatch");
+      BLK_REQUIRE(js.C.size() == (size_t)js.T * (size_t)js.basis.rank, "MI_JSPACE: C size mismatch");
+      const uint64_t B_max = (uint64_t)js.basis.d * (uint64_t)js.basis.max_abs_v * 2047ull;
+      for (int64_t c : js.C)
+        BLK_REQUIRE(c >= -(int64_t)B_max && c <= (int64_t)B_max, "MI_JSPACE: coordinate exceeds B_max");
+      BLK_REQUIRE(js.C_digest == mi_compute_jspace_coords_digest(js.C), "MI_JSPACE: C_digest mismatch");
+    }
+  } else {
+    cfg.jspace_slots.clear();
   }
   std::vector<u8> mb = mi_binding_bytes(cfg);
   requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
-  return BoundMIRequest(std::move(cfg), std::move(mb));
+  const Digest req_dig = mi_compute_request_digest(requestH);
+  return BoundMIRequest(std::move(cfg), std::move(mb), req_dig);
 }
 
 // ---- Field & weight helpers (identical for prover and verifier) ----
@@ -450,6 +1040,73 @@ inline E mi_from_i64(int64_t x) {
 }
 
 inline E mi_from_u64(u64 x) { return E::from(from_u64(x % P)); }
+
+// Fiat-Shamir challenge gamma_s in E derived from finalized requestH digest and slot index slot_s.
+// Domain tag: "FPJSGAMMA" (9B) || req_digest[32] || u32(slot_s) || u32(ctr) under
+// Hasher(Tag(Domain::STATEMENT), MI_JSPACE_GAMMA_HASH_IDX), with canonical rejection sampling (< blk::P)
+// over 4 little-endian u64 words per 32-byte BLAKE2b digest to produce (c0, c1, c2) -> blk::E.
+inline E mi_derive_jspace_gamma(const Digest &req_digest, uint32_t slot_s) {
+  static constexpr u8 DOMAIN_TAG[9] = {'F', 'P', 'J', 'S', 'G', 'A', 'M', 'M', 'A'};
+  u8 req_bytes[DIGEST_BYTES];
+  digest_to_bytes(req_digest, req_bytes);
+  u64 limbs[3] = {0, 0, 0};
+  unsigned got = 0;
+  for (uint32_t ctr = 0; got < 3; ctr++) {
+    Hasher h(Tag(Domain::STATEMENT), MI_JSPACE_GAMMA_HASH_IDX);
+    h.push(DOMAIN_TAG, sizeof(DOMAIN_TAG));
+    h.push(req_bytes, DIGEST_BYTES);
+    h.push_u32(slot_s);
+    h.push_u32(ctr);
+    const Digest d = h.finish();
+    for (int k = 0; k < 4 && got < 3; k++) {
+      const u64 cand = (u64)d.w[2 * k] | ((u64)d.w[2 * k + 1] << 32);
+      if (cand < P) limbs[got++] = cand;
+    }
+  }
+  return E::from(blk::F{limbs[0]}, blk::F{limbs[1]}, blk::F{limbs[2]});
+}
+
+// Computes folded weight vector w[0..d-1] in E:
+//   w[j] = sum_{m=0}^{rank-1} gamma^m * mi_from_i64(V_tilde[m * d + j]).
+inline std::vector<E> mi_jspace_fold_weights(const MIJSpaceBasis &basis, const E &gamma) {
+  const uint32_t d = basis.d;
+  const uint32_t rank = basis.rank;
+  BLK_REQUIRE(d > 0 && rank >= 1 && rank <= MI_JSPACE_MAX_RANK, "MI_JSPACE: invalid basis shape");
+  BLK_REQUIRE(basis.V_tilde.size() == (size_t)rank * (size_t)d, "MI_JSPACE: V_tilde size mismatch");
+  std::vector<E> gamma_pow(rank, E::one());
+  for (uint32_t m = 1; m < rank; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
+  std::vector<E> w(d, E::zero());
+  for (uint32_t m = 0; m < rank; m++) {
+    const E &gm = gamma_pow[m];
+    const int32_t *row = basis.V_tilde.data() + (size_t)m * (size_t)d;
+    for (uint32_t j = 0; j < d; j++) {
+      const int32_t v = row[j];
+      if (v) w[j] = w[j] + gm * blk::from_i64((int64_t)v);
+    }
+  }
+  return w;
+}
+
+// Computes exact integer coordinates C[t * rank + m] = sum_{j=0}^{d-1} V_tilde[m * d + j] * a_td[t * d + j].
+inline std::vector<int64_t> mi_jspace_compute_coords(const MIJSpaceBasis &basis, const int32_t *a_td, uint32_t T) {
+  const uint32_t d = basis.d;
+  const uint32_t rank = basis.rank;
+  BLK_REQUIRE(d > 0 && T >= 2 && T <= MI_MAX_T && rank >= 1 && rank <= MI_JSPACE_MAX_RANK,
+              "MI_JSPACE: invalid compute_coords shape");
+  BLK_REQUIRE(basis.V_tilde.size() == (size_t)rank * (size_t)d, "MI_JSPACE: V_tilde size mismatch");
+  std::vector<int64_t> C((size_t)T * (size_t)rank, 0);
+  for (uint32_t t = 0; t < T; t++) {
+    const int32_t *at = a_td + (size_t)t * (size_t)d;
+    int64_t *ct = C.data() + (size_t)t * (size_t)rank;
+    for (uint32_t m = 0; m < rank; m++) {
+      const int32_t *vm = basis.V_tilde.data() + (size_t)m * (size_t)d;
+      int64_t acc = 0;
+      for (uint32_t j = 0; j < d; j++) acc += (int64_t)vm[j] * (int64_t)at[j];
+      ct[m] = acc;
+    }
+  }
+  return C;
+}
 
 // Product-form IndexWeights selecting a single index `idx` in [0, 2^bits).
 inline IndexWeights mi_point_weights(u64 idx, unsigned bits) {
@@ -495,6 +1152,45 @@ inline std::vector<E> mi_eq_table_msb(const std::vector<E> &point_msb) {
     t = std::move(next);
   }
   return t;
+}
+
+// Computes folded public RHS y_pub in E at random token challenge point zt_msb:
+//   y_pub = sum_{m=0}^{rank-1} gamma^m * sum_{t=0}^{T-1} eq(zt_msb, t) * mi_from_i64(C[t * rank + m]).
+inline E mi_jspace_fold_rhs(const MIJSpaceSlot &slot, const E &gamma, const std::vector<E> &zt_msb) {
+  BLK_REQUIRE(slot.active, "MI_JSPACE: fold_rhs requires active slot");
+  const uint32_t T = slot.T;
+  const uint32_t rank = slot.basis.rank;
+  BLK_REQUIRE(T >= 2 && T <= MI_MAX_T && rank >= 1 && rank <= MI_JSPACE_MAX_RANK, "MI_JSPACE: invalid fold_rhs shape");
+  BLK_REQUIRE(slot.C.size() == (size_t)T * (size_t)rank, "MI_JSPACE: slot C size mismatch");
+  const std::vector<E> eq_t = mi_eq_table_msb(zt_msb);
+  BLK_REQUIRE(eq_t.size() == (size_t)T, "MI_JSPACE: eq_t size != slot T");
+  std::vector<E> gamma_pow(rank, E::one());
+  for (uint32_t m = 1; m < rank; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
+  E y_pub = E::zero();
+  for (uint32_t m = 0; m < rank; m++) {
+    E c_at_zt = E::zero();
+    for (uint32_t t = 0; t < T; t++) {
+      const int64_t c = slot.C[(size_t)t * (size_t)rank + (size_t)m];
+      if (c) c_at_zt = c_at_zt + eq_t[t] * blk::from_i64(c);
+    }
+    y_pub = y_pub + gamma_pow[m] * c_at_zt;
+  }
+  return y_pub;
+}
+
+// Verifier-safe MI_JSPACE claim builder: requires BoundMIRequest so the verifier cannot derive
+// gamma_s, folded weights w, or folded RHS y_pub without having bound the MI_JSPACE config and
+// coordinates into requestH first.
+inline void mi_jspace_build_slot_claim(const BoundMIRequest &bound, uint32_t slot_s, const std::vector<E> &zt_msb,
+                                       E &out_gamma, std::vector<E> &out_w, E &out_y_pub) {
+  const MIRequestConfig &cfg = bound.cfg();
+  BLK_REQUIRE(slot_s < cfg.jspace_slots_policy && slot_s < cfg.jspace_slots.size(),
+              "MI_JSPACE: slot index out of range");
+  const MIJSpaceSlot &slot = cfg.jspace_slots[slot_s];
+  BLK_REQUIRE(slot.active, "MI_JSPACE: build_slot_claim requested for inactive slot");
+  out_gamma = mi_derive_jspace_gamma(bound.req_digest(), slot_s);
+  out_w = mi_jspace_fold_weights(slot.basis, out_gamma);
+  out_y_pub = mi_jspace_fold_rhs(slot, out_gamma, zt_msb);
 }
 
 // Builds MI's single closing ReqEquation (used identically by prover and verifier).

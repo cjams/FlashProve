@@ -316,7 +316,7 @@ auto pendingRowH = [&](blk::VerifierContext &V, blk::OracleId indexMasks, const 
 double linksEndH = 0; // when `runLinksH` finished, for a printed timing
 auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::LinksResult &out) -> bool {
   if (!namingDone) refuse("internal-naming-first"); // set once format and commitment are identified
-  if (miOn && (!miBoundH || !miBoundH->is_bound_in(V.ch.get(x.request)))) refuse("internal-mi-unbound");
+  if (miAny && (!miBoundH || !miBoundH->is_bound_in(V.ch.get(x.request)))) refuse("internal-mi-unbound");
   mb::ChainCheck check(V, mb::ChainShape{x.shape, x.layout});
   innerThreads = nthreads < 1 ? 1 : nthreads;
   for (size_t l = 0; l < linksH.size(); l++) {

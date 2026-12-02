@@ -862,9 +862,9 @@ struct PolScan {
   Hdr h;
   CallLines polCalls, polCallsH, polCallsA;
   bool lidbSeen = false, nminHSeen = false, egSeen = false, smaxSeen = false, xlSeen = false;
-  bool miLayerSeen = false, miBankSeen = false;
+  bool miLayerSeen = false, miBankSeen = false, miJSpaceSeen = false;
   int miLayer = -1;
-  unsigned miBank = 0;
+  unsigned miBank = 0, miJSpace = 0;
   /* The 4 DW optional lines of the parameter file, tsilu0 to texp<DW - 1>, hold the digests of the
      four public tables, DW words each, in the order SILU, FS (SIG if the line gcl is absent), the
      RoPE table, the softmax table. tblAt counts the lines read: after the scan it is 0 or TBLW. */
@@ -1093,7 +1093,7 @@ static void polScan(PolScan &PS, const string &polB) {
       /* Optional line "xl 5": verifier/docs/parameter-file.md, "9. Optional lines" and
        * "The optional lines on the model's arithmetic". */
       if (!strncmp(line, "xl ", 3)) {
-        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-xl");
         oneSpelling();
@@ -1104,7 +1104,7 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_layer <ell>": enables modular MI_g sub-proof on fixed layer ell. */
       if (!strncmp(line, "mi_layer ", 9)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-mi-layer");
         oneSpelling();
@@ -1115,13 +1115,24 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_bank <P>": enables Link-0 MI_BANK fanout sub-proof with P direction slots. */
       if (!strncmp(line, "mi_bank ", 8)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-mi-bank");
         oneSpelling();
         if (!mi::mi_is_valid_bank_size((unsigned)val)) refuse("policy-mi-bank");
         PS.miBank = (unsigned)val;
         PS.miBankSeen = true;
+        continue;
+      }
+      /* Optional line "mi_jspace <J>": enables J low-rank MI_JSPACE projection slots (composable or standalone). */
+      if (!strncmp(line, "mi_jspace ", 10)) {
+        if (!llSeen || PS.miJSpaceSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+            !polCallsH.empty() || !scanned())
+          refuse("policy-mi-jspace");
+        oneSpelling();
+        if (!mi::mi_is_valid_jspace_slots((unsigned)val)) refuse("policy-mi-jspace");
+        PS.miJSpace = (unsigned)val;
+        PS.miJSpaceSeen = true;
         continue;
       }
       /* Optional lines with the digests of the four public tables, DW words each:
@@ -1256,6 +1267,8 @@ struct CallInputs {
   bool miCheckMax = false, miCheckMean = false;
   i64 miTauMax = 0, miTauMean = 0;
   vector<string> miDirectionSpecs; // -mi-direction <file>:<tau_max|off>:<tau_mean|off> (mi_bank)
+  vector<string> miJSpacePaths;    // -mi-jspace <file.jbasis> (mi_jspace)
+  string miJSpaceCoordsPath;       // -mi-jspace-coords <file.jspace> (mi_jspace)
 };
 /* The envelope of a CallInputs: `runStage` cannot read what a call is about before its plans are
    fixed, since the numbers, types and lengths of all that a proof holds must follow from the three
@@ -2124,6 +2137,8 @@ static int runStage(const StageInputs &in) {
 
   const bool miBankMode = PS.miBankSeen;
   const bool miOn = PS.miLayerSeen || miBankMode;
+  const unsigned miJSpaceSlots = PS.miJSpaceSeen ? PS.miJSpace : 0u;
+  const bool miAny = miOn || miJSpaceSlots > 0;
   const unsigned miBankSize = miBankMode ? PS.miBank : 1u;
   const unsigned miLogSlots = mi::mi_log2_pow2(miBankSize);
   const u64 miG = miBankMode ? 0 : (PS.miLayerSeen ? (u64)PS.miLayer / Lam : 0);
@@ -2135,6 +2150,13 @@ static int runStage(const StageInputs &in) {
     if (!mi::mi_check_no_overflow((uint32_t)d, (uint32_t)T, ovErr)) {
       printf("mi-overflow-parameters: %s\n", ovErr.c_str());
       refuse("mi-overflow-parameters");
+    }
+  }
+  if (miJSpaceSlots > 0) {
+    string ovErr;
+    if (!mi::mi_jspace_check_no_overflow((uint32_t)d, (uint32_t)T, 1u, 1u, ovErr)) {
+      printf("mi-jspace-overflow-parameters: %s\n", ovErr.c_str());
+      refuse("mi-jspace-overflow-parameters");
     }
   }
   std::unique_ptr<mi::BoundMIRequest> miBoundH;
@@ -2502,6 +2524,8 @@ static int runStage(const StageInputs &in) {
       printf("plan: MI_BANK Link-0 fanout sub-proof with %u direction slots across all %llu layers\n", miBankSize, (unsigned long long)h.L);
     else if (miOn)
       printf("plan: MI direction sub-proof MI%llu on layer %d (group %llu, layer_in_group %llu)\n", (unsigned long long)miG, PS.miLayer, (unsigned long long)miG, (unsigned long long)miLam);
+    if (miJSpaceSlots > 0)
+      printf("plan: MI_JSPACE low-rank projection verification with %u slots across all %llu layers\n", miJSpaceSlots, (unsigned long long)h.L);
     if (tblAt == TBLW)
       printf("plan: this program's four public tables match the parameter file's digests (lines tsilu0 .. texp%u)\n",
              DW - 1);
@@ -2524,46 +2548,77 @@ static int runStage(const StageInputs &in) {
     if (!ask.miDirectionSpecs.empty() || !ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
       refuseWhyH("mi-unexpected-flags", "MI CLI flags given, but policy.txt has neither mi_layer nor mi_bank");
   }
-  if (miOn) {
+  if (miJSpaceSlots == 0) {
+    if (!ask.miJSpacePaths.empty() || !ask.miJSpaceCoordsPath.empty())
+      refuseWhyH("mi-jspace-unexpected-flags", "MI_JSPACE CLI flags given, but policy.txt has no mi_jspace");
+  }
+  if (miAny) {
     mi::MIRequestConfig miCfg;
-    miCfg.enabled = true;
-    miCfg.bank_mode = miBankMode;
-    miCfg.mi_layer = PS.miLayer;
-    miCfg.bank_size = miBankSize;
-    miCfg.log_slots = miLogSlots;
-    miCfg.slots.resize(miBankSize);
-    if (miBankMode) {
-      if (!ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
-        refuseWhyH("mi-mode-mismatch", "policy has mi_bank; legacy -probe/-tau-max/-tau-mean flags are not allowed");
-      if (ask.miDirectionSpecs.size() > (size_t)miBankSize)
-        refuseWhyH("mi-direction-overflow", "more -mi-direction flags than policy mi_bank slots");
-      for (size_t p = 0; p < ask.miDirectionSpecs.size(); p++) {
-        string path, perr;
-        mi::MISlot &slot = miCfg.slots[p];
-        if (!mi::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
-                                          slot.tau_mean, perr))
-          refuseWhyH("mi-direction-spec", perr);
-        if (!mi::mi_direction_read(path, -1, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+    if (miOn) {
+      miCfg.enabled = true;
+      miCfg.bank_mode = miBankMode;
+      miCfg.mi_layer = PS.miLayer;
+      miCfg.bank_size = miBankSize;
+      miCfg.log_slots = miLogSlots;
+      miCfg.slots.resize(miBankSize);
+      if (miBankMode) {
+        if (!ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
+          refuseWhyH("mi-mode-mismatch", "policy has mi_bank; legacy -probe/-tau-max/-tau-mean flags are not allowed");
+        if (ask.miDirectionSpecs.size() > (size_t)miBankSize)
+          refuseWhyH("mi-direction-overflow", "more -mi-direction flags than policy mi_bank slots");
+        for (size_t p = 0; p < ask.miDirectionSpecs.size(); p++) {
+          string path, perr;
+          mi::MISlot &slot = miCfg.slots[p];
+          if (!mi::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
+                                            slot.tau_mean, perr))
+            refuseWhyH("mi-direction-spec", perr);
+          if (!mi::mi_direction_read(path, -1, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+            refuseWhyH("mi-direction-invalid", perr);
+          slot.active = true;
+        }
+      } else {
+        if (!ask.miDirectionSpecs.empty())
+          refuseWhyH("mi-mode-mismatch", "policy has mi_layer; -mi-direction flags are only allowed in mi_bank mode");
+        if (ask.miProbePath.empty()) refuseWhyH("mi-direction-missing", "policy has mi_layer, so -probe <file> is required");
+        if (!ask.miCheckMax && !ask.miCheckMean) refuseWhyH("mi-threshold-missing", "at least one of -tau-max or -tau-mean is required");
+        if ((ask.miCheckMax && (ask.miTauMax < -mi::MI_MAX_ABS_TAU || ask.miTauMax > mi::MI_MAX_ABS_TAU)) ||
+            (ask.miCheckMean && (ask.miTauMean < -mi::MI_MAX_ABS_TAU || ask.miTauMean > mi::MI_MAX_ABS_TAU)))
+          refuseWhyH("mi-threshold-range", "threshold magnitude exceeds 2^35");
+        string perr;
+        mi::MISlot &slot = miCfg.slots[0];
+        if (!mi::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
           refuseWhyH("mi-direction-invalid", perr);
         slot.active = true;
+        slot.check_max = ask.miCheckMax;
+        slot.check_mean = ask.miCheckMean;
+        slot.tau_max = ask.miTauMax;
+        slot.tau_mean = ask.miTauMean;
       }
-    } else {
-      if (!ask.miDirectionSpecs.empty())
-        refuseWhyH("mi-mode-mismatch", "policy has mi_layer; -mi-direction flags are only allowed in mi_bank mode");
-      if (ask.miProbePath.empty()) refuseWhyH("mi-direction-missing", "policy has mi_layer, so -probe <file> is required");
-      if (!ask.miCheckMax && !ask.miCheckMean) refuseWhyH("mi-threshold-missing", "at least one of -tau-max or -tau-mean is required");
-      if ((ask.miCheckMax && (ask.miTauMax < -mi::MI_MAX_ABS_TAU || ask.miTauMax > mi::MI_MAX_ABS_TAU)) ||
-          (ask.miCheckMean && (ask.miTauMean < -mi::MI_MAX_ABS_TAU || ask.miTauMean > mi::MI_MAX_ABS_TAU)))
-        refuseWhyH("mi-threshold-range", "threshold magnitude exceeds 2^35");
-      string perr;
-      mi::MISlot &slot = miCfg.slots[0];
-      if (!mi::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
-        refuseWhyH("mi-direction-invalid", perr);
-      slot.active = true;
-      slot.check_max = ask.miCheckMax;
-      slot.check_mean = ask.miCheckMean;
-      slot.tau_max = ask.miTauMax;
-      slot.tau_mean = ask.miTauMean;
+    }
+    if (miJSpaceSlots > 0) {
+      if (ask.miJSpaceCoordsPath.empty())
+        refuseWhyH("mi-jspace-coords-missing", "policy has mi_jspace, so -mi-jspace-coords <file.jspace> is required");
+      if (ask.miJSpacePaths.size() > (size_t)miJSpaceSlots)
+        refuseWhyH("mi-jspace-overflow", "more -mi-jspace flags than policy mi_jspace slots");
+      vector<mi::MIJSpaceBasis> bases(ask.miJSpacePaths.size());
+      for (size_t s = 0; s < ask.miJSpacePaths.size(); s++) {
+        string perr;
+        if (!mi::mi_jspace_basis_read(ask.miJSpacePaths[s], (uint32_t)h.L, (uint32_t)d, bases[s], perr))
+          refuseWhyH("mi-jspace-basis-invalid", perr);
+      }
+      vector<mi::MIJSpaceCoordsSlot> coords;
+      {
+        string perr;
+        if (!mi::mi_jspace_coords_read(ask.miJSpaceCoordsPath, miJSpaceSlots, (uint32_t)h.L, (uint32_t)d, (uint32_t)T,
+                                       coords, perr))
+          refuseWhyH("mi-jspace-coords-invalid", perr);
+      }
+      {
+        string perr;
+        if (!mi::mi_jspace_attach_coords(bases, coords, miJSpaceSlots, (uint32_t)T, miCfg.jspace_slots, perr))
+          refuseWhyH("mi-jspace-mismatch", perr);
+      }
+      miCfg.jspace_slots_policy = miJSpaceSlots;
     }
     miBoundH = std::make_unique<mi::BoundMIRequest>(mi::bind_mi_request(std::move(miCfg), requestH));
   }
@@ -2600,6 +2655,17 @@ static int runStage(const StageInputs &in) {
              mi::mi_digest_hex(s.dir.digest).c_str(),
              s.check_max ? std::to_string(s.tau_max).c_str() : "off",
              s.check_mean ? std::to_string(s.tau_mean).c_str() : "off");
+    }
+  }
+  if (miJSpaceSlots > 0) {
+    if (!miBoundH) refuse("internal-mi-unbound");
+    const mi::MIRequestConfig &miCfg = miBoundH->cfg();
+    for (unsigned s = 0; s < miJSpaceSlots; s++) {
+      if (!miCfg.jspace_slots[s].active) continue;
+      const mi::MIJSpaceSlot &js = miCfg.jspace_slots[s];
+      printf("mi-jspace: slot=%u layer=%u rank=%u T=%u max_abs_v=%u basis_digest=%s coords_digest=%s\n", s,
+             js.basis.layer, js.basis.rank, js.T, js.basis.max_abs_v,
+             mi::mi_digest_hex(js.basis.digest).c_str(), mi::mi_digest_hex(js.C_digest).c_str());
     }
   }
   if (!quiet)
@@ -3130,6 +3196,8 @@ static int cpUsage(const string &fault) {
       "usage: cp_verify <config folder> <ivk folder> <request file> <y file> <proof file> -id <%u hex> [-bits <asked>]\n"
       "    [-no-proof-of-work] [-j <threads>] [-q] [-show-stages] [-next-token]\n"
       "    [-policy <kind>,<C>,<theta>,<cap>,<s>,<sh>]\n"
+      "    [-mi-direction <file.bin>:<tau_max|off>:<tau_mean|off> ...]\n"
+      "    [-mi-jspace <file.jbasis> ...] [-mi-jspace-coords <file.jspace>]\n"
       "  one call checks ivk's key.bin, the entry ivk/leaf/<k>.bin that the proof names, and the proof\n"
       "  -id: the commitment's ID, which names the key's table and the three files of the config folder together. Take it\n"
       "    from where the commitment is published, or from whoever vouches for the model, before you send your request,\n"
@@ -3173,6 +3241,8 @@ static int cpUsage(const string &fault) {
       "  -q: leave out most progress lines\n"
       "  -show-stages: print the stages' output also if the call does not pass. After a rejection it holds values read from\n"
       "    the rejected files: use it to find out which check failed, and trust or copy nothing in it\n"
+      "  -mi-jspace <file.jbasis>: repeatable (up to policy mi_jspace slots) FPJS low-rank projection basis file\n"
+      "  -mi-jspace-coords <file.jspace>: required when policy.txt has mi_jspace; FPJC public integer coordinates file\n"
       "  last line and status:\n"
       "    YES, 0\n"
       "    WITHIN LIMITS: <the policy>, %d: as YES, with a token of the request checked under the policy that you named,\n"
@@ -3392,7 +3462,8 @@ static int cpMain(int argc, char **argv) {
   char **const at = argv + first;
   const char *bitsArg = nullptr, *jArg = nullptr, *idArg = nullptr;
   const char *probeArg = nullptr, *tauMaxArg = nullptr, *tauMeanArg = nullptr;
-  vector<string> miDirArgs;
+  const char *miJSpaceCoordsArg = nullptr;
+  vector<string> miDirArgs, miJSpaceArgs;
   bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false;
   PolicyNamed policy;
   for (int i = first + places; i < argc; i++) {
@@ -3418,6 +3489,10 @@ static int cpMain(int argc, char **argv) {
       tauMeanArg = argv[++i];
     else if ((!strcmp(argv[i], "-mi-direction") || !strcmp(argv[i], "-mi-probe")) && !keyPart && !leafPart && i + 1 < argc)
       miDirArgs.emplace_back(argv[++i]);
+    else if (!strcmp(argv[i], "-mi-jspace") && !keyPart && !leafPart && i + 1 < argc)
+      miJSpaceArgs.emplace_back(argv[++i]);
+    else if (!strcmp(argv[i], "-mi-jspace-coords") && !miJSpaceCoordsArg && !keyPart && !leafPart && i + 1 < argc)
+      miJSpaceCoordsArg = argv[++i];
     else if (!strcmp(argv[i], "-policy") && !policy.given && !keyPart && !leafPart && i + 1 < argc) {
       if (!policyNamedRead(argv[++i], policy)) {
         fprintf(stderr, "%s\n", POLICY_OPTION_FORM_TEXT);
@@ -3457,6 +3532,8 @@ static int cpMain(int argc, char **argv) {
   };
   if (probeArg) about.miProbePath = probeArg;
   about.miDirectionSpecs = std::move(miDirArgs);
+  about.miJSpacePaths = std::move(miJSpaceArgs);
+  if (miJSpaceCoordsArg) about.miJSpaceCoordsPath = miJSpaceCoordsArg;
   if (tauMaxArg) {
     if (!parseSigned64(tauMaxArg, about.miTauMax)) return cpUsage("invalid -tau-max integer");
     about.miCheckMax = true;

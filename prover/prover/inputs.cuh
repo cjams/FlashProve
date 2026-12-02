@@ -266,6 +266,44 @@ inline int Prover::read_inputs() {
              mi_cfg.force_prove ? " [FORCE-PROVE]" : "");
     }
   }
+  mi_jspace_slots = policy.has("mi_jspace") ? (unsigned)policy["mi_jspace"] : 0u;
+  mi_jspace_corrupt = args.mi_jspace_corrupt;
+  if (mi_jspace_slots == 0) {
+    if (!args.mi_jspace_paths.empty() || args.mi_jspace_corrupt) {
+      printf("policy: MI_JSPACE CLI flags given, but policy.txt has no mi_jspace\n");
+      return 2;
+    }
+  } else {
+    std::string ov_err;
+    if (!mi::mi_jspace_check_no_overflow((uint32_t)d, (uint32_t)(1u << lt), 1u, 1u, ov_err)) {
+      printf("policy: %s\n", ov_err.c_str());
+      return 2;
+    }
+    if (args.mi_jspace_paths.size() > (size_t)mi_jspace_slots) {
+      printf("policy: more -mi-jspace flags (%zu) than policy mi_jspace slots (%u)\n",
+             args.mi_jspace_paths.size(), mi_jspace_slots);
+      return 2;
+    }
+    mi_cfg.jspace_slots_policy = mi_jspace_slots;
+    mi_cfg.jspace_slots.assign(mi_jspace_slots, mi::MIJSpaceSlot{});
+    mi_jspace_bases.resize(args.mi_jspace_paths.size());
+    printf("# MI_JSPACE enabled: %u slots across all %d layers (%zu active)%s\n",
+           mi_jspace_slots, Lr, args.mi_jspace_paths.size(), mi_jspace_corrupt ? " [CORRUPT-TEST]" : "");
+    for (size_t s = 0; s < args.mi_jspace_paths.size(); s++) {
+      std::string perr;
+      if (!mi::mi_jspace_basis_read(args.mi_jspace_paths[s], (uint32_t)Lr, (uint32_t)d, mi_jspace_bases[s], perr)) {
+        printf("policy: invalid MI_JSPACE basis: %s\n", perr.c_str());
+        return 2;
+      }
+      mi_cfg.jspace_slots[s].active = true;
+      mi_cfg.jspace_slots[s].T = (uint32_t)(1u << lt);
+      mi_cfg.jspace_slots[s].basis = mi_jspace_bases[s];
+      printf("#   jspace slot %zu: layer=%u (G%u, lam=%u), rank=%u, max_abs_v=%u, digest=%s\n",
+             s, mi_jspace_bases[s].layer, mi_jspace_bases[s].layer / (unsigned)Lam,
+             mi_jspace_bases[s].layer % (unsigned)Lam, mi_jspace_bases[s].rank, mi_jspace_bases[s].max_abs_v,
+             mi::mi_digest_hex(mi_jspace_bases[s].digest).c_str());
+    }
+  }
   // The Lr layers form NGr layer groups of Lam layers. Sub-proof numbers run from 0 to 2 * NGr + 1:
   // a layer and an attention sub-proof for each group, one for the output head, and number 0, whose
   // randomness streams belong to the request's pad tree CP. The format allows 59 numbers, 0 to 58:
@@ -297,6 +335,15 @@ inline int Prover::read_inputs() {
         hv[(size_t)j] = x;
       }
       CK(cudaMemcpy(mi_v_devs[p], hv.data(), (size_t)d * sizeof(T), cudaMemcpyHostToDevice));
+    }
+  }
+  if (mi_jspace_slots > 0) {
+    mi_jspace_w_devs.assign(mi_jspace_slots, nullptr);
+    for (unsigned s = 0; s < mi_jspace_slots; s++) {
+      if (s < mi_jspace_bases.size()) {
+        CK(cudaMalloc(&mi_jspace_w_devs[s], (size_t)d * sizeof(T)));
+        CK(cudaMemset(mi_jspace_w_devs[s], 0, (size_t)d * sizeof(T)));
+      }
     }
   }
   ls = la - lt;

@@ -62,6 +62,9 @@ struct Arguments {
   bool mi_check_max = false, mi_check_mean = false, mi_force_prove = false;
   int64_t mi_tau_max = 0, mi_tau_mean = 0;
   std::vector<std::string> mi_direction_specs;
+  // MI_JSPACE low-rank projection options (mi_jspace):
+  std::vector<std::string> mi_jspace_paths;
+  bool mi_jspace_corrupt = false;
 
   // The keywords of -memory: the fields down to close_on_the_slab, typed with - for _ and = before
   // a number (tensor-rooms=10). All but the last can save GPU memory, most at a cost in time. They
@@ -273,6 +276,7 @@ struct Arguments {
                          : a == "-overlap-two"    ? &overlap_two
                          : a == "-huge-pages"     ? &huge_pages
                          : a == "-mi-force-prove" ? &mi_force_prove
+                         : a == "-mi-jspace-corrupt" ? &mi_jspace_corrupt
                          SERVING_OR(, : a == "-test-no-requests" ? &test_no_requests)
                                                   : nullptr;
       if (flag) {
@@ -289,7 +293,7 @@ struct Arguments {
                                 SERVING_OR(, : a == "-test-coins" ? &test_coins)
                                                      : nullptr;
       if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches" && a != "-tau-max" && a != "-tau-mean" &&
-          a != "-mi-direction" && a != "-mi-probe"
+          a != "-mi-direction" && a != "-mi-probe" && a != "-mi-jspace"
           SERVING_OR(, && a != "-test-leaf"))
         return fault("unknown option " + a);
       if (i + 1 >= argc) return fault(a + " needs a value");
@@ -300,6 +304,8 @@ struct Arguments {
         *text = v;
       else if (a == "-mi-direction" || a == "-mi-probe")
         mi_direction_specs.emplace_back(v);
+      else if (a == "-mi-jspace")
+        mi_jspace_paths.emplace_back(v);
       else if (a == "-tau-max" || a == "-tau-mean") {
         char *end = nullptr;
         errno = 0;

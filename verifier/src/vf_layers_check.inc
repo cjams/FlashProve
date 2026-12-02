@@ -1211,6 +1211,36 @@ auto runForkHidG2 = [&](u64 g) {
         }
       }
     }
+    // Optional MI_JSPACE projection claims: J fixed slots per G_g (0 extra foreign terms, pure public RHS y_pub).
+    if (miJSpaceSlots > 0) {
+      if (!miBoundH) refuse("internal-mi-unbound");
+      const mi::BoundMIRequest &boundMi = *miBoundH;
+      const mi::MIRequestConfig &miCfg = boundMi.cfg();
+      F.section("MI_JSPACE low-rank projections at zt");
+      const Ten &ta = y.T_("a");
+      const u64 tAd = tabAt("ad@zt");
+      vector<blk::E> ztBlk(lt);
+      for (int q = 0; q < lt; q++) ztBlk[(size_t)q] = toBlkE(ztF[(size_t)q]);
+      for (unsigned s = 0; s < miJSpaceSlots; s++) {
+        const mi::MIJSpaceSlot &slot = miCfg.jspace_slots[s];
+        if (slot.active && (u64)slot.basis.layer / Lam == g) {
+          const u64 slotLam = (u64)slot.basis.layer % Lam;
+          blk::E gamma, yPub;
+          vector<blk::E> w;
+          mi::mi_jspace_build_slot_claim(boundMi, s, ztBlk, gamma, w, yPub);
+          Ex rhsEx(yPub.c[0].v, yPub.c[1].v, yPub.c[2].v);
+          Aff a = affC(eZ() - rhsEx);
+          for (u64 j = 0; j < d; j++) {
+            const blk::E &wj = w[(size_t)j];
+            if (wj != blk::E::zero())
+              affAdd(a, shortA(tAd, ta, slotLam, j), Ex(wj.c[0].v, wj.c[1].v, wj.c[2].v));
+          }
+          F.lin(a);
+        } else {
+          F.lin(Aff{});
+        }
+      }
+    }
     // Self-test 1 (of this program, not the proof): every slot is in a claim, except the merged
     // value's (wo.sFv), whose claim leaves the sub-proof. It guards hiding and must stay: without
     // it, the program cp_prove's run of cp_verify may miss an unmasked end value. F.LS[j], slot j's

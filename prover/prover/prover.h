@@ -281,8 +281,13 @@ struct Prover {
   uint8_t *mi_z0_dev = nullptr;
   uint8_t *mi_B_dev = nullptr;
   std::vector<T *> mi_v_devs;
+  unsigned mi_jspace_slots = 0;
+  bool mi_jspace_corrupt = false;
+  std::vector<mi::MIJSpaceBasis> mi_jspace_bases;
+  std::vector<T *> mi_jspace_w_devs;
   void prove_mi_link(int g);
   void mi_bank_prepass_wave(const std::vector<Slot *> &at_place);
+  void mi_prepare_jspace_request(Slot &s);
   void prove_mi_bank_link(Slot &s);
   int lNI = 0;
   int H = 0;

@@ -773,6 +773,22 @@ inline int Prover::g_walk_stack(int g) {
       }
     }
   }
+  if (mi_jspace_slots > 0) {
+    const Ten &XA = L.t[X_a];
+    for (unsigned s = 0; s < mi_jspace_slots; s++) {
+      if (s < mi_jspace_bases.size() && (int)(mi_jspace_bases[s].layer / (unsigned)Lam) == g) {
+        const int slot_lam = (int)(mi_jspace_bases[s].layer % (unsigned)Lam);
+        AF js_a;
+        for (int l = 0; l < 2; l++) {
+          const size_t base = off3("UD", "z") + (size_t)(XA.off + ((long long)l * XA.cnt + slot_lam) * XA.J);
+          js_a = js_a + rng(3, base, 1, (size_t)d, mi_jspace_w_devs[s], 1, Sy(l == 0 ? hE(1) : hE(256)));
+        }
+        W.lin(js_a);
+      } else {
+        W.lin(AF{});
+      }
+    }
+  }
   return 0;
 }
 // Prepares the row jobs for gs::Fork's run (`RowJob`: each row's inner product with each phi): in

@@ -21,6 +21,7 @@
 #include "common/lie.cuh" // a test hook, told which slot is entered: empty in this repository
 #include "common/member_hand.h"
 #include "common/slot_flags.h"
+#include "mi/plan_rounds.h"
 #include "prover/request_part.h"
 #include <cstdint>
 #include <cstdio>
@@ -93,6 +94,11 @@ struct Slot {
   bool pads_differ = false;
   bool mi_refused = false;  // MI direction threshold exceeded -> withhold proof with End::Above
   std::vector<std::vector<int64_t>> mi_scores;  // precomputed [slot][token] exact scores for MI_BANK
+  std::vector<std::vector<int64_t>> mi_jspace_coords;  // precomputed [slot][t*rank+m] exact coords for MI_JSPACE
+  std::vector<mi::MIJSpaceSlot> mi_jspace_slots;       // finalized per-request MI_JSPACE slots
+  std::vector<blk::u8> mi_jspace_bytes;                // serialized FPJC bytes for <id>.jspace
+  blk::Digest mi_req_digest{};                         // finalized requestH digest for MI_JSPACE gamma derivation
+  std::vector<std::vector<blk::E>> mi_jspace_w_host;   // per-slot folded w[0..d-1] in blk::E
 };
 
 struct Batch {
@@ -202,6 +208,13 @@ static inline void clear_slot(Slot &s) {
   s.hand = MemberHand{};
   s.attempt = 0, s.y = 0, s.counts_start = 0;
   s.pad_cells_held = 0, s.pad_links_held.clear(), s.pads_differ = false;
+  s.mi_refused = false;
+  s.mi_scores.clear();
+  s.mi_jspace_coords.clear();
+  s.mi_jspace_slots.clear();
+  s.mi_jspace_bytes.clear();
+  s.mi_req_digest = blk::Digest{};
+  s.mi_jspace_w_host.clear();
   *s.flags_host = 0;
   s.state = SlotState::Empty;
 }
