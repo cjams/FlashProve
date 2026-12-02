@@ -53,6 +53,19 @@ JSPACE_C_HASH_IDX = 0x46504A430001
 JSPACE_REQ_HASH_IDX = 0x46504A520001
 JSPACE_GAMMA_HASH_IDX = 0x46504A470001
 
+# MI_LINEAR_TAP spec constants (must match prover/mi/plan_rounds.h)
+MI_TAP_MAX_SLOTS = 16
+MI_TAP_MAX_ROWS = 1024
+MI_TAP_MAX_T = 4096
+MI_TAP_MAX_DIM = 32768
+MI_TAP_MAX_ABS_V = 32767
+MI_TAP_MAX_BMAX = 1 << 48
+MI_TAP_REPR_DENSE = 0
+MI_TAP_REPR_SPARSE_INDICES = 1
+TAP_BASIS_HASH_IDX = 0x46504C540001
+TAP_C_HASH_IDX = 0x46504C430001
+TAP_GAMMA_HASH_IDX = 0x46504C470001
+
 
 class E:
     """Element of E = F_p[X] / (X^3 - 2), represented as (c0, c1, c2) with ci in [0, P)."""
@@ -408,6 +421,7 @@ def self_test_field() -> None:
     # Verify Goldilocks prime p = 2^64 - 2^32 + 1
     assert P == 0xFFFFFFFF00000001
     assert 2 * MI_JSPACE_MAX_BMAX < P
+    assert 2 * MI_TAP_MAX_BMAX < P
     # Verify X^3 = 2 in E
     X = E(0, 1, 0)
     assert X * X * X == E(NR, 0, 0)
@@ -933,15 +947,691 @@ def self_test_jspace() -> Tuple[int, int]:
     return passed, failed
 
 
+# ---- Independent Pure-Python MI_LINEAR_TAP Twin Verifier ----
+
+
+def tap_check_no_overflow(
+    site_dim: int, T: int, rows: int, max_abs_v: int, max_abs_wire: int
+) -> Tuple[bool, str]:
+    if not (1 <= site_dim <= MI_TAP_MAX_DIM):
+        return False, f"site_dim={site_dim} out of [1, {MI_TAP_MAX_DIM}]"
+    if not (2 <= T <= MI_TAP_MAX_T):
+        return False, f"T={T} out of [2, {MI_TAP_MAX_T}]"
+    if not (1 <= rows <= MI_TAP_MAX_ROWS):
+        return False, f"rows={rows} out of [1, {MI_TAP_MAX_ROWS}]"
+    if not (1 <= max_abs_v <= MI_TAP_MAX_ABS_V):
+        return False, f"max_abs_v={max_abs_v} out of [1, {MI_TAP_MAX_ABS_V}]"
+    if not (1 <= max_abs_wire <= MI_TAP_MAX_ABS_V):
+        return False, f"max_abs_wire={max_abs_wire} out of [1, {MI_TAP_MAX_ABS_V}]"
+    b_max = site_dim * max_abs_v * max_abs_wire
+    if b_max > MI_TAP_MAX_BMAX:
+        return False, f"B_max={b_max} > MI_TAP_MAX_BMAX={MI_TAP_MAX_BMAX}"
+    return True, ""
+
+
+def build_fplt_bytes(
+    *,
+    layer: int,
+    site_id: int,
+    repr_kind: int,
+    site_dim: int,
+    rows: int,
+    max_abs_v: int,
+    max_abs_wire: int,
+    row_kinds: List[int],
+    row_scales: List[float],
+    V_tilde: Optional[List[int]] = None,
+    indices: Optional[List[int]] = None,
+) -> bytes:
+    assert len(row_kinds) == rows and len(row_scales) == rows
+    hdr = b"FPLT" + struct.pack(
+        "<8I", 1, layer, site_id, repr_kind, site_dim, rows, max_abs_v, max_abs_wire
+    )
+    rk = bytes(row_kinds)
+    sc = struct.pack(f"<{rows}f", *row_scales)
+    if repr_kind == MI_TAP_REPR_DENSE:
+        assert V_tilde is not None and len(V_tilde) == rows * site_dim
+        payload = struct.pack(f"<{rows * site_dim}i", *V_tilde)
+    else:
+        assert indices is not None and len(indices) == rows
+        payload = struct.pack(f"<{rows}I", *indices)
+    return hdr + rk + sc + payload
+
+
+def parse_fplt_bytes(
+    raw: bytes, num_layers: Optional[int] = None
+) -> Tuple[bool, Optional[dict], str]:
+    if len(raw) < 36:
+        return False, None, f"FPLT too small ({len(raw)} bytes)"
+    if raw[:4] != b"FPLT":
+        return False, None, f"bad FPLT magic {raw[:4]!r}"
+    ver, layer, site_id, repr_kind, site_dim, rows, max_abs_v, max_abs_wire = struct.unpack_from(
+        "<8I", raw, 4
+    )
+    if ver != 1:
+        return False, None, f"unsupported FPLT version {ver}"
+    if num_layers is not None and layer >= num_layers:
+        return False, None, f"FPLT layer {layer} >= num_layers {num_layers}"
+    if site_id > 4:
+        return False, None, f"FPLT unknown site_id {site_id}"
+    if repr_kind not in (MI_TAP_REPR_DENSE, MI_TAP_REPR_SPARSE_INDICES):
+        return False, None, f"FPLT unknown repr_kind {repr_kind}"
+    ok, err = tap_check_no_overflow(site_dim, 2, rows, max_abs_v, max_abs_wire)
+    if not ok:
+        return False, None, f"FPLT overflow guard: {err}"
+    if repr_kind == MI_TAP_REPR_SPARSE_INDICES and max_abs_v != 1:
+        return False, None, f"FPLT SPARSE_INDICES requires max_abs_v == 1, got {max_abs_v}"
+
+    payload_len = (4 * rows * site_dim) if repr_kind == MI_TAP_REPR_DENSE else (4 * rows)
+    expected_len = 36 + rows + 4 * rows + payload_len
+    if len(raw) != expected_len:
+        return False, None, f"FPLT size mismatch: {len(raw)} != {expected_len}"
+
+    off = 36
+    row_kinds = list(raw[off : off + rows])
+    if any(k > 3 for k in row_kinds):
+        return False, None, "FPLT invalid row_kind > 3"
+    off += rows
+
+    row_scales = list(struct.unpack_from(f"<{rows}f", raw, off))
+    for s in row_scales:
+        if not math.isfinite(s) or s < 0.0:
+            return False, None, f"FPLT invalid scale {s}"
+    off += 4 * rows
+
+    V_tilde: List[int] = []
+    indices: List[int] = []
+    if repr_kind == MI_TAP_REPR_DENSE:
+        V_tilde = list(struct.unpack_from(f"<{rows * site_dim}i", raw, off))
+        for idx, v in enumerate(V_tilde):
+            if v < -max_abs_v or v > max_abs_v:
+                return False, None, f"FPLT V_tilde[{idx}]={v} out of [-{max_abs_v}, {max_abs_v}]"
+    else:
+        indices = list(struct.unpack_from(f"<{rows}I", raw, off))
+        for i, v in enumerate(indices):
+            if v >= site_dim:
+                return False, None, f"FPLT indices[{i}]={v} >= site_dim={site_dim}"
+            if i > 0 and v <= indices[i - 1]:
+                return False, None, f"FPLT indices not strictly increasing at {i}: {indices[i-1]} >= {v}"
+
+    basis_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, TAP_BASIS_HASH_IDX, raw)
+    return (
+        True,
+        {
+            "version": ver,
+            "layer": layer,
+            "site_id": site_id,
+            "repr_kind": repr_kind,
+            "site_dim": site_dim,
+            "rows": rows,
+            "max_abs_v": max_abs_v,
+            "max_abs_wire": max_abs_wire,
+            "row_kinds": row_kinds,
+            "row_scales": row_scales,
+            "V_tilde": V_tilde,
+            "indices": indices,
+            "basis_digest": basis_digest,
+        },
+        "",
+    )
+
+
+def build_fplc_bytes(slots: List[dict]) -> bytes:
+    parts = [b"FPLC", struct.pack("<2I", 1, len(slots))]
+    for s in slots:
+        if not s["active"]:
+            parts.append(b"\x00" * 76)
+            continue
+        bd = s["basis_digest"]
+        assert len(bd) == 32
+        T = s["T"]
+        rows = s["rows"]
+        C = s["C"]
+        assert len(C) == T * rows
+        parts.append(
+            struct.pack(
+                "<11I",
+                1,
+                s["layer"],
+                s["site_id"],
+                s["repr_kind"],
+                s["site_dim"],
+                rows,
+                T,
+                s.get("t_start", 0),
+                s.get("t_end", T),
+                s["max_abs_v"],
+                s["max_abs_wire"],
+            )
+            + bd
+        )
+        parts.append(struct.pack(f"<{T * rows}q", *C))
+    return b"".join(parts)
+
+
+def parse_fplc_bytes(
+    raw: bytes,
+    expected_n_slots: Optional[int] = None,
+    expected_T: Optional[int] = None,
+) -> Tuple[bool, Optional[List[dict]], str]:
+    if len(raw) < 12:
+        return False, None, f"FPLC too small ({len(raw)} bytes)"
+    if raw[:4] != b"FPLC":
+        return False, None, f"bad FPLC magic {raw[:4]!r}"
+    ver, n_slots = struct.unpack_from("<2I", raw, 4)
+    if ver != 1:
+        return False, None, f"unsupported FPLC version {ver}"
+    if not (1 <= n_slots <= MI_TAP_MAX_SLOTS):
+        return False, None, f"FPLC n_slots={n_slots} out of [1, {MI_TAP_MAX_SLOTS}]"
+    if expected_n_slots is not None and n_slots != expected_n_slots:
+        return False, None, f"FPLC n_slots={n_slots} != expected {expected_n_slots}"
+
+    off = 12
+    out: List[dict] = []
+    for s in range(n_slots):
+        if off + 76 > len(raw):
+            return False, None, f"FPLC truncated at slot {s} header"
+        (
+            active,
+            layer,
+            site_id,
+            repr_kind,
+            site_dim,
+            rows,
+            T,
+            t_start,
+            t_end,
+            max_abs_v,
+            max_abs_wire,
+        ) = struct.unpack_from("<11I", raw, off)
+        basis_digest = raw[off + 44 : off + 76]
+        off += 76
+        if active == 0:
+            if (
+                layer != 0
+                or site_id != 0
+                or repr_kind != 0
+                or site_dim != 0
+                or rows != 0
+                or T != 0
+                or t_start != 0
+                or t_end != 0
+                or max_abs_v != 0
+                or max_abs_wire != 0
+                or basis_digest != (b"\x00" * 32)
+            ):
+                return False, None, f"FPLC inactive slot {s} has non-zero header fields"
+            out.append(
+                {
+                    "active": False,
+                    "layer": 0,
+                    "site_id": 0,
+                    "repr_kind": 0,
+                    "site_dim": 0,
+                    "rows": 0,
+                    "T": 0,
+                    "t_start": 0,
+                    "t_end": 0,
+                    "max_abs_v": 0,
+                    "max_abs_wire": 0,
+                    "basis_digest": b"\x00" * 32,
+                    "C_digest": b"\x00" * 32,
+                    "C": [],
+                }
+            )
+            continue
+        if active != 1:
+            return False, None, f"FPLC slot {s} invalid active={active}"
+        if site_id > 4:
+            return False, None, f"FPLC slot {s} unknown site_id={site_id}"
+        if repr_kind not in (MI_TAP_REPR_DENSE, MI_TAP_REPR_SPARSE_INDICES):
+            return False, None, f"FPLC slot {s} unknown repr_kind={repr_kind}"
+        if repr_kind == MI_TAP_REPR_SPARSE_INDICES and max_abs_v != 1:
+            return False, None, f"FPLC slot {s} SPARSE_INDICES max_abs_v={max_abs_v} != 1"
+        ok, err = tap_check_no_overflow(site_dim, T, rows, max_abs_v, max_abs_wire)
+        if not ok:
+            return False, None, f"FPLC slot {s} overflow guard: {err}"
+        if t_start != 0 or t_end != T:
+            return False, None, f"FPLC slot {s} invalid span [{t_start}, {t_end}) for T={T}"
+        if expected_T is not None and T != expected_T:
+            return False, None, f"FPLC slot {s} T={T} != expected_T={expected_T}"
+        n_bytes = 8 * T * rows
+        if off + n_bytes > len(raw):
+            return False, None, f"FPLC slot {s} truncated payload"
+        c_bytes = raw[off : off + n_bytes]
+        off += n_bytes
+        C = list(struct.unpack(f"<{T * rows}q", c_bytes))
+        b_max = site_dim * max_abs_v * max_abs_wire
+        for idx, val in enumerate(C):
+            if val < -b_max or val > b_max:
+                return False, None, f"FPLC slot {s} C[{idx}]={val} out of [-{b_max}, {b_max}]"
+        c_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, TAP_C_HASH_IDX, c_bytes)
+        out.append(
+            {
+                "active": True,
+                "layer": layer,
+                "site_id": site_id,
+                "repr_kind": repr_kind,
+                "site_dim": site_dim,
+                "rows": rows,
+                "T": T,
+                "t_start": t_start,
+                "t_end": t_end,
+                "max_abs_v": max_abs_v,
+                "max_abs_wire": max_abs_wire,
+                "basis_digest": basis_digest,
+                "C_digest": c_digest,
+                "C": C,
+            }
+        )
+    if off != len(raw):
+        return False, None, f"FPLC trailing bytes: {len(raw) - off}"
+    return True, out, ""
+
+
+def compute_tap_binding_bytes(tap_slots_policy: int, tap_slots: List[dict]) -> bytes:
+    """Canonical MI_LINEAR_TAP binding bytes appended to mi_binding_bytes when tap_slots_policy > 0."""
+    if tap_slots_policy == 0:
+        return b""
+    assert len(tap_slots) == tap_slots_policy
+    parts = [b"FPLINTAP", struct.pack("<I", tap_slots_policy)]
+    for s in tap_slots:
+        if not s["active"]:
+            parts.append(b"\x00" * 108)
+            continue
+        bd = bytes.fromhex(s["basis_digest_hex"]) if "basis_digest_hex" in s else s["basis_digest"]
+        cd = bytes.fromhex(s["C_digest_hex"]) if "C_digest_hex" in s else s["C_digest"]
+        assert len(bd) == 32 and len(cd) == 32
+        part = (
+            struct.pack(
+                "<11I",
+                1,
+                s["layer"],
+                s["site_id"],
+                s["repr_kind"],
+                s["site_dim"],
+                s["rows"],
+                s["T"],
+                s.get("t_start", 0),
+                s.get("t_end", s["T"]),
+                s["max_abs_v"],
+                s["max_abs_wire"],
+            )
+            + bd
+            + cd
+        )
+        assert len(part) == 108
+        parts.append(part)
+    out = b"".join(parts)
+    assert len(out) == 12 + 108 * tap_slots_policy
+    return out
+
+
+def compute_full_binding_hex(
+    bank_enabled: bool,
+    bank_mode: bool,
+    bank_size: int,
+    bank_slots: List[dict],
+    jspace_slots_policy: int,
+    jspace_slots: List[dict],
+    tap_slots_policy: int,
+    tap_slots: List[dict],
+) -> str:
+    prefix = bytes.fromhex(compute_canonical_binding_hex(bank_mode, bank_size, bank_slots)) if bank_enabled else b""
+    mid = compute_jspace_binding_bytes(jspace_slots_policy, jspace_slots)
+    suffix = compute_tap_binding_bytes(tap_slots_policy, tap_slots)
+    return (prefix + mid + suffix).hex()
+
+
+def mi_derive_tap_gamma(req_digest: bytes, slot_s: int) -> E:
+    """Independent pure-Python twin of mi::mi_derive_tap_gamma(req_digest, slot_s)."""
+    assert len(req_digest) == 32
+    limbs: List[int] = []
+    ctr = 0
+    while len(limbs) < 3:
+        msg = b"FPLTGAMMA" + req_digest + struct.pack("<II", slot_s, ctr)
+        digest = blk_blake2b(BLK_DOMAIN_STATEMENT, TAP_GAMMA_HASH_IDX, msg)
+        for i in range(4):
+            w = struct.unpack_from("<Q", digest, 8 * i)[0]
+            if w < P:
+                limbs.append(w)
+                if len(limbs) == 3:
+                    break
+        ctr += 1
+    return E(limbs[0], limbs[1], limbs[2])
+
+
+def tap_fold_dense(V_tilde: List[int], site_dim: int, rows: int, gamma: E) -> List[E]:
+    return jspace_fold_basis(V_tilde, site_dim, rows, gamma)
+
+
+def tap_fold_sparse(indices: List[int], site_dim: int, rows: int, gamma: E) -> List[E]:
+    assert len(indices) == rows
+    w = [ZERO] * site_dim
+    g_pow = ONE
+    for m in range(rows):
+        idx = indices[m]
+        assert 0 <= idx < site_dim
+        w[idx] = w[idx] + g_pow
+        g_pow = g_pow * gamma
+    return w
+
+
+def verify_tap_vector(vec: dict) -> Tuple[bool, str]:
+    """Cross-check one dumped MI_LINEAR_TAP vector from mi_soundness_test against independent Python twin."""
+    name = vec["name"]
+    expect_pass = vec["expect_pass"]
+    repr_kind = vec["repr_kind"]
+    site_dim = vec["site_dim"]
+    lt = vec["lt"]
+    T = 1 << lt
+    rows = vec["rows"]
+    max_abs_v = vec["max_abs_v"]
+    max_abs_wire = vec["max_abs_wire"]
+    C = vec["C"]
+    wire_matrix = vec["wire"]
+    req_digest = bytes.fromhex(vec["req_digest_hex"])
+    slot_s = vec["slot_s"]
+    zt_msb = [E.from_list(x) for x in vec["zt_msb"]]
+
+    gamma = mi_derive_tap_gamma(req_digest, slot_s)
+    if "cpp_gamma" in vec:
+        cpp_gamma = E.from_list(vec["cpp_gamma"])
+        if gamma != cpp_gamma:
+            return False, f"{name}: tap gamma mismatch python={gamma} != cpp={cpp_gamma}"
+
+    if "verifier_binding_hex" in vec:
+        expected_bind = compute_full_binding_hex(
+            bank_enabled=vec.get("bank_enabled", False),
+            bank_mode=vec.get("bank_mode", False),
+            bank_size=vec.get("bank_size", 1),
+            bank_slots=vec.get("bank_slots", []),
+            jspace_slots_policy=vec.get("jspace_slots_policy", 0),
+            jspace_slots=vec.get("jspace_slots", []),
+            tap_slots_policy=vec["tap_slots_policy"],
+            tap_slots=vec["tap_slots"],
+        )
+        if expected_bind != vec["verifier_binding_hex"]:
+            return (
+                False,
+                f"{name}: tap binding mismatch python={expected_bind[:32]}... != cpp={vec['verifier_binding_hex'][:32]}...",
+            )
+
+    ok_ov, _ = tap_check_no_overflow(site_dim, T, rows, max_abs_v, max_abs_wire)
+    b_max = site_dim * max_abs_v * max_abs_wire
+    bounds_ok = ok_ov and all(-b_max <= c <= b_max for c in C)
+
+    if repr_kind == MI_TAP_REPR_DENSE:
+        w = tap_fold_dense(vec["V_tilde"], site_dim, rows, gamma)
+    else:
+        w = tap_fold_sparse(vec["indices"], site_dim, rows, gamma)
+
+    lhs = jspace_eval_lhs(wire_matrix, w, zt_msb)
+    rhs = jspace_eval_rhs(C, T, rows, gamma, zt_msb)
+    claim_ok = bounds_ok and (lhs == rhs)
+
+    if "cpp_rhs" in vec:
+        cpp_rhs = E.from_list(vec["cpp_rhs"])
+        if rhs != cpp_rhs:
+            return False, f"{name}: tap rhs mismatch python={rhs} != cpp={cpp_rhs}"
+    if "cpp_ok" in vec and claim_ok != vec["cpp_ok"]:
+        return False, f"{name}: Python claim_ok={claim_ok} != C++ cpp_ok={vec['cpp_ok']}"
+    if claim_ok != expect_pass:
+        return False, f"{name}: claim_ok={claim_ok} != expect_pass={expect_pass}"
+
+    return True, f"expect={'ACCEPT' if expect_pass else 'REJECT'} bounds={int(bounds_ok)} claim={int(lhs == rhs)}"
+
+
+def self_test_tap() -> Tuple[int, int]:
+    """Run independent pure-Python MI_LINEAR_TAP soundness & adversarial parser self-tests."""
+    passed = 0
+    failed = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"[PASS] tap_py/{name:<44s} {detail}")
+        else:
+            failed += 1
+            print(f"[FAIL] tap_py/{name:<44s} {detail}")
+
+    d = 16
+    lt = 3
+    T = 1 << lt
+    rows_dense = 5  # 2 PROBE + 3 JPP_SVD (stacked)
+    max_abs_v = MI_TAP_MAX_ABS_V
+    max_abs_wire = 2047
+
+    wire_mat = [[(((t * 173 + j * 881) % 4095) - 2047) for j in range(d)] for t in range(T)]
+    wire_mat[0][0] = 2047
+    wire_mat[T - 1][d - 1] = -2047
+
+    V_dense = [
+        (((m * 3571 + j * 1499) % (2 * max_abs_v + 1)) - max_abs_v)
+        for m in range(rows_dense)
+        for j in range(d)
+    ]
+    V_dense[0] = max_abs_v
+    V_dense[-1] = -max_abs_v
+    C_dense = [
+        sum(V_dense[m * d + j] * wire_mat[t][j] for j in range(d))
+        for t in range(T)
+        for m in range(rows_dense)
+    ]
+
+    fplt_dense = build_fplt_bytes(
+        layer=15,
+        site_id=0,
+        repr_kind=MI_TAP_REPR_DENSE,
+        site_dim=d,
+        rows=rows_dense,
+        max_abs_v=max_abs_v,
+        max_abs_wire=max_abs_wire,
+        row_kinds=[0, 0, 1, 1, 1],
+        row_scales=[1.0, 1.0, 0.5, 0.25, 0.125],
+        V_tilde=V_dense,
+    )
+    ok_d, bd_obj, err_d = parse_fplt_bytes(fplt_dense, num_layers=32)
+    check("fplt_dense_stacked_honest_parse", ok_d and bd_obj is not None, err_d)
+    assert bd_obj is not None
+
+    # Sparse neuron tap on site=1 (m)
+    sp_indices = [1, 4, 9, 15]
+    rows_sp = len(sp_indices)
+    C_sp = [wire_mat[t][idx] for t in range(T) for idx in sp_indices]
+    fplt_sp = build_fplt_bytes(
+        layer=15,
+        site_id=1,
+        repr_kind=MI_TAP_REPR_SPARSE_INDICES,
+        site_dim=d,
+        rows=rows_sp,
+        max_abs_v=1,
+        max_abs_wire=max_abs_wire,
+        row_kinds=[2] * rows_sp,
+        row_scales=[1.0] * rows_sp,
+        indices=sp_indices,
+    )
+    ok_s, bs_obj, err_s = parse_fplt_bytes(fplt_sp, num_layers=32)
+    check("fplt_sparse_honest_parse", ok_s and bs_obj is not None, err_s)
+    assert bs_obj is not None
+
+    fplc_raw = build_fplc_bytes(
+        [
+            {
+                "active": True,
+                "layer": 15,
+                "site_id": 0,
+                "repr_kind": MI_TAP_REPR_DENSE,
+                "site_dim": d,
+                "rows": rows_dense,
+                "T": T,
+                "max_abs_v": max_abs_v,
+                "max_abs_wire": max_abs_wire,
+                "basis_digest": bd_obj["basis_digest"],
+                "C": C_dense,
+            },
+            {
+                "active": True,
+                "layer": 15,
+                "site_id": 1,
+                "repr_kind": MI_TAP_REPR_SPARSE_INDICES,
+                "site_dim": d,
+                "rows": rows_sp,
+                "T": T,
+                "max_abs_v": 1,
+                "max_abs_wire": max_abs_wire,
+                "basis_digest": bs_obj["basis_digest"],
+                "C": C_sp,
+            },
+            {"active": False},
+        ]
+    )
+    ok_c, slots, err_c = parse_fplc_bytes(fplc_raw, expected_n_slots=3, expected_T=T)
+    check("fplc_honest_mixed_parse", ok_c and slots is not None and len(slots) == 3, err_c)
+    assert slots is not None
+
+    # Exact gamma-folded claim checks (DENSE & SPARSE + algebraic equivalence)
+    req_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, 0x5678, b"tap_test_req_digest")
+    gamma0 = mi_derive_tap_gamma(req_digest, 0)
+    gamma1 = mi_derive_tap_gamma(req_digest, 1)
+    zt_msb = [E(19, 31, 47), E(103, 223, 311), E(991, 1019, 1031)]
+
+    w_dense = tap_fold_dense(V_dense, d, rows_dense, gamma0)
+    lhs_d = jspace_eval_lhs(wire_mat, w_dense, zt_msb)
+    rhs_d = jspace_eval_rhs(C_dense, T, rows_dense, gamma0, zt_msb)
+    check("dense_stacked_honest_claim", lhs_d == rhs_d)
+
+    w_sp = tap_fold_sparse(sp_indices, d, rows_sp, gamma1)
+    V_sp_as_dense = [1 if j == sp_indices[m] else 0 for m in range(rows_sp) for j in range(d)]
+    w_sp_via_dense = tap_fold_dense(V_sp_as_dense, d, rows_sp, gamma1)
+    lhs_s = jspace_eval_lhs(wire_mat, w_sp, zt_msb)
+    rhs_s = jspace_eval_rhs(C_sp, T, rows_sp, gamma1, zt_msb)
+    check("sparse_honest_claim_and_dense_equiv", (lhs_s == rhs_s) and (w_sp == w_sp_via_dense))
+
+    # Forgery +1 on PROBE row 0 and JPP row 4 in stacked DENSE, and on SPARSE neuron row 2
+    C_d_f = list(C_dense)
+    C_d_f[2 * rows_dense + 0] += 1
+    check("dense_probe_row_forgery_rejected", lhs_d != jspace_eval_rhs(C_d_f, T, rows_dense, gamma0, zt_msb))
+    C_s_f = list(C_sp)
+    C_s_f[5 * rows_sp + 2] -= 1
+    check("sparse_neuron_forgery_rejected", lhs_s != jspace_eval_rhs(C_s_f, T, rows_sp, gamma1, zt_msb))
+
+    # Mod-p wraparound caught by B_max
+    b_max = d * max_abs_v * max_abs_wire
+    C_p = list(C_dense)
+    C_p[0] += P
+    check(
+        "mod_p_wraparound_caught_by_bmax",
+        (lhs_d == jspace_eval_rhs(C_p, T, rows_dense, gamma0, zt_msb))
+        and not all(-b_max <= c <= b_max for c in C_p),
+    )
+
+    # INT64_MIN and B_max + 1 rejected by FPLC parser
+    for lbl, bad_val in (("fplc_bmax_plus1_rejected", b_max + 1), ("fplc_int64_min_rejected", -(1 << 63))):
+        C_bad = list(C_dense)
+        C_bad[0] = bad_val
+        raw_bad = build_fplc_bytes(
+            [
+                {
+                    "active": True,
+                    "layer": 15,
+                    "site_id": 0,
+                    "repr_kind": MI_TAP_REPR_DENSE,
+                    "site_dim": d,
+                    "rows": rows_dense,
+                    "T": T,
+                    "max_abs_v": max_abs_v,
+                    "max_abs_wire": max_abs_wire,
+                    "basis_digest": bd_obj["basis_digest"],
+                    "C": C_bad,
+                }
+            ]
+        )
+        ok_b, _, err_b = parse_fplc_bytes(raw_bad, expected_n_slots=1, expected_T=T)
+        check(lbl, not ok_b, err_b)
+
+    # INT32_MIN rejected by FPLT parser
+    V_i32min = list(V_dense)
+    V_i32min[0] = -(1 << 31)
+    raw_i32 = build_fplt_bytes(
+        layer=15,
+        site_id=0,
+        repr_kind=MI_TAP_REPR_DENSE,
+        site_dim=d,
+        rows=rows_dense,
+        max_abs_v=max_abs_v,
+        max_abs_wire=max_abs_wire,
+        row_kinds=[0, 0, 1, 1, 1],
+        row_scales=[1.0] * rows_dense,
+        V_tilde=V_i32min,
+    )
+    ok_i32, _, err_i32 = parse_fplt_bytes(raw_i32, num_layers=32)
+    check("fplt_int32_min_rejected", not ok_i32, err_i32)
+
+    # SPARSE_INDICES adversarial: duplicate, unsorted, out-of-bounds, max_abs_v != 1
+    for lbl, bad_idx, bad_mv in (
+        ("sparse_duplicate_index_rejected", [1, 4, 4, 15], 1),
+        ("sparse_unsorted_index_rejected", [1, 9, 4, 15], 1),
+        ("sparse_oob_index_rejected", [1, 4, 9, d], 1),
+        ("sparse_max_v_ne1_rejected", [1, 4, 9, 15], 2),
+    ):
+        raw_sp_bad = build_fplt_bytes(
+            layer=15,
+            site_id=1,
+            repr_kind=MI_TAP_REPR_SPARSE_INDICES,
+            site_dim=d,
+            rows=4,
+            max_abs_v=bad_mv,
+            max_abs_wire=max_abs_wire,
+            row_kinds=[2] * 4,
+            row_scales=[1.0] * 4,
+            indices=bad_idx,
+        )
+        ok_sb, _, err_sb = parse_fplt_bytes(raw_sp_bad, num_layers=32)
+        check(lbl, not ok_sb, err_sb)
+
+    # Parameter boundary guards: site_dim=32768/32769, R=0/1025, T=4096/4097
+    check(
+        "param_bounds_dim_R_T",
+        tap_check_no_overflow(32768, 4096, 1024, 32767, 4095)[0]
+        and (not tap_check_no_overflow(32769, 4096, 1024, 32767, 4095)[0])
+        and (not tap_check_no_overflow(4096, 4096, 0, 32767, 2047)[0])
+        and (not tap_check_no_overflow(4096, 4096, 1025, 32767, 2047)[0])
+        and (not tap_check_no_overflow(4096, 4097, 128, 32767, 2047)[0]),
+    )
+
+    # Dirty inactive slot rejected
+    bad_inact = bytearray(fplc_raw)
+    bad_inact[-1] = 1
+    ok_di, _, err_di = parse_fplc_bytes(bytes(bad_inact), expected_n_slots=3, expected_T=T)
+    check("fplc_dirty_inactive_slot_rejected", not ok_di, err_di)
+
+    # Domain separation: tap_gamma != jspace_gamma, and tap binding != jspace binding
+    g_js = mi_derive_jspace_gamma(req_digest, 0)
+    b_tap_only = compute_full_binding_hex(False, False, 1, [], 0, [], 3, slots)
+    b_none = compute_full_binding_hex(False, False, 1, [], 0, [], 0, [])
+    check(
+        "domain_separation_gamma_and_binding",
+        (gamma0 != g_js) and (len(b_tap_only) == 2 * (12 + 3 * 108)) and (b_none == ""),
+    )
+
+    return passed, failed
+
+
 def main() -> int:
     self_test_field()
     if len(sys.argv) == 2 and sys.argv[1] == "--jspace-selftest":
         jp, jf = self_test_jspace()
         print(f"mi_twin_ref.py --jspace-selftest: {jp}/{jp + jf} passed ({jf} failed)")
         return 1 if jf else 0
+    if len(sys.argv) == 2 and sys.argv[1] == "--tap-selftest":
+        tp, tf = self_test_tap()
+        print(f"mi_twin_ref.py --tap-selftest: {tp}/{tp + tf} passed ({tf} failed)")
+        return 1 if tf else 0
 
     if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} [--jspace-selftest | <mi_vectors.json>]", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} [--jspace-selftest | --tap-selftest | <mi_vectors.json>]", file=sys.stderr)
         return 2
 
     with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -950,7 +1640,9 @@ def main() -> int:
     assert data["p"] == P, f"Prime mismatch: {data['p']} != {P}"
     assert data["nr"] == NR, f"NR mismatch: {data['nr']} != {NR}"
 
-    passed, failed = self_test_jspace()
+    jp, jf = self_test_jspace()
+    tp, tf = self_test_tap()
+    passed, failed = jp + tp, jf + tf
     for vec in data.get("vectors", []):
         ok, msg = verify_vector(vec)
         if ok:
@@ -965,6 +1657,15 @@ def main() -> int:
         if ok:
             passed += 1
             print(f"[PASS] {jvec['name']:<46s} ({msg})")
+        else:
+            failed += 1
+            print(f"[FAIL] {msg}")
+
+    for tvec in data.get("tap_vectors", []):
+        ok, msg = verify_tap_vector(tvec)
+        if ok:
+            passed += 1
+            print(f"[PASS] {tvec['name']:<46s} ({msg})")
         else:
             failed += 1
             print(f"[FAIL] {msg}")

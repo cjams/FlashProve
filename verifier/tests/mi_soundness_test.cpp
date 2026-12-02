@@ -14,11 +14,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "chain/public.h"
@@ -629,6 +632,30 @@ struct JSpaceTestVector {
   std::vector<u8> verifier_binding;
 };
 
+struct TapTestVector {
+  std::string name;
+  bool expect_pass = false;
+  uint32_t repr_kind = 0;
+  uint32_t site_dim = 0;
+  unsigned lt = 0;
+  uint32_t rows = 0;
+  uint32_t max_abs_v = 0;
+  uint32_t max_abs_wire = 0;
+  uint32_t slot_s = 0;
+  std::vector<int32_t> V_tilde;
+  std::vector<uint32_t> indices;
+  std::vector<int64_t> C;
+  std::vector<std::vector<int32_t>> wire;  // T x site_dim
+  Digest req_digest{};
+  std::vector<E> zt_msb;
+  E cpp_gamma = E::zero();
+  E cpp_rhs = E::zero();
+  bool cpp_ok = false;
+  bool has_binding = false;
+  mi::MIRequestConfig verifier_cfg;
+  std::vector<u8> verifier_binding;
+};
+
 static E eval_jspace_lhs(const std::vector<int32_t> &a_td, uint32_t T, uint32_t d, const std::vector<E> &w,
                          const std::vector<E> &zt_msb) {
   const std::vector<E> eq_t = mi::mi_eq_table_msb(zt_msb);
@@ -645,7 +672,8 @@ static E eval_jspace_lhs(const std::vector<int32_t> &a_td, uint32_t T, uint32_t 
 }
 
 static void write_vectors_json(const std::string &path, const std::vector<TestVector> &vecs,
-                               const std::vector<JSpaceTestVector> &jvecs) {
+                               const std::vector<JSpaceTestVector> &jvecs,
+                               const std::vector<TapTestVector> &tvecs) {
   std::ofstream os(path);
   if (!os) {
     fprintf(stderr, "ERROR: cannot open %s for writing\n", path.c_str());
@@ -830,6 +858,110 @@ static void write_vectors_json(const std::string &path, const std::vector<TestVe
       write_E_json(os, jv.zt_msb[q]);
     }
     os << "]\n    }" << (ji + 1 < jvecs.size() ? "," : "") << "\n";
+  }
+  os << "  ],\n  \"tap_vectors\": [\n";
+  for (size_t ti = 0; ti < tvecs.size(); ti++) {
+    const TapTestVector &tv = tvecs[ti];
+    os << "    {\n";
+    os << "      \"name\": \"" << tv.name << "\",\n";
+    os << "      \"expect_pass\": " << (tv.expect_pass ? "true" : "false") << ",\n";
+    os << "      \"repr_kind\": " << tv.repr_kind << ",\n";
+    os << "      \"site_dim\": " << tv.site_dim << ",\n";
+    os << "      \"lt\": " << tv.lt << ",\n";
+    os << "      \"rows\": " << tv.rows << ",\n";
+    os << "      \"max_abs_v\": " << tv.max_abs_v << ",\n";
+    os << "      \"max_abs_wire\": " << tv.max_abs_wire << ",\n";
+    os << "      \"slot_s\": " << tv.slot_s << ",\n";
+    os << "      \"req_digest_hex\": \"" << mi::mi_digest_hex(tv.req_digest) << "\",\n";
+    os << "      \"cpp_gamma\": ";
+    write_E_json(os, tv.cpp_gamma);
+    os << ",\n      \"cpp_rhs\": ";
+    write_E_json(os, tv.cpp_rhs);
+    os << ",\n      \"cpp_ok\": " << (tv.cpp_ok ? "true" : "false") << ",\n";
+    if (tv.has_binding) {
+      os << "      \"bank_enabled\": " << (tv.verifier_cfg.enabled ? "true" : "false") << ",\n";
+      os << "      \"bank_mode\": " << (tv.verifier_cfg.bank_mode ? "true" : "false") << ",\n";
+      os << "      \"bank_size\": " << tv.verifier_cfg.bank_size << ",\n";
+      os << "      \"bank_slots\": [";
+      for (size_t p = 0; p < tv.verifier_cfg.slots.size(); p++) {
+        if (p) os << ",";
+        const mi::MISlot &s = tv.verifier_cfg.slots[p];
+        os << "{\"active\":" << (s.active ? "true" : "false")
+           << ",\"check_max\":" << (s.check_max ? "true" : "false")
+           << ",\"check_mean\":" << (s.check_mean ? "true" : "false")
+           << ",\"tau_max\":" << s.tau_max
+           << ",\"tau_mean\":" << s.tau_mean
+           << ",\"layer\":" << s.dir.layer
+           << ",\"digest_hex\":\"" << mi::mi_digest_hex(s.dir.digest) << "\"}";
+      }
+      os << "],\n";
+      os << "      \"jspace_slots_policy\": " << tv.verifier_cfg.jspace_slots_policy << ",\n";
+      os << "      \"jspace_slots\": [";
+      for (size_t s = 0; s < tv.verifier_cfg.jspace_slots.size(); s++) {
+        if (s) os << ",";
+        const mi::MIJSpaceSlot &js = tv.verifier_cfg.jspace_slots[s];
+        os << "{\"active\":" << (js.active ? "true" : "false")
+           << ",\"layer\":" << js.basis.layer
+           << ",\"rank\":" << js.basis.rank
+           << ",\"T\":" << js.T
+           << ",\"max_abs_v\":" << js.basis.max_abs_v
+           << ",\"basis_digest_hex\":\"" << mi::mi_digest_hex(js.basis.digest) << "\""
+           << ",\"C_digest_hex\":\"" << mi::mi_digest_hex(js.C_digest) << "\"}";
+      }
+      os << "],\n";
+      os << "      \"tap_slots_policy\": " << tv.verifier_cfg.tap_slots_policy << ",\n";
+      os << "      \"tap_slots\": [";
+      for (size_t s = 0; s < tv.verifier_cfg.tap_slots.size(); s++) {
+        if (s) os << ",";
+        const mi::MITapSlot &ts = tv.verifier_cfg.tap_slots[s];
+        os << "{\"active\":" << (ts.active ? "true" : "false")
+           << ",\"layer\":" << ts.basis.layer
+           << ",\"site_id\":" << ts.basis.site_id
+           << ",\"repr_kind\":" << ts.basis.repr_kind
+           << ",\"site_dim\":" << ts.basis.site_dim
+           << ",\"rows\":" << ts.basis.rows
+           << ",\"T\":" << ts.T
+           << ",\"t_start\":" << ts.t_start
+           << ",\"t_end\":" << ts.t_end
+           << ",\"max_abs_v\":" << ts.basis.max_abs_v
+           << ",\"max_abs_wire\":" << ts.basis.max_abs_wire
+           << ",\"basis_digest_hex\":\"" << mi::mi_digest_hex(ts.basis.digest) << "\""
+           << ",\"C_digest_hex\":\"" << mi::mi_digest_hex(ts.C_digest) << "\"}";
+      }
+      os << "],\n";
+      os << "      \"verifier_binding_hex\": \"" << to_hex(tv.verifier_binding) << "\",\n";
+    }
+    os << "      \"V_tilde\": [";
+    for (size_t k = 0; k < tv.V_tilde.size(); k++) {
+      if (k) os << ",";
+      os << tv.V_tilde[k];
+    }
+    os << "],\n      \"indices\": [";
+    for (size_t k = 0; k < tv.indices.size(); k++) {
+      if (k) os << ",";
+      os << tv.indices[k];
+    }
+    os << "],\n      \"C\": [";
+    for (size_t k = 0; k < tv.C.size(); k++) {
+      if (k) os << ",";
+      os << tv.C[k];
+    }
+    os << "],\n      \"wire\": [";
+    for (size_t t = 0; t < tv.wire.size(); t++) {
+      if (t) os << ",";
+      os << "[";
+      for (size_t j = 0; j < tv.wire[t].size(); j++) {
+        if (j) os << ",";
+        os << tv.wire[t][j];
+      }
+      os << "]";
+    }
+    os << "],\n      \"zt_msb\": [";
+    for (size_t q = 0; q < tv.zt_msb.size(); q++) {
+      if (q) os << ",";
+      write_E_json(os, tv.zt_msb[q]);
+    }
+    os << "]\n    }" << (ti + 1 < tvecs.size() ? "," : "") << "\n";
   }
   os << "  ]\n}\n";
 }
@@ -2326,10 +2458,669 @@ int main(int argc, char **argv) {
     }
   }
 
+  // =========================================================================
+  // (p) MI_LINEAR_TAP soundness, FPLT/FPLC parsing, sparse/dense folding,
+  //     site_id checks, INT_MIN/B_max/DoS caps, domain separation & twin vectors
+  // =========================================================================
+  std::vector<TapTestVector> dumped_tap;
+  {
+    auto check_bool = [&](const char *label, bool cond) {
+      if (cond) {
+        passed++;
+        printf("[PASS] %-46s\n", label);
+      } else {
+        failed++;
+        printf("[FAIL] %-46s\n", label);
+      }
+    };
+
+    auto make_tap_dense_basis = [](uint32_t layer, uint32_t site_id, uint32_t site_dim, uint32_t rows,
+                                   uint32_t max_abs_v, uint32_t max_abs_wire, uint64_t seed) {
+      Rng rng(seed);
+      mi::MITapBasis b;
+      b.layer = layer;
+      b.site_id = site_id;
+      b.repr_kind = mi::MI_TAP_REPR_DENSE;
+      b.site_dim = site_dim;
+      b.rows = rows;
+      b.max_abs_v = max_abs_v;
+      b.max_abs_wire = max_abs_wire;
+      b.row_kinds.resize(rows);
+      b.row_scales.resize(rows);
+      for (uint32_t m = 0; m < rows; m++) {
+        b.row_kinds[m] = (m < 2u) ? mi::MI_TAP_ROW_PROBE : mi::MI_TAP_ROW_JPP_SVD;
+        b.row_scales[m] = (m < 2u) ? 1.0f : (1.0f / float(m + 1));
+      }
+      b.V_tilde.resize((size_t)rows * (size_t)site_dim);
+      for (size_t k = 0; k < b.V_tilde.size(); k++) {
+        b.V_tilde[k] = rng.next_i32_range(-(int32_t)max_abs_v, (int32_t)max_abs_v);
+      }
+      b.V_tilde[0] = (int32_t)max_abs_v;
+      b.V_tilde[b.V_tilde.size() - 1] = -(int32_t)max_abs_v;
+      b.digest = mi::mi_compute_tap_basis_digest(b);
+      return b;
+    };
+
+    auto make_tap_sparse_basis = [](uint32_t layer, uint32_t site_id, uint32_t site_dim,
+                                    const std::vector<uint32_t> &indices, uint32_t max_abs_wire) {
+      mi::MITapBasis b;
+      b.layer = layer;
+      b.site_id = site_id;
+      b.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+      b.site_dim = site_dim;
+      b.rows = (uint32_t)indices.size();
+      b.max_abs_v = 1u;
+      b.max_abs_wire = max_abs_wire;
+      b.row_kinds.assign(b.rows, mi::MI_TAP_ROW_NEURON);
+      b.row_scales.assign(b.rows, 1.0f);
+      b.indices = indices;
+      b.digest = mi::mi_compute_tap_basis_digest(b);
+      return b;
+    };
+
+    auto make_tap_wire = [](uint32_t T, uint32_t site_dim, int32_t max_w, uint64_t seed) {
+      Rng rng(seed);
+      std::vector<int32_t> w((size_t)T * (size_t)site_dim);
+      for (size_t k = 0; k < w.size(); k++) w[k] = rng.next_i32_range(-max_w, max_w);
+      w[0] = max_w;
+      w[w.size() - 1] = -max_w;
+      return w;
+    };
+
+    // (p1) Honest DENSE stacked probes + J++ roundtrip & exact claim match
+    {
+      const uint32_t d = 32u, rows = 10u;  // 2 PROBE + 8 JPP_SVD
+      const unsigned lt = 3;
+      const uint32_t T = 1u << lt;
+      const mi::MITapBasis basis =
+          make_tap_dense_basis(15u, mi::MI_SITE_RESID_ATTN_IN, d, rows, mi::MI_TAP_MAX_ABS_V, 2047u, 5001ull);
+      const std::vector<int32_t> wire = make_tap_wire(T, d, 2047, 6001ull);
+      const std::vector<int64_t> C = mi::mi_tap_compute_coords(basis, wire.data(), T);
+
+      std::string err;
+      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(basis);
+      mi::MITapBasis parsed_b;
+      const bool b_ok = mi::mi_tap_basis_parse(fplt_raw.data(), fplt_raw.size(), 32u, d, parsed_b, err);
+
+      std::vector<mi::MITapSlot> slots_in(2);
+      slots_in[0].active = true;
+      slots_in[0].T = T;
+      slots_in[0].t_start = 0;
+      slots_in[0].t_end = T;
+      slots_in[0].basis = parsed_b;
+      slots_in[0].C = C;
+      slots_in[0].C_digest = mi::mi_compute_tap_coords_digest(C);
+      const std::vector<u8> fplc_raw = mi::mi_tap_coords_serialize(slots_in);
+      std::vector<mi::MITapCoordsSlot> parsed_c;
+      const bool c_ok = mi::mi_tap_coords_parse(fplc_raw.data(), fplc_raw.size(), 2u, 32u, T, parsed_c, err);
+      std::vector<mi::MITapSlot> attached;
+      const bool att_ok = mi::mi_tap_attach_coords({parsed_b}, parsed_c, 2u, T, attached, err);
+
+      mi::MIRequestConfig cfg;
+      cfg.enabled = false;
+      cfg.tap_slots_policy = 2;
+      cfg.tap_slots = attached;
+      std::string reqH = "tap_dense_stacked_req";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+
+      Rng ch_rng(7001ull);
+      std::vector<E> zt_msb(lt);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+
+      E gamma = E::zero(), y_pub = E::zero();
+      std::vector<E> w;
+      mi::mi_tap_build_slot_claim(bound, 0u, zt_msb, gamma, w, y_pub);
+      const E lhs = eval_jspace_lhs(wire, T, d, w, zt_msb);
+      const bool ok = b_ok && c_ok && att_ok && (parsed_b.digest == basis.digest) && (lhs == y_pub);
+      check_bool("p1_tap_dense_stacked_honest", ok);
+
+      if (!dump_path.empty()) {
+        TapTestVector tv;
+        tv.name = "p1_tap_dense_stacked_honest";
+        tv.expect_pass = true;
+        tv.repr_kind = mi::MI_TAP_REPR_DENSE;
+        tv.site_dim = d;
+        tv.lt = lt;
+        tv.rows = rows;
+        tv.max_abs_v = mi::MI_TAP_MAX_ABS_V;
+        tv.max_abs_wire = 2047u;
+        tv.slot_s = 0;
+        tv.V_tilde = basis.V_tilde;
+        tv.C = C;
+        tv.wire.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) tv.wire[t][j] = wire[(size_t)t * d + j];
+        tv.req_digest = bound.req_digest();
+        tv.zt_msb = zt_msb;
+        tv.cpp_gamma = gamma;
+        tv.cpp_rhs = y_pub;
+        tv.cpp_ok = (lhs == y_pub);
+        tv.has_binding = true;
+        tv.verifier_cfg = bound.cfg();
+        tv.verifier_binding = bound.binding_bytes();
+        dumped_tap.push_back(std::move(tv));
+      }
+    }
+
+    // (p2) Honest SPARSE_INDICES (site=1 m) + algebraic equivalence with dense indicator matrix
+    {
+      const uint32_t d = 32u;
+      const unsigned lt = 3;
+      const uint32_t T = 1u << lt;
+      const std::vector<uint32_t> sp_idx = {0u, 3u, 7u, 15u, 22u, 31u};
+      const mi::MITapBasis sp_basis = make_tap_sparse_basis(15u, mi::MI_SITE_RESID_MLP_IN, d, sp_idx, 2047u);
+      const std::vector<int32_t> wire = make_tap_wire(T, d, 2047, 6002ull);
+      const std::vector<int64_t> C = mi::mi_tap_compute_coords(sp_basis, wire.data(), T);
+
+      std::string err;
+      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(sp_basis);
+      mi::MITapBasis parsed_b;
+      const bool b_ok = mi::mi_tap_basis_parse(fplt_raw.data(), fplt_raw.size(), 32u, d, parsed_b, err);
+
+      std::vector<mi::MITapSlot> slots_in(1);
+      slots_in[0].active = true;
+      slots_in[0].T = T;
+      slots_in[0].t_start = 0;
+      slots_in[0].t_end = T;
+      slots_in[0].basis = parsed_b;
+      slots_in[0].C = C;
+      slots_in[0].C_digest = mi::mi_compute_tap_coords_digest(C);
+      const std::vector<u8> fplc_raw = mi::mi_tap_coords_serialize(slots_in);
+      std::vector<mi::MITapCoordsSlot> parsed_c;
+      const bool c_ok = mi::mi_tap_coords_parse(fplc_raw.data(), fplc_raw.size(), 1u, 32u, T, parsed_c, err);
+      std::vector<mi::MITapSlot> attached;
+      const bool att_ok = mi::mi_tap_attach_coords({parsed_b}, parsed_c, 1u, T, attached, err);
+
+      mi::MIRequestConfig cfg;
+      cfg.enabled = false;
+      cfg.tap_slots_policy = 1;
+      cfg.tap_slots = attached;
+      std::string reqH = "tap_sparse_neurons_req";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+
+      Rng ch_rng(7002ull);
+      std::vector<E> zt_msb(lt);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+
+      E gamma = E::zero(), y_pub = E::zero();
+      std::vector<E> w_sp;
+      mi::mi_tap_build_slot_claim(bound, 0u, zt_msb, gamma, w_sp, y_pub);
+      const E lhs = eval_jspace_lhs(wire, T, d, w_sp, zt_msb);
+
+      // Build equivalent dense indicator basis and confirm bit-for-bit identical folded weights
+      mi::MITapBasis eq_dense = sp_basis;
+      eq_dense.repr_kind = mi::MI_TAP_REPR_DENSE;
+      eq_dense.indices.clear();
+      eq_dense.V_tilde.assign((size_t)sp_basis.rows * (size_t)d, 0);
+      for (uint32_t m = 0; m < sp_basis.rows; m++) eq_dense.V_tilde[(size_t)m * d + sp_idx[m]] = 1;
+      const std::vector<E> w_dense = mi::mi_tap_fold_weights(eq_dense, gamma);
+      bool fold_eq = (w_sp.size() == w_dense.size());
+      for (size_t j = 0; fold_eq && j < w_sp.size(); j++) fold_eq = (w_sp[j] == w_dense[j]);
+
+      check_bool("p2_tap_sparse_honest_and_dense_equiv", b_ok && c_ok && att_ok && fold_eq && (lhs == y_pub));
+
+      if (!dump_path.empty()) {
+        TapTestVector tv;
+        tv.name = "p2_tap_sparse_honest";
+        tv.expect_pass = true;
+        tv.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+        tv.site_dim = d;
+        tv.lt = lt;
+        tv.rows = sp_basis.rows;
+        tv.max_abs_v = 1u;
+        tv.max_abs_wire = 2047u;
+        tv.slot_s = 0;
+        tv.indices = sp_idx;
+        tv.C = C;
+        tv.wire.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) tv.wire[t][j] = wire[(size_t)t * d + j];
+        tv.req_digest = bound.req_digest();
+        tv.zt_msb = zt_msb;
+        tv.cpp_gamma = gamma;
+        tv.cpp_rhs = y_pub;
+        tv.cpp_ok = (lhs == y_pub);
+        tv.has_binding = true;
+        tv.verifier_cfg = bound.cfg();
+        tv.verifier_binding = bound.binding_bytes();
+        dumped_tap.push_back(std::move(tv));
+      }
+    }
+
+    // (p3) Single-coordinate forgery C[t*, m*] + 1 rejected on both DENSE (probe & JPP row) and SPARSE
+    {
+      const uint32_t d = 16u, rows = 6u;
+      const unsigned lt = 3;
+      const uint32_t T = 1u << lt;
+      const mi::MITapBasis b_d = make_tap_dense_basis(15u, 0u, d, rows, mi::MI_TAP_MAX_ABS_V, 2047u, 5003ull);
+      const std::vector<int32_t> wire = make_tap_wire(T, d, 2047, 6003ull);
+      std::vector<int64_t> C_d = mi::mi_tap_compute_coords(b_d, wire.data(), T);
+      C_d[2 * rows + 0] += 1;  // forge PROBE row 0
+
+      mi::MIRequestConfig cfg;
+      cfg.enabled = false;
+      cfg.tap_slots_policy = 1;
+      cfg.tap_slots.resize(1);
+      cfg.tap_slots[0].active = true;
+      cfg.tap_slots[0].T = T;
+      cfg.tap_slots[0].t_start = 0;
+      cfg.tap_slots[0].t_end = T;
+      cfg.tap_slots[0].basis = b_d;
+      cfg.tap_slots[0].C = C_d;
+      cfg.tap_slots[0].C_digest = mi::mi_compute_tap_coords_digest(C_d);
+      std::string reqH = "tap_forge_dense_req";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+
+      Rng ch_rng(7003ull);
+      std::vector<E> zt_msb(lt);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+      E gamma = E::zero(), y_pub = E::zero();
+      std::vector<E> w;
+      mi::mi_tap_build_slot_claim(bound, 0u, zt_msb, gamma, w, y_pub);
+      const E lhs = eval_jspace_lhs(wire, T, d, w, zt_msb);
+
+      // Also forge SPARSE neuron row
+      const std::vector<uint32_t> sp_idx = {1u, 5u, 11u};
+      const mi::MITapBasis b_s = make_tap_sparse_basis(15u, 1u, d, sp_idx, 2047u);
+      std::vector<int64_t> C_s = mi::mi_tap_compute_coords(b_s, wire.data(), T);
+      C_s[4 * 3 + 1] -= 1;
+      mi::MIRequestConfig cfg_s;
+      cfg_s.enabled = false;
+      cfg_s.tap_slots_policy = 1;
+      cfg_s.tap_slots.resize(1);
+      cfg_s.tap_slots[0].active = true;
+      cfg_s.tap_slots[0].T = T;
+      cfg_s.tap_slots[0].t_start = 0;
+      cfg_s.tap_slots[0].t_end = T;
+      cfg_s.tap_slots[0].basis = b_s;
+      cfg_s.tap_slots[0].C = C_s;
+      cfg_s.tap_slots[0].C_digest = mi::mi_compute_tap_coords_digest(C_s);
+      std::string reqH_s = "tap_forge_sparse_req";
+      const mi::BoundMIRequest bound_s = mi::bind_mi_request(cfg_s, reqH_s);
+      E gamma_s = E::zero(), y_pub_s = E::zero();
+      std::vector<E> w_s;
+      mi::mi_tap_build_slot_claim(bound_s, 0u, zt_msb, gamma_s, w_s, y_pub_s);
+      const E lhs_s = eval_jspace_lhs(wire, T, d, w_s, zt_msb);
+
+      check_bool("p3_tap_single_coord_forgery_rejected", (lhs != y_pub) && (lhs_s != y_pub_s));
+
+      if (!dump_path.empty()) {
+        TapTestVector tv;
+        tv.name = "p3_tap_dense_forgery_plus1_reject";
+        tv.expect_pass = false;
+        tv.repr_kind = mi::MI_TAP_REPR_DENSE;
+        tv.site_dim = d;
+        tv.lt = lt;
+        tv.rows = rows;
+        tv.max_abs_v = mi::MI_TAP_MAX_ABS_V;
+        tv.max_abs_wire = 2047u;
+        tv.slot_s = 0;
+        tv.V_tilde = b_d.V_tilde;
+        tv.C = C_d;
+        tv.wire.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) tv.wire[t][j] = wire[(size_t)t * d + j];
+        tv.req_digest = bound.req_digest();
+        tv.zt_msb = zt_msb;
+        tv.cpp_gamma = gamma;
+        tv.cpp_rhs = y_pub;
+        tv.cpp_ok = (lhs == y_pub);
+        dumped_tap.push_back(std::move(tv));
+      }
+    }
+
+    // (p4) SPARSE_INDICES adversarial: duplicate, unsorted, out-of-bounds, max_abs_v != 1
+    {
+      const uint32_t d = 16u;
+      const mi::MITapBasis good = make_tap_sparse_basis(15u, 1u, d, {1u, 4u, 9u, 15u}, 2047u);
+      const std::vector<u8> raw = mi::mi_tap_basis_serialize(good);
+      const size_t idx_off = 36 + 4 + 16;  // header(36) + row_kinds(4) + row_scales(16)
+      mi::MITapBasis out_b;
+      std::string err;
+
+      // Duplicate index: [1, 4, 4, 15]
+      std::vector<u8> dup = raw;
+      const uint32_t four = 4u;
+      std::memcpy(dup.data() + idx_off + 8, &four, 4);
+      const bool rej_dup = !mi::mi_tap_basis_parse(dup.data(), dup.size(), 32u, d, out_b, err);
+
+      // Unsorted index: [1, 9, 4, 15]
+      std::vector<u8> uns = raw;
+      const uint32_t nine = 9u;
+      std::memcpy(uns.data() + idx_off + 4, &nine, 4);
+      std::memcpy(uns.data() + idx_off + 8, &four, 4);
+      const bool rej_uns = !mi::mi_tap_basis_parse(uns.data(), uns.size(), 32u, d, out_b, err);
+
+      // Out-of-bounds index: [1, 4, 9, d]
+      std::vector<u8> oob = raw;
+      std::memcpy(oob.data() + idx_off + 12, &d, 4);
+      const bool rej_oob = !mi::mi_tap_basis_parse(oob.data(), oob.size(), 32u, d, out_b, err);
+
+      // max_abs_v == 2 (must be 1 for SPARSE_INDICES)
+      std::vector<u8> mv2 = raw;
+      const uint32_t two = 2u;
+      std::memcpy(mv2.data() + 28, &two, 4);
+      const bool rej_mv = !mi::mi_tap_basis_parse(mv2.data(), mv2.size(), 32u, d, out_b, err);
+
+      check_bool("p4_tap_sparse_adversarial_rejected", rej_dup && rej_uns && rej_oob && rej_mv);
+    }
+
+    // (p5) site_id resolution & invalid site_id checks
+    {
+      mi::MITapSiteInfo info;
+      std::string err;
+      const bool ok_a = mi::mi_resolve_site(mi::MI_SITE_RESID_ATTN_IN, 4096u, 14336u, true, info, err) &&
+                        info.wired_in_g && info.site_dim == 4096u && info.default_max_abs_wire == 2047u;
+      const bool ok_m = mi::mi_resolve_site(mi::MI_SITE_RESID_MLP_IN, 4096u, 14336u, true, info, err) &&
+                        info.wired_in_g && info.site_dim == 4096u && info.default_max_abs_wire == 2047u;
+      const bool ok_o = mi::mi_resolve_site(mi::MI_SITE_ATTN_OUT, 4096u, 14336u, true, info, err) &&
+                        info.wired_in_g && info.site_dim == 4096u && info.default_max_abs_wire == 2047u;
+      const bool ok_s = mi::mi_resolve_site(mi::MI_SITE_MLP_GATE_SILU, 4096u, 14336u, true, info, err) &&
+                        !info.wired_in_g && info.site_dim == 14336u && info.default_max_abs_wire == 4095u;
+      const bool ok_u = mi::mi_resolve_site(mi::MI_SITE_MLP_UP, 4096u, 14336u, true, info, err) &&
+                        !info.wired_in_g && info.site_dim == 14336u && info.default_max_abs_wire == 4095u;
+      const bool rej_5 = !mi::mi_resolve_site(5u, 4096u, 14336u, true, info, err);
+
+      // Invalid site_id in FPLT binary rejected
+      const mi::MITapBasis good = make_tap_dense_basis(10u, 0u, 16u, 2u, 4095u, 2047u, 5005ull);
+      std::vector<u8> bad_site = mi::mi_tap_basis_serialize(good);
+      const uint32_t s99 = 99u;
+      std::memcpy(bad_site.data() + 12, &s99, 4);
+      mi::MITapBasis out_b;
+      const bool rej_fplt_site = !mi::mi_tap_basis_parse(bad_site.data(), bad_site.size(), 32u, 16u, out_b, err);
+
+      check_bool("p5_tap_site_id_resolution_and_reject", ok_a && ok_m && ok_o && ok_s && ok_u && rej_5 && rej_fplt_site);
+    }
+
+    // (p6) Signed INT64_MIN, B_max + 1, -(B_max + 1) in FPLC; INT32_MIN & max_abs_v + 1 in FPLT
+    {
+      const uint32_t d = 16u, rows = 2u, T = 8u;
+      const mi::MITapBasis b = make_tap_dense_basis(15u, 0u, d, rows, mi::MI_TAP_MAX_ABS_V, 2047u, 5006ull);
+      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(b);
+      mi::MITapBasis out_b;
+      std::string err;
+
+      // INT32_MIN in FPLT
+      std::vector<u8> bad_i32 = fplt_raw;
+      const int32_t i32min = std::numeric_limits<int32_t>::min();
+      std::memcpy(bad_i32.data() + 36 + rows + 4 * rows, &i32min, 4);
+      const bool rej_i32min = !mi::mi_tap_basis_parse(bad_i32.data(), bad_i32.size(), 32u, d, out_b, err);
+
+      // B_max + 1, -(B_max + 1), INT64_MIN in FPLC
+      const int64_t b_max = (int64_t)mi::mi_tap_bmax(d, mi::MI_TAP_MAX_ABS_V, 2047u);
+      auto test_fplc_val = [&](int64_t val) -> bool {
+        std::vector<mi::MITapSlot> sl(1);
+        sl[0].active = true;
+        sl[0].T = T;
+        sl[0].t_start = 0;
+        sl[0].t_end = T;
+        sl[0].basis = b;
+        sl[0].C.assign((size_t)T * rows, 0);
+        sl[0].C[0] = val;
+        const std::vector<u8> raw = mi::mi_tap_coords_serialize(sl);
+        std::vector<mi::MITapCoordsSlot> out_c;
+        return !mi::mi_tap_coords_parse(raw.data(), raw.size(), 1u, 32u, T, out_c, err);
+      };
+      const bool rej_pos = test_fplc_val(b_max + 1);
+      const bool rej_neg = test_fplc_val(-(b_max + 1));
+      const bool rej_i64min = test_fplc_val(std::numeric_limits<int64_t>::min());
+
+      check_bool("p6_tap_int_min_and_bmax_plus1_rejected", rej_i32min && rej_pos && rej_neg && rej_i64min);
+    }
+
+    // (p7) Parameter boundary guards: site_dim=32768/32769, R=0/1024/1025, T=1/4096/4097, max_v/max_w=32767/32768
+    {
+      std::string err;
+      const bool ok_70b = mi::mi_tap_check_no_overflow(32768u, 4096u, 1024u, 32767u, 4095u, err);
+      const bool ok_max_box = mi::mi_tap_check_no_overflow(32768u, 4096u, 1024u, 32767u, 32767u, err);  // < 2^45 < 2^48
+      const bool rej_dim0 = !mi::mi_tap_check_no_overflow(0u, 256u, 128u, 32767u, 2047u, err);
+      const bool rej_dim32769 = !mi::mi_tap_check_no_overflow(32769u, 256u, 128u, 32767u, 2047u, err);
+      const bool rej_r0 = !mi::mi_tap_check_no_overflow(4096u, 256u, 0u, 32767u, 2047u, err);
+      const bool rej_r1025 = !mi::mi_tap_check_no_overflow(4096u, 256u, 1025u, 32767u, 2047u, err);
+      const bool rej_t1 = !mi::mi_tap_check_no_overflow(4096u, 1u, 128u, 32767u, 2047u, err);
+      const bool rej_t4097 = !mi::mi_tap_check_no_overflow(4096u, 4097u, 128u, 32767u, 2047u, err);
+      const bool rej_v32768 = !mi::mi_tap_check_no_overflow(4096u, 256u, 128u, 32768u, 2047u, err);
+      const bool rej_w32768 = !mi::mi_tap_check_no_overflow(4096u, 256u, 128u, 32767u, 32768u, err);
+      check_bool("p7_tap_param_boundary_guards",
+                 ok_70b && ok_max_box && rej_dim0 && rej_dim32769 && rej_r0 && rej_r1025 && rej_t1 && rej_t4097 &&
+                     rej_v32768 && rej_w32768);
+    }
+
+    // (p8) Dirty inactive slot, mismatched basis_digest, bad t_start/t_end, truncated & trailing bytes
+    {
+      const uint32_t d = 16u, rows = 3u, T = 8u;
+      const mi::MITapBasis b = make_tap_dense_basis(15u, 0u, d, rows, 4095u, 2047u, 5008ull);
+      const std::vector<int32_t> wire = make_tap_wire(T, d, 2047, 6008ull);
+      const std::vector<int64_t> C = mi::mi_tap_compute_coords(b, wire.data(), T);
+      std::vector<mi::MITapSlot> sl(2);
+      sl[0].active = true;
+      sl[0].T = T;
+      sl[0].t_start = 0;
+      sl[0].t_end = T;
+      sl[0].basis = b;
+      sl[0].C = C;
+      sl[0].C_digest = mi::mi_compute_tap_coords_digest(C);
+      const std::vector<u8> raw = mi::mi_tap_coords_serialize(sl);
+      std::vector<mi::MITapCoordsSlot> out_c;
+      std::string err;
+
+      // Dirty inactive slot 1
+      std::vector<u8> dirty = raw;
+      dirty.back() = 1;
+      const bool rej_dirty = !mi::mi_tap_coords_parse(dirty.data(), dirty.size(), 2u, 32u, T, out_c, err);
+
+      // Non-zero t_start
+      std::vector<u8> bad_ts = raw;
+      const uint32_t one = 1u;
+      std::memcpy(bad_ts.data() + 12 + 28, &one, 4);
+      const bool rej_ts = !mi::mi_tap_coords_parse(bad_ts.data(), bad_ts.size(), 2u, 32u, T, out_c, err);
+
+      // Mismatched basis_digest caught by attach
+      std::vector<u8> bad_bd = raw;
+      bad_bd[12 + 44] ^= 0xFF;
+      const bool parse_bd = mi::mi_tap_coords_parse(bad_bd.data(), bad_bd.size(), 2u, 32u, T, out_c, err);
+      std::vector<mi::MITapSlot> att;
+      const bool rej_bd = parse_bd && !mi::mi_tap_attach_coords({b}, out_c, 2u, T, att, err);
+
+      // Trailing byte
+      std::vector<u8> trail = raw;
+      trail.push_back(0);
+      const bool rej_trail = !mi::mi_tap_coords_parse(trail.data(), trail.size(), 2u, 32u, T, out_c, err);
+
+      check_bool("p8_tap_dirty_inactive_and_tamper_rejected", rej_dirty && rej_ts && rej_bd && rej_trail);
+    }
+
+    // (p9) Directory & 20GB sparse-file DoS cap rejected cleanly before allocation
+    {
+      mi::MITapBasis out_b;
+      std::vector<mi::MITapCoordsSlot> out_c;
+      std::string err;
+      const bool rej_dir_b = !mi::mi_tap_basis_read("/tmp", 32u, 4096u, out_b, err);
+      const bool rej_dir_c = !mi::mi_tap_coords_read("/tmp", 2u, 32u, 256u, out_c, err);
+
+      std::string sparse_path = "/tmp/mi_tap_dos_20gb_test_" + std::to_string((long)getpid()) + ".bin";
+      bool rej_20gb_b = false, rej_20gb_c = false;
+      const int fd = ::open(sparse_path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+      if (fd >= 0) {
+        if (::ftruncate(fd, (off_t)(20ull << 30)) == 0) {
+          ::close(fd);
+          rej_20gb_b = !mi::mi_tap_basis_read(sparse_path, 32u, 4096u, out_b, err);
+          rej_20gb_c = !mi::mi_tap_coords_read(sparse_path, 2u, 32u, 256u, out_c, err);
+        } else {
+          ::close(fd);
+        }
+        ::unlink(sparse_path.c_str());
+      }
+      check_bool("p9_tap_dir_and_20gb_dos_cap_rejected", rej_dir_b && rej_dir_c && rej_20gb_b && rej_20gb_c);
+    }
+
+    // (p10) Domain separation (mi_bank vs mi_jspace vs mi_linear_tap vs combined) + gamma domain separation
+    {
+      const uint32_t d = 16u, rows = 4u, T = 8u;
+      const unsigned lt = 3;
+      const mi::MITapBasis b_t = make_tap_dense_basis(15u, 0u, d, rows, mi::MI_TAP_MAX_ABS_V, 2047u, 5010ull);
+      const std::vector<int32_t> wire = make_tap_wire(T, d, 2047, 6010ull);
+      const std::vector<int64_t> C_t = mi::mi_tap_compute_coords(b_t, wire.data(), T);
+
+      auto cfg_bank = make_bank_cfg(4, true);
+      cfg_bank.slots[0].active = true;
+      cfg_bank.slots[0].check_max = true;
+      cfg_bank.slots[0].tau_max = 5000;
+      cfg_bank.slots[0].dir = make_dir(10, std::vector<int32_t>(d, 3));
+      cfg_bank.tap_slots_policy = 0;
+
+      mi::MIRequestConfig cfg_tap;
+      cfg_tap.enabled = false;
+      cfg_tap.tap_slots_policy = 2;
+      cfg_tap.tap_slots.resize(2);
+      cfg_tap.tap_slots[0].active = true;
+      cfg_tap.tap_slots[0].T = T;
+      cfg_tap.tap_slots[0].t_start = 0;
+      cfg_tap.tap_slots[0].t_end = T;
+      cfg_tap.tap_slots[0].basis = b_t;
+      cfg_tap.tap_slots[0].C = C_t;
+      cfg_tap.tap_slots[0].C_digest = mi::mi_compute_tap_coords_digest(C_t);
+
+      mi::MIRequestConfig cfg_comb = cfg_bank;
+      cfg_comb.tap_slots_policy = 2;
+      cfg_comb.tap_slots = cfg_tap.tap_slots;
+
+      std::string rb = "tap_dom_prefix", rt = "tap_dom_prefix", rc = "tap_dom_prefix";
+      const mi::BoundMIRequest bb = mi::bind_mi_request(cfg_bank, rb);
+      const mi::BoundMIRequest bt = mi::bind_mi_request(cfg_tap, rt);
+      const mi::BoundMIRequest bc = mi::bind_mi_request(cfg_comb, rc);
+
+      const bool lens_ok = (bb.binding_bytes().size() == 56u * 4u) &&
+                           (bt.binding_bytes().size() == 12u + 108u * 2u) &&
+                           (bc.binding_bytes().size() == 56u * 4u + 12u + 108u * 2u);
+      const bool dig_sep = (bb.req_digest() != bt.req_digest()) && (bb.req_digest() != bc.req_digest()) &&
+                           (bt.req_digest() != bc.req_digest());
+      const E g_tap = mi::mi_derive_tap_gamma(bc.req_digest(), 0u);
+      const E g_js = mi::mi_derive_jspace_gamma(bc.req_digest(), 0u);
+      const E g_tap1 = mi::mi_derive_tap_gamma(bc.req_digest(), 1u);
+      const bool gamma_sep = (g_tap != g_js) && (g_tap != g_tap1);
+
+      check_bool("p10_tap_domain_sep_and_gamma_sep", lens_ok && dig_sep && gamma_sep);
+
+      if (!dump_path.empty()) {
+        Rng ch_rng(7010ull);
+        std::vector<E> zt_msb(lt);
+        for (unsigned q = 0; q < lt; q++) zt_msb[q] = ch_rng.next_E();
+        E gamma = E::zero(), y_pub = E::zero();
+        std::vector<E> w;
+        mi::mi_tap_build_slot_claim(bc, 0u, zt_msb, gamma, w, y_pub);
+        const E lhs = eval_jspace_lhs(wire, T, d, w, zt_msb);
+
+        TapTestVector tv;
+        tv.name = "p10_combined_bank4_tap2_honest";
+        tv.expect_pass = true;
+        tv.repr_kind = mi::MI_TAP_REPR_DENSE;
+        tv.site_dim = d;
+        tv.lt = lt;
+        tv.rows = rows;
+        tv.max_abs_v = mi::MI_TAP_MAX_ABS_V;
+        tv.max_abs_wire = 2047u;
+        tv.slot_s = 0;
+        tv.V_tilde = b_t.V_tilde;
+        tv.C = C_t;
+        tv.wire.resize(T, std::vector<int32_t>(d));
+        for (uint32_t t = 0; t < T; t++)
+          for (uint32_t j = 0; j < d; j++) tv.wire[t][j] = wire[(size_t)t * d + j];
+        tv.req_digest = bc.req_digest();
+        tv.zt_msb = zt_msb;
+        tv.cpp_gamma = gamma;
+        tv.cpp_rhs = y_pub;
+        tv.cpp_ok = (lhs == y_pub);
+        tv.has_binding = true;
+        tv.verifier_cfg = bc.cfg();
+        tv.verifier_binding = bc.binding_bytes();
+        dumped_tap.push_back(std::move(tv));
+      }
+    }
+
+    // (p11) Real packaged .tapbasis files on disk parse cleanly in C++
+    {
+      const std::string taps_dir = "/home/cjams/llama3-8b-run/taps";
+      struct ExpectFile {
+        const char *name;
+        uint32_t layer;
+        uint32_t site_id;
+        uint32_t repr_kind;
+        uint32_t rows;
+      };
+      const ExpectFile files[] = {
+          {"tap_L4_eval_awareness.tapbasis", 4u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L10_deception.tapbasis", 10u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L13_srh.tapbasis", 13u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L15_stacked.tapbasis", 15u, 0u, mi::MI_TAP_REPR_DENSE, 130u},
+          {"tap_L20_jpp.tapbasis", 20u, 0u, mi::MI_TAP_REPR_DENSE, 128u},
+          {"tap_L15_sparse_neurons.tapbasis", 15u, 1u, mi::MI_TAP_REPR_SPARSE_INDICES, 32u},
+      };
+      bool all_ok = true;
+      for (const auto &ef : files) {
+        const std::string p = taps_dir + "/" + ef.name;
+        if (::access(p.c_str(), R_OK) != 0) continue;
+        mi::MITapBasis b;
+        std::string err;
+        if (!mi::mi_tap_basis_read(p, 32u, 4096u, b, err) || b.layer != ef.layer || b.site_id != ef.site_id ||
+            b.repr_kind != ef.repr_kind || b.rows != ef.rows) {
+          fprintf(stderr, "p11 failed on %s: %s\n", ef.name, err.c_str());
+          all_ok = false;
+        }
+      }
+      check_bool("p11_packaged_tapbasis_files_parse_cpp", all_ok);
+    }
+
+    // (p12) Site 2 (attn_out "o") uses model_dq (H * dh) rather than model_d when dq != d
+    {
+      bool ok = true;
+      std::string err;
+      mi::MITapSiteInfo info;
+      // Case A: dq > d (e.g. Qwen3-0.6B: d=1024, H=16, dh=128 => dq=2048)
+      if (!mi::mi_resolve_site(mi::MI_SITE_ATTN_OUT, 1024u, 3072u, true, info, err, 2048u) ||
+          info.site_dim != 2048u || !info.wired_in_g) {
+        ok = false;
+      }
+      // Site 0/1 still use model_d == 1024 even when model_dq == 2048
+      if (!mi::mi_resolve_site(mi::MI_SITE_RESID_ATTN_IN, 1024u, 3072u, true, info, err, 2048u) ||
+          info.site_dim != 1024u) {
+        ok = false;
+      }
+      // Case B: dq < d (e.g. Gemma-2-2B: d=2304, H=8, dh=256 => dq=2048)
+      if (!mi::mi_resolve_site(mi::MI_SITE_ATTN_OUT, 2304u, 9216u, true, info, err, 2048u) ||
+          info.site_dim != 2048u || !info.wired_in_g) {
+        ok = false;
+      }
+      // Basis with site_dim == dq (2048) round-trips & matches sinfo; basis with site_dim == d (2304) mismatches sinfo.site_dim
+      mi::MITapBasis b_dq, b_dq_parsed, b_d, b_d_parsed;
+      b_dq.layer = 0; b_dq.site_id = mi::MI_SITE_ATTN_OUT; b_dq.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+      b_dq.site_dim = 2048u; b_dq.rows = 2u; b_dq.max_abs_v = 1u; b_dq.max_abs_wire = 2047u;
+      b_dq.row_kinds = {mi::MI_TAP_ROW_NEURON, mi::MI_TAP_ROW_NEURON};
+      b_dq.row_scales = {1.0f, 1.0f};
+      b_dq.indices = {0u, 2047u};
+      const auto raw_dq = mi::mi_tap_basis_serialize(b_dq);
+      if (!mi::mi_tap_basis_parse(raw_dq.data(), raw_dq.size(), 32u, info.site_dim, b_dq_parsed, err) ||
+          b_dq_parsed.site_dim != info.site_dim) ok = false;
+
+      b_d = b_dq;
+      b_d.site_dim = 2304u;
+      b_d.indices = {0u, 2303u};
+      const auto raw_d = mi::mi_tap_basis_serialize(b_d);
+      if (mi::mi_tap_basis_parse(raw_d.data(), raw_d.size(), 32u, info.site_dim, b_d_parsed, err)) ok = false;
+
+      // Default model_dq == 0 falls back to model_d (Llama-3-8B: d == dq == 4096)
+      if (!mi::mi_resolve_site(mi::MI_SITE_ATTN_OUT, 4096u, 14336u, true, info, err) ||
+          info.site_dim != 4096u) {
+        ok = false;
+      }
+      check_bool("p12_tap_site2_dq_ne_d", ok);
+    }
+  }
+
   if (!dump_path.empty()) {
-    write_vectors_json(dump_path, dumped, dumped_jspace);
-    printf("Dumped %zu MI_BANK + %zu MI_JSPACE test vectors to %s\n",
-           dumped.size(), dumped_jspace.size(), dump_path.c_str());
+    write_vectors_json(dump_path, dumped, dumped_jspace, dumped_tap);
+    printf("Dumped %zu MI_BANK + %zu MI_JSPACE + %zu MI_LINEAR_TAP test vectors to %s\n",
+           dumped.size(), dumped_jspace.size(), dumped_tap.size(), dump_path.c_str());
   }
 
   printf("mi_soundness_test: %d/%d passed (%d failed)\n", passed, passed + failed, failed);
