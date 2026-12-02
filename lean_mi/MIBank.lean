@@ -6,4 +6,5 @@ import MIBank.CrossLink
 import MIBank.Completeness
 import MIBank.GoldilocksField
 import MIBank.JSpace
+import MIBank.LinearTap
 import MIBank.AxiomAudit

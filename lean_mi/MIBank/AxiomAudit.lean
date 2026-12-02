@@ -6,6 +6,7 @@ import MIBank.CrossLink
 import MIBank.Completeness
 import MIBank.GoldilocksField
 import MIBank.JSpace
+import MIBank.LinearTap
 
 /-!
 # Axiom Audit & Llama-3-8B Non-Vacuity Witnesses
@@ -341,6 +342,249 @@ example :
   exact ⟨rfl, rfl, rfl, rfl,
     Nat.le_trans (Nat.le_of_eq (countFieldPred_congr_dec _ _ _)) hbat⟩
 
+/-! ### Non-Vacuity Examples for `MI_LINEAR_TAP` (Multi-Model, Stacked Mixed-Row & Aeneas Spec) -/
+
+/-- Helper wire tensor bounded by `wMax`: `wire(t, 0) = wMax` and `0` elsewhere. -/
+def tapUnitWire (wMax : Int) : Nat → Nat → Int := fun _ j => if j = 0 then wMax else 0
+
+/-- Helper dense basis tensor bounded by `vMax`: `V(m, 0) = vMax` and `0` elsewhere. -/
+def tapUnitBasis (vMax : Int) : Nat → Nat → Int := fun _ j => if j = 0 then vMax else 0
+
+/-- Helper `Fin`-indexed dense basis tensor bounded by `vMax`. -/
+def tapUnitFinBasis {R D : Nat} (vMax : Int) : Fin R → Fin D → Int :=
+  fun _ j => if j.val = 0 then vMax else 0
+
+/-- Helper lemma: inner product of `tapUnitBasis vMax` with `tapUnitWire wMax` over any `D ≥ 1`
+    equals `vMax * wMax`. -/
+private theorem tapCoordTrueDense_unit (D : Nat) (hD : 1 ≤ D) (vMax wMax : Int) (t m : Nat) :
+    tapCoordTrueDense D (tapUnitBasis vMax) (tapUnitWire wMax) t m = vMax * wMax := by
+  unfold tapCoordTrueDense
+  have hsplit : D = 1 + (D - 1) := by omega
+  rw [hsplit, sumInt_split]
+  have hrest : sumInt (fun i => tapUnitBasis vMax m (1 + i) * tapUnitWire wMax t (1 + i)) (D - 1) = 0 := by
+    have hcongr :
+        sumInt (fun i => tapUnitBasis vMax m (1 + i) * tapUnitWire wMax t (1 + i)) (D - 1) =
+        sumInt (fun _ => (0 : Int)) (D - 1) := by
+      apply sumInt_congr
+      intro i _
+      unfold tapUnitBasis tapUnitWire
+      simp
+    rw [hcongr, sumInt_const]
+    simp
+  rw [hrest]
+  simp [sumInt, tapUnitBasis, tapUnitWire]
+
+/-- Helper lemma: `tapFinCoordTrue` of `tapUnitFinBasis vMax` with `tapUnitWire wMax` over any `D ≥ 1`
+    equals `vMax * wMax`. -/
+private theorem tapFinCoordTrue_unit {R D : Nat} (hD : 1 ≤ D) (vMax wMax : Int)
+    (m : Fin R) (t : Nat) :
+    tapFinCoordTrue (tapUnitFinBasis (R := R) (D := D) vMax m) (tapUnitWire wMax) t = vMax * wMax := by
+  unfold tapFinCoordTrue
+  have hsplit : D = 1 + (D - 1) := by omega
+  have hcongr :
+      sumInt (fun j => (if hj : j < D then tapUnitFinBasis (R := R) (D := D) vMax m ⟨j, hj⟩ else 0) *
+        tapUnitWire wMax t j) D =
+      sumInt (fun j => tapUnitBasis vMax m.val j * tapUnitWire wMax t j) D := by
+    apply sumInt_congr
+    intro j hj
+    simp only [hj, ↓reduceDIte, tapUnitFinBasis, tapUnitBasis]
+  rw [hcongr]
+  exact tapCoordTrueDense_unit D hD vMax wMax t m.val
+
+/-- Example 10 (Llama-3-8B Stacked L15 Tap — `site_dim = 4096, R = 130 = 2 probes + 128 J++ SVD,
+    S_v = 32767, max_abs_wire = 2047, lt = 8, T = 256`):
+    Instantiates `tapCheckBounds`, honest stacked completeness, AND a single `+1` forgery
+    in probe row `0` triggering `≤ 137 * (p^3)^8` out of `(p^3)^9` (`137 * 2^184 < p^3`)! -/
+example :
+    let params : TapSlotParams :=
+      { siteDim := 4096, seqLen := 256, rows := 130,
+        maxAbsV := 32767, maxAbsWire := 2047, reprKind := .dense }
+    let V_probe := tapUnitFinBasis (R := 2) (D := 4096) 32767
+    let V_jpp := tapUnitFinBasis (R := 128) (D := 4096) 32767
+    let idx_none : Fin 0 → Fin 4096 := Fin.elim0
+    let wire := tapUnitWire 2047
+    let C_probe_forged : Nat → Fin 2 → Int := fun t m =>
+      if t = 0 ∧ m.val = 0 then 32767 * 2047 + 1 else 32767 * 2047
+    let C_jpp_honest : Nat → Fin 128 → Int := fun _ _ => 32767 * 2047
+    let C_none : Nat → Fin 0 → Int := fun _ m => Fin.elim0 m
+    let V_stack := tapStackMatrixNat V_probe V_jpp idx_none
+    let C_stack := tapStackCoords C_probe_forged C_jpp_honest C_none
+    tapCheckBounds params = true ∧
+    countPairPredGammaFirst 8 (fun γ z =>
+      tapLhsDenseInt 8 4096 (2 + 128 + 0) V_stack wire γ z =
+      tapRhsInt 8 (2 + 128 + 0) C_stack γ z) ≤ 137 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    countPairPredZFirst 8 (fun γ z =>
+      tapLhsDenseInt 8 4096 (2 + 128 + 0) V_stack wire γ z =
+      tapRhsInt 8 (2 + 128 + 0) C_stack γ z) ≤ 137 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    137 * 2 ^ 184 < GOLDILOCKS_P ^ 3 := by
+  have hsnd := tap_stack_soundness_GoldilocksE 8 4096 2 128 0 32767 2047
+    (tapUnitFinBasis 32767) (tapUnitFinBasis 32767) Fin.elim0 (tapUnitWire 2047)
+    (fun t m => if t = 0 ∧ m.val = 0 then 32767 * 2047 + 1 else 32767 * 2047)
+    (fun _ _ => 32767 * 2047) (fun _ m => Fin.elim0 m)
+    (by decide) tap_llama3_8b_stacked_L15_params.2.2.1
+    (fun _ j => by unfold tapUnitFinBasis; split <;> decide)
+    (fun _ j => by unfold tapUnitFinBasis; split <;> decide)
+    (fun _ j _ => by unfold tapUnitWire; split <;> decide)
+    (fun t m => by dsimp only; split <;> decide)
+    (fun _ _ => by dsimp only; decide)
+    (fun _ m => Fin.elim0 m)
+    (Or.inl ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      rw [tapFinCoordTrue_unit (by decide)]
+      decide⟩)
+  exact ⟨by decide, hsnd.1, hsnd.2, tap_llama3_8b_stacked_L15_params.2.2.2.2.2⟩
+
+/-- Concrete strictly increasing 64-neuron index map for Goodfire MLP sparse tap (`site_dim = 14336`). -/
+def goodfireSparseIdx : Fin 64 → Fin 14336 :=
+  fun m => ⟨m.val * 200, by have := m.isLt; omega⟩
+
+/-- Example 11 (Llama-3-8B Goodfire MLP Sparse Neuron Tap — Future / Not Wired at `zt_g`,
+    `site_dim = 14336, R = 64, S_v = 1, max_abs_wire = 4095, lt = 8, T = 256`):
+    Model-agnostic capacity witness (MLP sites 3/4 have `TapSiteId.wiredInG = false` and are
+    currently refused by `cp_prove`/`cp_verify`). Instantiates `tapCheckBounds`,
+    `SPARSE_INDICES` honest completeness, AND a single `+1` forgery on neuron `0` triggering
+    `≤ 71 * (p^3)^8` out of `(p^3)^9` (`71 * 2^185 < p^3`)! -/
+example :
+    let params : TapSlotParams :=
+      { siteDim := 14336, seqLen := 256, rows := 64,
+        maxAbsV := 1, maxAbsWire := 4095, reprKind := .sparseIndices }
+    let wire := tapUnitWire 4095
+    let C_forged : Nat → Nat → Int := fun t m =>
+      if t = 0 ∧ m = 0 then 4096 else if m = 0 then 4095 else 0
+    tapCheckBounds params = true ∧
+    (∀ (γ : GoldilocksE) (z : Fin 8 → GoldilocksE),
+      tapLhsSparseInt 8 14336 64 goodfireSparseIdx wire γ z =
+      tapRhsInt 8 64 (fun t m => if hm : m < 64 then tapCoordTrueSparse goodfireSparseIdx wire t ⟨m, hm⟩ else 0) γ z) ∧
+    countPairPredGammaFirst 8 (fun γ z =>
+      tapLhsSparseInt 8 14336 64 goodfireSparseIdx wire γ z =
+      tapRhsInt 8 64 C_forged γ z) ≤ 71 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    countPairPredZFirst 8 (fun γ z =>
+      tapLhsSparseInt 8 14336 64 goodfireSparseIdx wire γ z =
+      tapRhsInt 8 64 C_forged γ z) ≤ 71 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    71 * 2 ^ 185 < GOLDILOCKS_P ^ 3 := by
+  have hw : ∀ t : Fin (2 ^ 8), ∀ j, j < 14336 →
+      -(4095 : Int) ≤ tapUnitWire 4095 t.val j ∧ tapUnitWire 4095 t.val j ≤ (4095 : Int) :=
+    fun _ j _ => by unfold tapUnitWire; split <;> decide
+  have hcomp := (tap_sparse_honest_completeness 8 14336 64 4095 goodfireSparseIdx (tapUnitWire 4095) hw).2
+  have hsnd := tap_sparse_soundness_GoldilocksE 8 14336 64 4095
+    goodfireSparseIdx (tapUnitWire 4095)
+    (fun t m => if t = 0 ∧ m = 0 then 4096 else if m = 0 then 4095 else 0)
+    tap_llama3_8b_goodfire_mlp_sparse_params.2.2.1 hw
+    (fun t m => by dsimp only; split <;> (try split) <;> decide)
+    ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      unfold tapCoordTrueSparse goodfireSparseIdx tapUnitWire
+      decide⟩
+  exact ⟨by decide, hcomp, hsnd.1, hsnd.2, tap_llama3_8b_goodfire_mlp_sparse_params.2.2.2.2.2⟩
+
+/-- Example 12 (70B-Class Future Model MLP Dense Tap — Future / Not Wired at `zt_g`,
+    `site_dim = 32768, R = 1024, S_v = 32767, max_abs_wire = 4095, lt = 12, T = 4096`):
+    Model-agnostic capacity witness (MLP sites 3/4 have `TapSiteId.wiredInG = false` and are
+    currently refused by `cp_prove`/`cp_verify`). Proves `tapCheckBounds = true`,
+    `2 * B_max < GOLDILOCKS_P`, `1035 * 2^181 < p^3`, AND instantiates a single `+1` forgery
+    over concrete `GoldilocksE` with `≤ 1035 * (p^3)^12` cheating pairs out of `(p^3)^13`! -/
+example :
+    let params : TapSlotParams :=
+      { siteDim := 32768, seqLen := 4096, rows := 1024,
+        maxAbsV := 32767, maxAbsWire := 4095, reprKind := .dense }
+    let V := tapUnitBasis 32767
+    let wire := tapUnitWire 4095
+    let C_forged : Nat → Nat → Int := fun t m =>
+      if t = 0 ∧ m = 0 then 32767 * 4095 + 1 else 32767 * 4095
+    tapCheckBounds params = true ∧
+    2 * tapBMax 32768 32767 4095 < GOLDILOCKS_P ∧
+    countPairPredGammaFirst 12 (fun γ z =>
+      tapLhsDenseInt 12 32768 1024 V wire γ z = tapRhsInt 12 1024 C_forged γ z) ≤
+      1035 * (GOLDILOCKS_P ^ 3) ^ 12 ∧
+    countPairPredZFirst 12 (fun γ z =>
+      tapLhsDenseInt 12 32768 1024 V wire γ z = tapRhsInt 12 1024 C_forged γ z) ≤
+      1035 * (GOLDILOCKS_P ^ 3) ^ 12 ∧
+    1035 * 2 ^ 181 < GOLDILOCKS_P ^ 3 := by
+  have hsnd := tap_dense_soundness_GoldilocksE 12 32768 1024 32767 4095
+    (tapUnitBasis 32767) (tapUnitWire 4095)
+    (fun t m => if t = 0 ∧ m = 0 then 32767 * 4095 + 1 else 32767 * 4095)
+    tap_70b_mlp_dense_params.2.2.1
+    (fun _ j _ => by unfold tapUnitBasis; split <;> decide)
+    (fun _ j _ => by unfold tapUnitWire; split <;> decide)
+    (fun t m => by dsimp only; split <;> decide)
+    ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      rw [tapCoordTrueDense_unit 32768 (by decide)]
+      decide⟩
+  exact ⟨by decide, tap_70b_mlp_dense_params.2.2.2.1, hsnd.1, hsnd.2,
+         tap_70b_mlp_dense_params.2.2.2.2.2⟩
+
+/-- Concrete strictly increasing 32-neuron index map for 3-way stacked residual tap (`site_dim = 4096`). -/
+def stackedNeuronIdx : Fin 32 → Fin 4096 :=
+  fun m => ⟨m.val * 100, by have := m.isLt; omega⟩
+
+/-- Example 13 (3-Way Stacked Mixed-Row Non-Masking — `R1 = 2` probes + `R2 = 128` J++ SVD +
+    `R3 = 32` sparse neurons → `R = 162`, `site_dim = 4096, S_v = 32767, max_abs_wire = 2047, lt = 8`):
+    All 2 probe rows and all 128 J++ SVD rows are 100% honest; a single `+1` forgery in
+    sparse neuron row `0` STILL triggers the exact `(8 + 162 - 1) = 169` bound (`≤ 169 * (p^3)^8`)! -/
+example :
+    let V_probe := tapUnitFinBasis (R := 2) (D := 4096) 32767
+    let V_jpp := tapUnitFinBasis (R := 128) (D := 4096) 32767
+    let wire := tapUnitWire 2047
+    let C_probe_honest : Nat → Fin 2 → Int := fun _ _ => 32767 * 2047
+    let C_jpp_honest : Nat → Fin 128 → Int := fun _ _ => 32767 * 2047
+    let C_neuron_forged : Nat → Fin 32 → Int := fun t m =>
+      if t = 0 ∧ m.val = 0 then 2048 else if m.val = 0 then 2047 else 0
+    let V_stack := tapStackMatrixNat V_probe V_jpp stackedNeuronIdx
+    let C_stack := tapStackCoords C_probe_honest C_jpp_honest C_neuron_forged
+    countPairPredGammaFirst 8 (fun γ z =>
+      tapLhsDenseInt 8 4096 (2 + 128 + 32) V_stack wire γ z =
+      tapRhsInt 8 (2 + 128 + 32) C_stack γ z) ≤ 169 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    countPairPredZFirst 8 (fun γ z =>
+      tapLhsDenseInt 8 4096 (2 + 128 + 32) V_stack wire γ z =
+      tapRhsInt 8 (2 + 128 + 32) C_stack γ z) ≤ 169 * (GOLDILOCKS_P ^ 3) ^ 8 :=
+  tap_stack_soundness_GoldilocksE 8 4096 2 128 32 32767 2047
+    (tapUnitFinBasis 32767) (tapUnitFinBasis 32767) stackedNeuronIdx (tapUnitWire 2047)
+    (fun _ _ => 32767 * 2047) (fun _ _ => 32767 * 2047)
+    (fun t m => if t = 0 ∧ m.val = 0 then 2048 else if m.val = 0 then 2047 else 0)
+    (by decide) tap_llama3_8b_stacked_L15_params.2.2.1
+    (fun _ j => by unfold tapUnitFinBasis; split <;> decide)
+    (fun _ j => by unfold tapUnitFinBasis; split <;> decide)
+    (fun _ j _ => by unfold tapUnitWire; split <;> decide)
+    (fun _ _ => by dsimp only; decide)
+    (fun _ _ => by dsimp only; decide)
+    (fun t m => by dsimp only; split <;> (try split) <;> decide)
+    (Or.inr (Or.inr ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      unfold tapCoordTrueSparse stackedNeuronIdx tapUnitWire
+      decide⟩))
+
+/-- Example 14 (Aeneas-Ready Pure Executable `tapVerifySlot` Non-Vacuity):
+    End-to-end instantiation of `tapVerifySlot_complete_sparse` and `tapVerifySlot_sound_sparse_GoldilocksE`
+    on a concrete `SPARSE_INDICES` array instance (`siteDim = 8, seqLen = 4, lt = 2, rows = 2,
+    indices = #[1, 5]`), confirming `tapCheckBounds`, `tapCheckSparseIndices`, `tapFoldWeightsSparse`,
+    `tapEvalRhs`, and `tapVerifySlot` execute and verify cleanly! -/
+example :
+    let p : TapSlotParams :=
+      { siteDim := 8, seqLen := 4, rows := 2,
+        maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparseIndices }
+    let indices : Array Nat := #[1, 5]
+    let wire : Nat → Nat → Int := fun _ j => if j = 1 then 100 else if j = 5 then -50 else 0
+    let C_forged : Array Int := #[101, -50, 100, -50, 100, -50, 100, -50]
+    let wireEvalFn : (Fin 2 → GoldilocksE) → Array GoldilocksE :=
+      fun z => Array.ofFn fun (j : Fin 8) =>
+        mle 2 (fun x => intToE (wire (boolVecToFin x).val j.val)) z
+    tapCheckBounds p = true ∧
+    tapCheckSparseIndices 8 indices = true ∧
+    countPairPredGammaFirst 2 (fun γ z =>
+      tapVerifySlot p 2 #[] indices C_forged (wireEvalFn z) γ z = true) ≤
+      3 * (GOLDILOCKS_P ^ 3) ^ 2 ∧
+    countPairPredZFirst 2 (fun γ z =>
+      tapVerifySlot p 2 #[] indices C_forged (wireEvalFn z) γ z = true) ≤
+      3 * (GOLDILOCKS_P ^ 3) ^ 2 := by
+  have hsnd := tapVerifySlot_sound_sparse_GoldilocksE
+    { siteDim := 8, seqLen := 4, rows := 2, maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparseIndices }
+    2 #[] #[1, 5] #[101, -50, 100, -50, 100, -50, 100, -50]
+    (fun _ j => if j = 1 then 100 else if j = 5 then -50 else 0)
+    rfl
+    (fun _ j _ => by dsimp only; split <;> (try split) <;> decide)
+    (fun hsz hok => ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      unfold tapCoordTrueSparse tapSparseIdxFn
+      change (101 : Int) ≠ 100
+      decide⟩)
+  exact ⟨by decide, by decide, hsnd.1, hsnd.2⟩
+
 /-! ### Mechanical Axiom Audit (`#print axioms`) on ALL Main Theorems -/
 
 #print axioms MIBank.worst_case_score_bound
@@ -398,5 +642,55 @@ example :
 #print axioms MIBank.jspace_multislot_composition
 #print axioms MIBank.jspace_combined_batch_soundness
 #print axioms MIBank.jspace_llama3_8b_params
+#print axioms MIBank.tap_max_t_eq_pow
+#print axioms MIBank.tap_max_bmax_nowrap
+#print axioms MIBank.tap_max_dims_bmax_le
+#print axioms MIBank.tap_bmax_nowrap_of_le
+#print axioms MIBank.tap_bmax_nowrap_of_dims
+#print axioms MIBank.tap_coord_true_sparse_eq_dense
+#print axioms MIBank.tap_coord_true_dense_abs_le
+#print axioms MIBank.tap_coord_true_sparse_abs_le_wire
+#print axioms MIBank.tap_coord_true_sparse_abs_le
+#print axioms MIBank.tap_nowrap_iff
+#print axioms MIBank.tap_nowrap_iff_E
+#print axioms MIBank.tap_dense_exact_int_iff
+#print axioms MIBank.tap_dense_exact_int_iff_E
+#print axioms MIBank.tap_sparse_exact_int_iff
+#print axioms MIBank.tap_sparse_exact_int_iff_E
+#print axioms MIBank.tap_fold_sparse_eq_dense_field
+#print axioms MIBank.tap_fold_sparse_eq_dense_E
+#print axioms MIBank.tap_fold_sparse_injective_hit
+#print axioms MIBank.tap_fold_sparse_miss
+#print axioms MIBank.tap_lhs_sparse_eq_dense
+#print axioms MIBank.tap_lhs_sparse_int_eq_dense_int
+#print axioms MIBank.tap_dense_soundness_GoldilocksE
+#print axioms MIBank.tap_sparse_soundness_GoldilocksE
+#print axioms MIBank.tap_unified_soundness_GoldilocksE
+#print axioms MIBank.tap_dense_honest_completeness
+#print axioms MIBank.tap_sparse_honest_completeness
+#print axioms MIBank.tap_stack_coord_probe
+#print axioms MIBank.tap_stack_coord_jpp
+#print axioms MIBank.tap_stack_coord_neuron
+#print axioms MIBank.tap_stack_entry_abs_le
+#print axioms MIBank.tap_stack_honest_completeness
+#print axioms MIBank.tap_stack_soundness_GoldilocksE
+#print axioms MIBank.tap_slot_inactive_trivial
+#print axioms MIBank.tap_slot_unique_group
+#print axioms MIBank.tap_combined_batch_soundness
+#print axioms MIBank.tap_llama3_8b_stacked_L15_params
+#print axioms MIBank.tap_llama3_8b_goodfire_mlp_sparse_params
+#print axioms MIBank.tap_70b_mlp_dense_params
+#print axioms MIBank.tapCheckBounds_sound
+#print axioms MIBank.tapCheckSparseIndices_sound
+#print axioms MIBank.tapCheckCoordsRange_sound
+#print axioms MIBank.tapFoldWeightsDense_getElem
+#print axioms MIBank.tapFoldWeightsSparse_eq_sparseSum
+#print axioms MIBank.tapFoldWeightsSparse_hit
+#print axioms MIBank.tapFoldWeightsSparse_miss
+#print axioms MIBank.tapEvalRhs_eq_tapRhsInt
+#print axioms MIBank.tapVerifySlot_sound_dense_GoldilocksE
+#print axioms MIBank.tapVerifySlot_sound_sparse_GoldilocksE
+#print axioms MIBank.tapVerifySlot_complete_dense
+#print axioms MIBank.tapVerifySlot_complete_sparse
 
 end MIBank.Audit
