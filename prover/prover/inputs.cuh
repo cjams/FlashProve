@@ -172,7 +172,19 @@ inline int Prover::read_inputs() {
   mi_bank_mode = policy.has("mi_bank");
   mi_on = policy.has("mi_layer") || mi_bank_mode;
   mi_bank_size = mi_bank_mode ? (unsigned)policy["mi_bank"] : 1u;
+  if (!mi_on) {
+    if (!args.mi_direction_specs.empty() || !args.mi_probe.empty() || args.mi_check_max || args.mi_check_mean ||
+        args.mi_force_prove) {
+      printf("policy: MI CLI flags given, but policy.txt has neither mi_layer nor mi_bank\n");
+      return 2;
+    }
+  }
   if (mi_on) {
+    std::string ov_err;
+    if (!mi::mi_check_no_overflow((uint32_t)d, (uint32_t)(1u << lt), ov_err)) {
+      printf("policy: %s\n", ov_err.c_str());
+      return 2;
+    }
     mi_cfg.enabled = true;
     mi_cfg.bank_mode = mi_bank_mode;
     mi_cfg.bank_size = mi_bank_size;
@@ -180,6 +192,10 @@ inline int Prover::read_inputs() {
     mi_cfg.force_prove = args.mi_force_prove;
     mi_cfg.slots.assign(mi_bank_size, mi::MISlot{});
     if (mi_bank_mode) {
+      if (!args.mi_probe.empty() || args.mi_check_max || args.mi_check_mean) {
+        printf("policy: policy has mi_bank; legacy -probe/-tau-max/-tau-mean flags are not allowed\n");
+        return 2;
+      }
       mi_layer = -1;
       mi_g = 0;
       mi_lam = 0;
@@ -211,6 +227,10 @@ inline int Prover::read_inputs() {
                slot.check_mean ? std::to_string(slot.tau_mean).c_str() : "off");
       }
     } else {
+      if (!args.mi_direction_specs.empty()) {
+        printf("policy: policy has mi_layer; -mi-direction flags are only allowed in mi_bank mode\n");
+        return 2;
+      }
       mi_layer = (int)policy["mi_layer"];
       mi_g = mi_layer / Lam;
       mi_lam = mi_layer % Lam;

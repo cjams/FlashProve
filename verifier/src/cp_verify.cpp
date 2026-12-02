@@ -2130,13 +2130,14 @@ static int runStage(const StageInputs &in) {
   const u64 miLam = PS.miLayerSeen ? (u64)PS.miLayer % Lam : 0;
   size_t miLinkH = miOn ? (size_t)(2 * miG) : ~(size_t)0;
   bool miVerifiedH = false;
-  mi::MIRequestConfig miCfgH;
-  miCfgH.enabled = miOn;
-  miCfgH.bank_mode = miBankMode;
-  miCfgH.mi_layer = PS.miLayer;
-  miCfgH.bank_size = miBankSize;
-  miCfgH.log_slots = miLogSlots;
-  if (miOn) miCfgH.slots.resize(miBankSize);
+  if (miOn) {
+    string ovErr;
+    if (!mi::mi_check_no_overflow((uint32_t)d, (uint32_t)T, ovErr)) {
+      printf("mi-overflow-parameters: %s\n", ovErr.c_str());
+      refuse("mi-overflow-parameters");
+    }
+  }
+  std::unique_ptr<mi::BoundMIRequest> miBoundH;
 #include "vf_layers_plan.inc"
 #include "vf_output_head_plan.inc"
   // Layer sub-proof G_g commits to an array PX_i (a "tree") for each border matrix, one that
@@ -2519,13 +2520,26 @@ static int runStage(const StageInputs &in) {
   namingDone = true;
   const blk::UnprovedTable &tableH = further; // named by its root; blocks/ reads its opened columns
   string requestH = bytesOfH(stNoReplyH);
+  if (!miOn) {
+    if (!ask.miDirectionSpecs.empty() || !ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
+      refuseWhyH("mi-unexpected-flags", "MI CLI flags given, but policy.txt has neither mi_layer nor mi_bank");
+  }
   if (miOn) {
+    mi::MIRequestConfig miCfg;
+    miCfg.enabled = true;
+    miCfg.bank_mode = miBankMode;
+    miCfg.mi_layer = PS.miLayer;
+    miCfg.bank_size = miBankSize;
+    miCfg.log_slots = miLogSlots;
+    miCfg.slots.resize(miBankSize);
     if (miBankMode) {
+      if (!ask.miProbePath.empty() || ask.miCheckMax || ask.miCheckMean)
+        refuseWhyH("mi-mode-mismatch", "policy has mi_bank; legacy -probe/-tau-max/-tau-mean flags are not allowed");
       if (ask.miDirectionSpecs.size() > (size_t)miBankSize)
         refuseWhyH("mi-direction-overflow", "more -mi-direction flags than policy mi_bank slots");
       for (size_t p = 0; p < ask.miDirectionSpecs.size(); p++) {
         string path, perr;
-        mi::MISlot &slot = miCfgH.slots[p];
+        mi::MISlot &slot = miCfg.slots[p];
         if (!mi::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
                                           slot.tau_mean, perr))
           refuseWhyH("mi-direction-spec", perr);
@@ -2534,13 +2548,15 @@ static int runStage(const StageInputs &in) {
         slot.active = true;
       }
     } else {
+      if (!ask.miDirectionSpecs.empty())
+        refuseWhyH("mi-mode-mismatch", "policy has mi_layer; -mi-direction flags are only allowed in mi_bank mode");
       if (ask.miProbePath.empty()) refuseWhyH("mi-direction-missing", "policy has mi_layer, so -probe <file> is required");
       if (!ask.miCheckMax && !ask.miCheckMean) refuseWhyH("mi-threshold-missing", "at least one of -tau-max or -tau-mean is required");
       if ((ask.miCheckMax && (ask.miTauMax < -mi::MI_MAX_ABS_TAU || ask.miTauMax > mi::MI_MAX_ABS_TAU)) ||
           (ask.miCheckMean && (ask.miTauMean < -mi::MI_MAX_ABS_TAU || ask.miTauMean > mi::MI_MAX_ABS_TAU)))
         refuseWhyH("mi-threshold-range", "threshold magnitude exceeds 2^35");
       string perr;
-      mi::MISlot &slot = miCfgH.slots[0];
+      mi::MISlot &slot = miCfg.slots[0];
       if (!mi::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
         refuseWhyH("mi-direction-invalid", perr);
       slot.active = true;
@@ -2549,8 +2565,7 @@ static int runStage(const StageInputs &in) {
       slot.tau_max = ask.miTauMax;
       slot.tau_mean = ask.miTauMean;
     }
-    const vector<blk::u8> mb = mi::mi_binding_bytes(miCfgH);
-    requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
+    miBoundH = std::make_unique<mi::BoundMIRequest>(mi::bind_mi_request(std::move(miCfg), requestH));
   }
   const string fileWordsH = bytesOfH(so.req); // the request file's words
   blk::Reader fileH((const blk::u8 *)ask.proofB->data(), ask.proofB->size());
@@ -2576,9 +2591,11 @@ static int runStage(const StageInputs &in) {
     if (!forkRan[g]) refuse("internal-fork-not-finished");
   if (miOn && !miVerifiedH) refuse("internal-mi-not-finished");
   if (miOn) {
+    if (!miBoundH) refuse("internal-mi-unbound");
+    const mi::MIRequestConfig &miCfg = miBoundH->cfg();
     for (unsigned p = 0; p < miBankSize; p++) {
-      if (!miCfgH.slots[p].active) continue;
-      const mi::MISlot &s = miCfgH.slots[p];
+      if (!miCfg.slots[p].active) continue;
+      const mi::MISlot &s = miCfg.slots[p];
       printf("mi-direction: slot=%u layer=%u digest=%s tau_max=%s tau_mean=%s\n", p, s.dir.layer,
              mi::mi_digest_hex(s.dir.digest).c_str(),
              s.check_max ? std::to_string(s.tau_max).c_str() : "off",

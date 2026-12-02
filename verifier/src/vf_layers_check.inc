@@ -1176,6 +1176,9 @@ auto runForkHidG2 = [&](u64 g) {
     wsForkLin(F, wo);
     // Optional MI tie claim(s): binds U3[ad@zt] to foreign array MI:B (1 slot in mi_layer, P slots in mi_bank).
     if (miBankMode || (miOn && g == miG)) {
+      if (!miBoundH) refuse("internal-mi-unbound");
+      const mi::BoundMIRequest &boundMi = *miBoundH;
+      const mi::MIRequestConfig &miCfg = boundMi.cfg();
       F.section(miBankMode ? "MI_BANK direction ties at zt" : "MI direction tie at zt");
       const Ten &ta = y.T_("a");
       const u64 tAd = tabAt("ad@zt");
@@ -1183,12 +1186,12 @@ auto runForkHidG2 = [&](u64 g) {
       for (int q = 0; q < lt; q++) ztBlk[(size_t)q] = toBlkE(ztF[(size_t)q]);
       const unsigned nSlots = miBankMode ? miBankSize : 1u;
       for (unsigned p = 0; p < nSlots; p++) {
-        const mi::MISlot &slot = miCfgH.slots[p];
+        const mi::MISlot &slot = miCfg.slots[p];
         if (slot.active && (u64)slot.dir.layer / Lam == g) {
           const u64 slotLam = (u64)slot.dir.layer % Lam;
           blk::E miRhs;
           vector<blk::ReqTerm> tmpTerms;
-          mi::mi_build_g_tie_terms_slot(miLinkH, (unsigned)lt, miLogSlots, p, so.r, so.e, slot, ztBlk, blk::E::one(),
+          mi::mi_build_g_tie_terms_slot(miLinkH, (unsigned)lt, p, so.r, so.e, boundMi, ztBlk, blk::E::one(),
                                          tmpTerms, miRhs);
           Ex rhsEx(miRhs.c[0].v, miRhs.c[1].v, miRhs.c[2].v);
           Aff a = affC(eZ() - rhsEx);

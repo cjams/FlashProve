@@ -735,8 +735,9 @@ inline int Prover::g_equations_and_columns(int g) {
       const mi::MISlot &slot = mi_cfg.slots[p];
       if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g) continue;
       blk::E dummy_rhs;
-      mi::mi_build_g_tie_terms_slot((size_t)chain.mi_link(), (unsigned)lt, mi_cfg.log_slots, p, r, e, slot, zt_msb,
-                                     kaps[p], hd::extra_terms_for_next_close, dummy_rhs);
+      mi::prover_detail::mi_build_g_tie_terms_slot_prover((size_t)chain.mi_link(), (unsigned)lt, mi_cfg.log_slots, p, r,
+                                                          e, slot, zt_msb, kaps[p], hd::extra_terms_for_next_close,
+                                                          dummy_rhs);
     }
   }
   if (int rc = hd::close(Q.door, tr, "layer sub-proof", g)) return rc;

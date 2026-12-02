@@ -80,6 +80,47 @@ static constexpr unsigned MI_MEAN_BITS = 2 * MI_MEAN_HALF_BITS;  // 46 bits
 static constexpr int64_t MI_MAX_ABS_TAU = int64_t(1) << 35;      // |tau| <= 2^35 (~3.43e10)
 static constexpr int32_t MI_MAX_ABS_V = 4095;                    // 12-bit signed direction weights [-4095, 4095]
 static constexpr unsigned MI_MAX_BANK = 16;                      // max slots P in mi_bank <P>
+static constexpr unsigned MI_MAX_LT = 8;                         // max log2(T) so T <= 256
+static constexpr uint32_t MI_MAX_T = 256;                        // max sequence length T so mean slack <= 256 * 2^36 = 2^44 < 2^46
+
+// Compile-time invariants backing the integer no-overflow / no-wrap proof:
+//   - |s_t| <= 2^35 (checked at runtime via d * MI_MAX_ABS_V * 2047 <= 2^35)
+//   - |tau| <= MI_MAX_ABS_TAU <= 2^35
+//   - reply slack C_t - s_t in [0, 2^36] < 2^37 = 2^MI_TOK_BITS
+//   - prompt slack MI_OFF - s_t in [2^37 - 2^35, 2^37 + 2^35] = [3*2^35, 5*2^35] < 2^38 = 2^MI_PROMPT_BITS
+//   - mean slack (e - r)*tau_mean - sum s_t in [0, T * 2^36] <= 256 * 2^36 = 2^44 < 2^46 = 2^MI_MEAN_BITS << P
+static_assert((1ull << MI_MAX_LT) == MI_MAX_T, "MI_MAX_T must equal 2^MI_MAX_LT");
+static_assert(MI_MAX_ABS_TAU <= (int64_t(1) << 35), "MI_MAX_ABS_TAU must be <= 2^35");
+static_assert(MI_OFF == (int64_t(1) << 37), "MI_OFF must be 2^37");
+static_assert(MI_TOK_BITS == 37 && MI_PROMPT_BITS == 38 && MI_MEAN_BITS == 46, "MI bit widths mismatch");
+static_assert((uint64_t(MI_MAX_T) * ((1ull << 35) + (uint64_t)MI_MAX_ABS_TAU)) < (1ull << MI_MEAN_BITS),
+              "MI mean slack worst case must fit in MI_MEAN_BITS");
+static_assert((1ull << MI_MEAN_BITS) < P, "2^MI_MEAN_BITS must be strictly less than field modulus P");
+
+// Explicit runtime no-overflow guard for MI / MI_BANK.
+// Called by both prover (inputs.cuh) and verifier (cp_verify.cpp) before proving/verifying.
+inline bool mi_check_no_overflow(uint32_t d, uint32_t T, std::string &err) {
+  if (d == 0) {
+    err = "MI overflow guard: model dimension d must be > 0";
+    return false;
+  }
+  const uint64_t max_abs_s = (uint64_t)d * (uint64_t)MI_MAX_ABS_V * 2047ull;
+  if (max_abs_s > (1ull << 35)) {
+    err = "MI overflow guard: worst-case |s_t| = d * " + std::to_string(MI_MAX_ABS_V) + " * 2047 = " +
+          std::to_string(max_abs_s) + " exceeds 2^35 (" + std::to_string(1ull << 35) + ")";
+    return false;
+  }
+  if (MI_MAX_ABS_TAU > (int64_t(1) << 35)) {
+    err = "MI overflow guard: MI_MAX_ABS_TAU exceeds 2^35";
+    return false;
+  }
+  if (T < 2 || T > MI_MAX_T) {
+    err = "MI overflow guard: sequence length T = " + std::to_string(T) + " out of supported range [2, " +
+          std::to_string(MI_MAX_T) + "]";
+    return false;
+  }
+  return true;
+}
 
 inline bool mi_is_valid_bank_size(unsigned p) {
   return p >= 1 && p <= MI_MAX_BANK && (p & (p - 1)) == 0;
@@ -329,6 +370,77 @@ inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
   return out;
 }
 
+// Compile-time-enforced first-query binding envelope for MI request configuration (mirrors
+// SealedCallInputs in cp_verify.cpp). Cannot be default-constructed or constructed directly from
+// an unbound MIRequestConfig; its ONLY factory is bind_mi_request(), which validates & canonicalizes
+// cfg, appends mi_binding_bytes(cfg) to requestH, and records those binding bytes for live-Binder
+// cross-checking via is_bound_in(V.ch.get(x.request)).
+class BoundMIRequest {
+public:
+  BoundMIRequest() = delete;
+  BoundMIRequest(const BoundMIRequest &) = delete;
+  BoundMIRequest &operator=(const BoundMIRequest &) = delete;
+  BoundMIRequest(BoundMIRequest &&) = default;
+  BoundMIRequest &operator=(BoundMIRequest &&) = delete;
+
+  const MIRequestConfig &cfg() const { return cfg_; }
+  const std::vector<u8> &binding_bytes() const { return binding_bytes_; }
+
+  // Verifies that the live Binder-authenticated request statement bytes end with the exact
+  // canonical MI binding bytes produced when this handle was bound.
+  bool is_bound_in(const std::vector<u8> &bound_request) const {
+    if (binding_bytes_.empty() || bound_request.size() < binding_bytes_.size()) return false;
+    const size_t off = bound_request.size() - binding_bytes_.size();
+    return std::memcmp(bound_request.data() + off, binding_bytes_.data(), binding_bytes_.size()) == 0;
+  }
+
+private:
+  BoundMIRequest(MIRequestConfig cfg, std::vector<u8> binding_bytes)
+      : cfg_(std::move(cfg)), binding_bytes_(std::move(binding_bytes)) {}
+  friend BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH);
+  MIRequestConfig cfg_;
+  std::vector<u8> binding_bytes_;
+};
+
+// Validates and canonicalizes cfg (zeroing inactive slots and unused thresholds, and checking the
+// 2^35 no-overflow bound on each active direction's dimension), appends mi_binding_bytes(cfg) to
+// requestH, and returns a BoundMIRequest proving that first-query Fiat-Shamir binding has occurred.
+inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH) {
+  BLK_REQUIRE(cfg.enabled, "MI: bind_mi_request requires enabled config");
+  BLK_REQUIRE(mi_is_valid_bank_size(cfg.bank_size), "MI: invalid bank_size");
+  BLK_REQUIRE(cfg.log_slots == mi_log2_pow2(cfg.bank_size), "MI: log_slots mismatch");
+  BLK_REQUIRE(cfg.slots.size() == (size_t)cfg.bank_size, "MI: slots size mismatch");
+  if (!cfg.bank_mode) {
+    BLK_REQUIRE(cfg.bank_size == 1 && cfg.log_slots == 0, "MI: legacy mi_layer requires bank_size == 1");
+    BLK_REQUIRE(cfg.mi_layer >= 0, "MI: legacy mi_layer must be >= 0");
+    BLK_REQUIRE(cfg.slots[0].active, "MI: legacy mi_layer requires active slot 0");
+    BLK_REQUIRE(cfg.slots[0].dir.layer == (uint32_t)cfg.mi_layer, "MI: legacy mi_layer slot layer mismatch");
+  }
+  for (unsigned p = 0; p < cfg.bank_size; p++) {
+    MISlot &s = cfg.slots[p];
+    if (!s.active) {
+      s = MISlot{};
+      continue;
+    }
+    BLK_REQUIRE(s.check_max || s.check_mean, "MI: active slot must enable tau_max or tau_mean");
+    if (!s.check_max) s.tau_max = 0;
+    if (!s.check_mean) s.tau_mean = 0;
+    BLK_REQUIRE(!s.check_max || (s.tau_max >= -MI_MAX_ABS_TAU && s.tau_max <= MI_MAX_ABS_TAU),
+                "MI: tau_max out of range");
+    BLK_REQUIRE(!s.check_mean || (s.tau_mean >= -MI_MAX_ABS_TAU && s.tau_mean <= MI_MAX_ABS_TAU),
+                "MI: tau_mean out of range");
+    BLK_REQUIRE(s.dir.d > 0 && s.dir.v.size() == (size_t)s.dir.d, "MI: direction vector size mismatch");
+    const uint64_t max_abs_s = (uint64_t)s.dir.d * (uint64_t)MI_MAX_ABS_V * 2047ull;
+    BLK_REQUIRE(max_abs_s <= (1ull << 35), "MI: direction dimension exceeds 2^35 no-overflow bound");
+    for (int32_t x : s.dir.v)
+      BLK_REQUIRE(x >= -MI_MAX_ABS_V && x <= MI_MAX_ABS_V, "MI: direction entry out of 12-bit signed range");
+    BLK_REQUIRE(s.dir.digest == mi_compute_direction_digest(s.dir.v), "MI: direction digest mismatch");
+  }
+  std::vector<u8> mb = mi_binding_bytes(cfg);
+  requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
+  return BoundMIRequest(std::move(cfg), std::move(mb));
+}
+
 // ---- Field & weight helpers (identical for prover and verifier) ----
 
 inline E mi_from_i64(int64_t x) {
@@ -399,8 +511,10 @@ inline ReqEquation mi_build_link_equation(size_t mi_link, unsigned lt, u64 r, u6
   const unsigned log_slots = cfg.log_slots;
   const unsigned row_bits = log_slots + lt;
   const size_t n_masks = mi_mask_count(lt, log_slots);
+  BLK_REQUIRE(lt >= 1 && lt <= MI_MAX_LT, "MI: invalid lt (T must be in [2, 256])");
   const size_t T = size_t(1) << lt;
   const size_t total_rows = size_t(cfg.bank_size) * T;
+  BLK_REQUIRE(r < e && e <= (u64)T, "MI: invalid reply range r < e <= T");
   BLK_REQUIRE(psc_point.size() == size_t(mi_nv(lt, log_slots)), "MI: psc_point length");
   BLK_REQUIRE(psc_form.size() + 1 == n_masks, "MI: psc_form length");
 
@@ -489,12 +603,17 @@ inline ReqEquation mi_build_link_equation(size_t mi_link, unsigned lt, u64 r, u6
   return eq;
 }
 
+namespace prover_detail {
+
 // Builds the 1 or 2 ReqTerms on foreign array MI:B (and RHS sum_t eq(zt, t) C_t)
 // for a single active slot `slot_p` in G_g's linear claim tying U3[ad@zt] to slice `slot_p` of MI:B.
-inline void mi_build_g_tie_terms_slot(size_t mi_link, unsigned lt, unsigned log_slots, unsigned slot_p, u64 r, u64 e,
-                                      const MISlot &slot, const std::vector<E> &zt_msb, const E &kappa_mi,
-                                      std::vector<ReqTerm> &out_terms, E &out_rhs) {
+// Prover-only helper (called from layer_prove.cuh after chain_begin_request has bound mi_cfg).
+inline void mi_build_g_tie_terms_slot_prover(size_t mi_link, unsigned lt, unsigned log_slots, unsigned slot_p, u64 r,
+                                             u64 e, const MISlot &slot, const std::vector<E> &zt_msb,
+                                             const E &kappa_mi, std::vector<ReqTerm> &out_terms, E &out_rhs) {
+  BLK_REQUIRE(lt >= 1 && lt <= MI_MAX_LT, "MI: invalid lt (T must be in [2, 256])");
   const size_t T = size_t(1) << lt;
+  BLK_REQUIRE(r < e && e <= (u64)T, "MI: invalid reply range r < e <= T");
   const size_t total_rows = (size_t(1) << log_slots) * T;
   const size_t row0 = (size_t)slot_p * T;
   const std::vector<E> eq_t = mi_eq_table_msb(zt_msb);
@@ -538,10 +657,29 @@ inline void mi_build_g_tie_terms_slot(size_t mi_link, unsigned lt, unsigned log_
   out_rhs = rhs;
 }
 
+}  // namespace prover_detail
+
+// Verifier-safe entry point: requires a BoundMIRequest so the verifier cannot even compile a call
+// that reads MI directions/layers/thresholds into G_g's tie equation without binding them first.
+inline void mi_build_g_tie_terms_slot(size_t mi_link, unsigned lt, unsigned slot_p, u64 r, u64 e,
+                                      const BoundMIRequest &bound, const std::vector<E> &zt_msb, const E &kappa_mi,
+                                      std::vector<ReqTerm> &out_terms, E &out_rhs) {
+  const MIRequestConfig &cfg = bound.cfg();
+  BLK_REQUIRE(slot_p < cfg.bank_size && slot_p < cfg.slots.size(), "MI: slot index out of range");
+  BLK_REQUIRE(cfg.slots[slot_p].active, "MI: tie terms requested for inactive slot");
+  prover_detail::mi_build_g_tie_terms_slot_prover(mi_link, lt, cfg.log_slots, slot_p, r, e, cfg.slots[slot_p], zt_msb,
+                                                  kappa_mi, out_terms, out_rhs);
+}
+
 // ---- Host verifier for link MI / MI_BANK (runs on blk::VerifierRounds directly) ----
 
 template <class Ch>
-bool mi_verify_link(Ch &ch, size_t mi_link, unsigned lt, u64 r, u64 e, const MIRequestConfig &cfg, ReqEquation &out_eq) {
+bool mi_verify_link(Ch &ch, size_t mi_link, unsigned lt, u64 r, u64 e, const BoundMIRequest &bound,
+                    ReqEquation &out_eq) {
+  if (lt < 1 || lt > MI_MAX_LT) return false;
+  const u64 T = u64(1) << lt;
+  if (r >= e || e > T) return false;
+  const MIRequestConfig &cfg = bound.cfg();
   const unsigned log_slots = cfg.log_slots;
   const unsigned nv = mi_nv(lt, log_slots);
   // 1. Draw booleanity zero-check point z[0..nv-1]
@@ -601,11 +739,14 @@ bool mi_verify_link(Ch &ch, size_t mi_link, unsigned lt, u64 r, u64 e, const MIR
 // Returns true if honest (all enabled thresholds pass), false if a threshold was exceeded.
 inline bool mi_fill_slot_witness(unsigned lt, u64 r, u64 e, const MISlot &slot, const std::vector<int64_t> &s_t,
                                  u8 *B_slice, int64_t &out_max_score, int64_t &out_sum_score) {
+  if (lt < 1 || lt > MI_MAX_LT) return false;
   const size_t T = size_t(1) << lt;
   std::memset(B_slice, 0, T * MI_COLS);
   out_max_score = 0;
   out_sum_score = 0;
+  if (r >= e || e > (u64)T) return false;
   if (!slot.active) return true;
+  if (s_t.size() < T) return false;
 
   bool ok = true;
   int64_t max_s = INT64_MIN;

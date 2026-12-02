@@ -316,6 +316,7 @@ auto pendingRowH = [&](blk::VerifierContext &V, blk::OracleId indexMasks, const 
 double linksEndH = 0; // when `runLinksH` finished, for a printed timing
 auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::LinksResult &out) -> bool {
   if (!namingDone) refuse("internal-naming-first"); // set once format and commitment are identified
+  if (miOn && (!miBoundH || !miBoundH->is_bound_in(V.ch.get(x.request)))) refuse("internal-mi-unbound");
   mb::ChainCheck check(V, mb::ChainShape{x.shape, x.layout});
   innerThreads = nthreads < 1 ? 1 : nthreads;
   for (size_t l = 0; l < linksH.size(); l++) {
@@ -335,22 +336,25 @@ auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::
     if (check.frame().plain().size() != (X.kind == 2 ? 1u : 0u)) refuse("plan-head");
     if (X.kind == 2) out.reply = check.frame().plain()[0], out.replied = true;
     if (X.kind == 3) {
+      if (!miBoundH) refuse("internal-mi-unbound");
+      const mi::BoundMIRequest &boundMi = *miBoundH;
+      const mi::MIRequestConfig &miCfg = boundMi.cfg();
       const double t0 = now();
       blk::ReqEquation eq;
-      if (!mi::mi_verify_link(V.ch, l, (unsigned)h.lt, so.r, so.e, miCfgH, eq)) return false;
+      if (!mi::mi_verify_link(V.ch, l, (unsigned)h.lt, so.r, so.e, boundMi, eq)) return false;
       if (!check.close(eq)) return false;
       miVerifiedH = true;
       if (!quiet) {
         if (miBankMode) {
           unsigned nAct = 0;
-          for (const auto &s : miCfgH.slots)
+          for (const auto &s : miCfg.slots)
             if (s.active) nAct++;
           printf("read: sub-proof %s: exact booleanity + threshold proof (%u/%u active slots, life=%llu)  %.3f s\n",
                  X.name.c_str(), nAct, miBankSize, (unsigned long long)(2 * NGr - 1), now() - t0);
         } else {
-          const mi::MISlot &s = miCfgH.slots[0];
+          const mi::MISlot &s = miCfg.slots[0];
           printf("read: sub-proof %s: exact booleanity + threshold proof (layer=%d, max=%s, mean=%s)  %.3f s\n",
-                 X.name.c_str(), miCfgH.mi_layer, s.check_max ? "on" : "off", s.check_mean ? "on" : "off", now() - t0);
+                 X.name.c_str(), miCfg.mi_layer, s.check_max ? "on" : "off", s.check_mean ? "on" : "off", now() - t0);
         }
       }
       continue;
