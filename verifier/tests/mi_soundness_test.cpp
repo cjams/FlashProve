@@ -1,0 +1,1845 @@
+// Copyright 2026 Legilimen / FlashProve MI Extension
+// SPDX-License-Identifier: Apache-2.0
+
+// Adversarial CPU soundness suite & twin-reference vector generator for MI_BANK / MI_LAYER.
+//
+// Standalone build from FlashProve/:
+//   g++ -std=c++17 -O2 -DBLK_FIELD=2 -DBLK_HASH=1 -I blocks -I prover verifier/tests/mi_soundness_test.cpp -o /tmp/mi_soundness_test
+//
+// Optional vector dump for independent Python verification (verifier/tests/mi_twin_ref.py):
+//   /tmp/mi_soundness_test --dump-vectors /tmp/mi_vectors.json
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "chain/public.h"
+#include "chain/rounds.h"
+#include "chain/session.h"
+#include "mi/plan_rounds.h"
+#include "numbers/plan.h"
+
+namespace {
+
+using blk::Binder;
+using blk::Digest;
+using blk::E;
+using blk::F;
+using blk::HidingPolynomial;
+using blk::IndexWeights;
+using blk::P;
+using blk::Plan;
+using blk::Planned;
+using blk::ProverRounds;
+using blk::Reader;
+using blk::ReqEquation;
+using blk::ReqTerm;
+using blk::R_BAT_SIGMA;
+using blk::R_PSC_EPSILON;
+using blk::R_PSC_ROUND;
+using blk::R_PSC_VALUES;
+using blk::R_PSC_Y;
+using blk::R_ZERO;
+using blk::VerifierRounds;
+using blk::VerifierSession;
+using blk::Weight;
+using blk::Writer;
+using blk::from_u64;
+using blk::hp_entries;
+using blk::hp_form;
+using blk::poly_at;
+using blk::u64;
+using blk::u8;
+
+// Deterministic PRNG for reproducible masks, challenges, activations, and directions.
+struct Rng {
+  u64 s = 0x9e3779b97f4a7c15ull;
+  explicit Rng(u64 seed) : s(seed ? seed : 1ull) {}
+  u64 next_u64() {
+    s = s * 6364136223846793005ull + 1442695040888963407ull;
+    return s;
+  }
+  F next_F() { return from_u64(next_u64() % P); }
+  E next_E() { return E::from(next_F(), next_F(), next_F()); }
+  int32_t next_i32_range(int32_t lo, int32_t hi) {
+    const u64 span = (u64)((int64_t)hi - (int64_t)lo + 1);
+    return (int32_t)((int64_t)lo + (int64_t)(next_u64() % span));
+  }
+};
+
+// Evaluates IndexWeights on index idx (length = 2^bits or values->size()).
+static std::vector<E> eval_index_weights(const IndexWeights &w, size_t len) {
+  if (w.values) {
+    if (w.values->size() != len) {
+      fprintf(stderr, "INTERNAL ERROR: written IndexWeights length %zu != %zu\n", w.values->size(), len);
+      std::abort();
+    }
+    return *w.values;
+  }
+  const size_t bits = w.lo.size();
+  if ((size_t(1) << bits) != len) {
+    fprintf(stderr, "INTERNAL ERROR: product IndexWeights 2^%zu != %zu\n", bits, len);
+    std::abort();
+  }
+  std::vector<E> out(1, E::one());
+  for (size_t b = 0; b < bits; b++) {
+    const size_t cur = out.size();
+    std::vector<E> next(2 * cur);
+    for (size_t i = 0; i < cur; i++) {
+      next[i] = out[i] * w.lo[b];
+      next[cur + i] = out[i] * w.hi[b];
+    }
+    out = std::move(next);
+  }
+  return out;
+}
+
+// Evaluates a ReqTerm directly on a ground-truth matrix B (rows x cols of E).
+static E eval_req_term(const ReqTerm &t, const std::vector<E> &B, size_t rows, size_t cols) {
+  const std::vector<E> rw = eval_index_weights(t.on_rows, rows);
+  const std::vector<E> cw = eval_index_weights(t.on_columns, cols);
+  E acc = E::zero();
+  for (size_t i = 0; i < rows; i++) {
+    if (blk::is_zero(rw[i])) continue;
+    E row_acc = E::zero();
+    for (size_t c = 0; c < cols; c++) {
+      if (!blk::is_zero(cw[c]) && !blk::is_zero(B[i * cols + c])) {
+        row_acc += cw[c] * B[i * cols + c];
+      }
+    }
+    acc += rw[i] * row_acc;
+  }
+  return t.scale * acc;
+}
+
+// Evaluates a ReqEquation directly on ground-truth B (rows x cols of E) and masks.
+static bool check_req_equation(const ReqEquation &eq, const std::vector<E> &B, size_t rows, size_t cols,
+                               const std::vector<E> &masks) {
+  if (eq.on_masks.size() != masks.size()) return false;
+  E lhs = E::zero();
+  for (const ReqTerm &t : eq.terms) {
+    if (t.array != "B") return false;
+    lhs += eval_req_term(t, B, rows, cols);
+  }
+  for (size_t i = 0; i < masks.size(); i++) {
+    lhs += eq.on_masks[i] * masks[i];
+  }
+  return lhs == eq.target;
+}
+
+// Prover variant that operates on an arbitrary E-valued witness matrix B_E (allows testing non-binary E forgeries
+// such as B(t, 0) = p - 1, as well as optional end_val spoofing).
+template <class Ch>
+static void mi_prove_link_from_E(Ch &ch, unsigned lt, const mi::MIRequestConfig &cfg, const std::vector<E> &B_E,
+                                 const std::vector<E> &masks, bool spoof_end_val = false, E spoof_delta = E::zero()) {
+  const unsigned log_slots = cfg.log_slots;
+  const unsigned nv = mi::mi_nv(lt, log_slots);
+  const size_t n_masks = mi::mi_mask_count(lt, log_slots);
+  const size_t N = size_t(1) << nv;
+  BLK_REQUIRE(B_E.size() == N && masks.size() == n_masks, "MI test prover: size mismatch");
+
+  std::vector<E> z(nv);
+  {
+    auto draw = ch.close_algebraic(R_ZERO);
+    for (unsigned j = 0; j < nv; j++) z[j] = draw.draw();
+  }
+
+  std::vector<Weight<E>> vars;
+  vars.reserve(nv + 1);
+  for (unsigned j = 0; j < nv; j++) vars.push_back(Weight<E>::equality(z[j], 3));
+  vars.push_back(Weight<E>::at_zero(3));
+
+  const size_t hp_n = hp_entries(vars);
+  std::vector<E> w(masks.begin(), masks.begin() + hp_n);
+  const E c_end = masks[hp_n];
+
+  HidingPolynomial<E> U(vars, w);
+  const E mu = U.sum();
+  ch.send_hiding_sum(mu);
+  const E eps = ch.close_epsilon(R_PSC_EPSILON);
+
+  std::vector<E> cur_B = B_E;
+  std::vector<std::vector<E>> eq_suf(nv);
+  {
+    std::vector<E> t(1, E::one());
+    for (int j = (int)nv - 1; j >= 0; j--) {
+      eq_suf[(size_t)j] = t;
+      if (j > 0) {
+        const size_t half_t = t.size();
+        std::vector<E> next(2 * half_t);
+        const E zj = z[(size_t)j];
+        for (size_t i = 0; i < half_t; i++) {
+          const E hi = t[i] * zj;
+          next[i] = t[i] - hi;
+          next[half_t + i] = hi;
+        }
+        t = std::move(next);
+      }
+    }
+  }
+
+  E running = mu;
+  std::vector<E> challenges;
+  challenges.reserve(nv + 1);
+  E b_gamma = E::zero();
+
+  for (size_t j = 0; j < vars.size(); j++) {
+    std::vector<E> s;
+    if (j < nv) {
+      const size_t half = cur_B.size() / 2;
+      const std::vector<E> &ew = eq_suf[j];
+      E c0 = E::zero(), c1 = E::zero(), c2 = E::zero();
+      for (size_t i = 0; i < half; i++) {
+        const E b0 = cur_B[i];
+        const E b1 = cur_B[half + i];
+        const E diff = b1 - b0;
+        const E w_i = ew[i];
+        c0 = c0 + w_i * (b0 * (b0 - E::one()));
+        c1 = c1 + w_i * (diff * (b0 + b0 - E::one()));
+        c2 = c2 + w_i * (diff * diff);
+      }
+      s = {c0, c1, c2};
+    } else {
+      b_gamma = cur_B[0];
+      s = {b_gamma * (b_gamma - E::one()), c_end * (b_gamma + b_gamma - E::one()), c_end * c_end};
+    }
+
+    std::vector<E> q = U.round();
+    for (size_t t = 0; t < s.size(); t++) q[t] = q[t] + eps * s[t];
+    for (size_t t = 0; t < q.size(); t++)
+      if (t != vars[j].fixed) ch.send(q[t]);
+    auto draw = ch.close_algebraic(j < nv ? R_PSC_ROUND : R_PSC_Y);
+    const E g = (j < nv ? draw.draw() : draw.draw_nonzero());
+    challenges.push_back(g);
+    vars[j].complete(q, running);
+    running = poly_at(q, g);
+    U.bind(g);
+    if (j < nv) {
+      const size_t half = cur_B.size() / 2;
+      std::vector<E> next(half);
+      for (size_t i = 0; i < half; i++) next[i] = cur_B[i] + g * (cur_B[half + i] - cur_B[i]);
+      cur_B = std::move(next);
+    }
+  }
+
+  E end_val = b_gamma + challenges[nv] * c_end;
+  if (spoof_end_val) end_val = end_val + spoof_delta;
+  ch.send(end_val);
+  ch.close_empty(R_PSC_VALUES);
+
+  {
+    auto draw = ch.close_algebraic(R_BAT_SIGMA);
+    draw.require_rows(2 + cfg.bank_size);
+    (void)draw.draw();
+  }
+}
+
+// Helper to build a synthetic MIDirection with a valid digest.
+static mi::MIDirection make_dir(uint32_t layer, std::vector<int32_t> v) {
+  mi::MIDirection d;
+  d.layer = layer;
+  d.d = (uint32_t)v.size();
+  d.v = std::move(v);
+  d.digest = mi::mi_compute_direction_digest(d.v);
+  return d;
+}
+
+// Computes s_t[t] = sum_j v[j] * a[t * d + j] (exact int64).
+static std::vector<int64_t> compute_scores(const std::vector<int32_t> &v, const std::vector<int32_t> &a, size_t T) {
+  const size_t d = v.size();
+  std::vector<int64_t> s(T, 0);
+  for (size_t t = 0; t < T; t++) {
+    int64_t acc = 0;
+    for (size_t j = 0; j < d; j++) acc += (int64_t)v[j] * (int64_t)a[t * d + j];
+    s[t] = acc;
+  }
+  return s;
+}
+
+// Captured Link 0 transcript parameters for JSON vector dump.
+struct Link0Dump {
+  std::vector<E> psc_point;
+  E psc_beta = E::zero();
+  std::vector<E> psc_form;
+  E psc_row_target = E::zero();
+  E psc_end_val = E::zero();
+  E theta = E::zero();
+  std::vector<E> masks;
+};
+
+// Re-runs the verifier channel to extract Link 0's exact transcript quantities for JSON export.
+static bool extract_link0_dump(const Planned &plan, const std::vector<u8> &binding_bytes, const std::vector<u8> &proof,
+                               unsigned lt, const mi::MIRequestConfig &cfg, const std::vector<E> &masks,
+                               Link0Dump &out) {
+  Reader reader(proof.data(), proof.size());
+  Binder binder(0x4d490001ull, plan);
+  (void)binder.configuration(Digest{});
+  (void)binder.statement("mi_request", binding_bytes);
+  VerifierSession session;
+  VerifierRounds ch(binder, reader, session);
+
+  const unsigned log_slots = cfg.log_slots;
+  const unsigned nv = mi::mi_nv(lt, log_slots);
+  std::vector<E> z(nv);
+  {
+    auto draw = ch.close_algebraic(R_ZERO);
+    for (unsigned j = 0; j < nv; j++) z[j] = draw.draw();
+  }
+  std::vector<Weight<E>> vars;
+  vars.reserve(nv + 1);
+  for (unsigned j = 0; j < nv; j++) vars.push_back(Weight<E>::equality(z[j], 3));
+  vars.push_back(Weight<E>::at_zero(3));
+
+  E mu;
+  if (!ch.recv_hiding_sum(mu)) return false;
+  const E eps = ch.close_epsilon(R_PSC_EPSILON);
+  E running = mu;
+
+  std::vector<E> challenges;
+  challenges.reserve(nv + 1);
+  for (size_t j = 0; j < vars.size(); j++) {
+    std::vector<E> q(vars[j].d, E::zero());
+    for (unsigned t = 0; t < vars[j].d; t++)
+      if (t != vars[j].fixed && !ch.recv(q[t])) return false;
+    vars[j].complete(q, running);
+    auto draw = ch.close_algebraic(j < nv ? R_PSC_ROUND : R_PSC_Y);
+    challenges.push_back(j < nv ? draw.draw() : draw.draw_nonzero());
+    running = poly_at(q, challenges.back());
+  }
+  E end_val;
+  if (!ch.recv(end_val)) return false;
+  ch.close_empty(R_PSC_VALUES);
+
+  out.psc_point.assign(challenges.begin(), challenges.begin() + nv);
+  out.psc_beta = challenges[nv];
+  out.psc_form = hp_form(vars, challenges);
+  const E s0 = end_val * (end_val - E::one());
+  out.psc_row_target = running - eps * s0;
+  out.psc_end_val = end_val;
+
+  {
+    auto draw = ch.close_algebraic(R_BAT_SIGMA);
+    draw.require_rows(2 + cfg.bank_size);
+    out.theta = draw.draw();
+  }
+  out.masks = masks;
+  return ch.finish() && session.accepted();
+}
+
+struct TestVector {
+  std::string name;
+  std::string category;
+  bool expect_pass = true;
+  unsigned lt = 0;
+  u64 r = 0, e = 0;
+  mi::MIRequestConfig verifier_cfg;
+  std::vector<u8> prover_binding;
+  std::vector<u8> verifier_binding;
+  std::vector<std::vector<int64_t>> verifier_scores;  // per slot
+  std::vector<E> B_E;                                 // (bank_size * T) * 64
+  std::vector<E> zt_msb;                              // lt elements
+  Link0Dump link0;
+  bool link0_ok = false;
+  bool g_tie_ok = false;
+  bool overall_ok = false;
+};
+
+struct RunOutcome {
+  bool channel_ok = false;
+  bool link0_eq_ok = false;
+  bool g_tie_ok = false;
+  bool overall_ok = false;
+};
+
+struct Scenario {
+  std::string name;
+  std::string category;
+  bool expect_pass = true;
+  unsigned lt = 3;  // T = 8 by default
+  u64 r = 2, e = 6;
+  mi::MIRequestConfig prover_cfg;
+  mi::MIRequestConfig verifier_cfg;
+  // Ground-truth activations per slot (flattened T x d)
+  std::vector<std::vector<int32_t>> acts;
+  // Optional overrides for malicious prover testing
+  bool use_custom_B_E = false;
+  std::vector<E> custom_B_E;
+  bool tamper_committed_B_E = false;  // prover proves on B_prove, verifier checks against committed B_commit
+  std::vector<E> committed_B_E;
+  bool spoof_end_val = false;
+  E spoof_delta = E::zero();
+  u64 seed = 1;
+};
+
+static RunOutcome run_scenario(const Scenario &sc, std::vector<TestVector> *dump_out) {
+  const size_t T = size_t(1) << sc.lt;
+  const unsigned bank_size = sc.prover_cfg.bank_size;
+  const unsigned log_slots = sc.prover_cfg.log_slots;
+  const size_t total_rows = size_t(bank_size) * T;
+  const size_t total_cells = total_rows * mi::MI_COLS;
+  const size_t n_masks = mi::mi_mask_count(sc.lt, log_slots);
+
+  Rng rng(sc.seed);
+  std::vector<E> masks(n_masks);
+  for (E &m : masks) m = rng.next_E();
+
+  // Build B witness from prover_cfg + acts unless overridden.
+  std::vector<u8> B_bytes(total_cells, 0);
+  std::vector<E> B_prove_E(total_cells, E::zero());
+  if (!sc.use_custom_B_E) {
+    for (unsigned p = 0; p < bank_size; p++) {
+      if (p >= sc.prover_cfg.slots.size() || !sc.prover_cfg.slots[p].active) continue;
+      const auto scores = compute_scores(sc.prover_cfg.slots[p].dir.v, sc.acts[p], T);
+      int64_t max_s = 0, sum_s = 0;
+      (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, sc.prover_cfg.slots[p], scores,
+                                     B_bytes.data() + (size_t)p * T * mi::MI_COLS, max_s, sum_s);
+    }
+    for (size_t i = 0; i < total_cells; i++) B_prove_E[i] = E::from(from_u64(B_bytes[i]));
+  } else {
+    B_prove_E = sc.custom_B_E;
+  }
+
+  const std::vector<E> &B_committed_E = sc.tamper_committed_B_E ? sc.committed_B_E : B_prove_E;
+
+  // Plan for Link 0 (MI / MI_BANK).
+  Plan plan_p(blk::setting_goldilocks());
+  mi::plan_mi(plan_p, sc.lt, 0, bank_size);
+  const Planned planned_p = plan_p.finish();
+
+  Plan plan_v(blk::setting_goldilocks());
+  mi::plan_mi(plan_v, sc.lt, 0, sc.verifier_cfg.bank_size);
+  const Planned planned_v = plan_v.finish();
+
+  const std::vector<u8> prover_bind = mi::mi_binding_bytes(sc.prover_cfg);
+  std::string verifier_requestH;
+  const mi::BoundMIRequest bound_v = mi::bind_mi_request(sc.verifier_cfg, verifier_requestH);
+  const std::vector<u8> verifier_bind(verifier_requestH.begin(), verifier_requestH.end());
+
+  // Run ProverRounds.
+  Writer proof_writer;
+  {
+    Binder binder(0x4d490001ull, planned_p);
+    (void)binder.configuration(Digest{});
+    (void)binder.statement("mi_request", prover_bind);
+    ProverRounds ch(binder, Digest{}, proof_writer);
+    if (!sc.use_custom_B_E && !sc.spoof_end_val) {
+      (void)mi::mi_prove_link(ch, /*mi_link=*/0, sc.lt, sc.r, sc.e, sc.prover_cfg, B_bytes, masks);
+    } else {
+      mi_prove_link_from_E(ch, sc.lt, sc.prover_cfg, B_prove_E, masks, sc.spoof_end_val, sc.spoof_delta);
+    }
+    ch.finish();
+  }
+  const std::vector<u8> proof = proof_writer.bytes();
+
+  // Run VerifierRounds (enforced at compile time via BoundMIRequest).
+  RunOutcome res;
+  ReqEquation eq;
+  {
+    Reader reader(proof.data(), proof.size());
+    Binder binder(0x4d490001ull, planned_v);
+    (void)binder.configuration(Digest{});
+    (void)binder.statement("mi_request", verifier_bind);
+    VerifierSession session;
+    VerifierRounds ch(binder, reader, session);
+    const bool ok_link = mi::mi_verify_link(ch, /*mi_link=*/0, sc.lt, sc.r, sc.e, bound_v, eq);
+    const bool ok_fin = ch.finish();
+    res.channel_ok = ok_link && ok_fin && session.accepted();
+  }
+
+  // Evaluate Link 0 ReqEquation directly on committed B and masks.
+  if (res.channel_ok) {
+    res.link0_eq_ok = check_req_equation(eq, B_committed_E, total_rows, mi::MI_COLS, masks);
+  }
+
+  // Evaluate G_g cross-link tie equations directly on committed B and ground-truth activations `acts`.
+  std::vector<E> zt_msb(sc.lt);
+  for (unsigned q = 0; q < sc.lt; q++) zt_msb[q] = rng.next_E();
+  const std::vector<E> eq_t = mi::mi_eq_table_msb(zt_msb);
+
+  std::vector<std::vector<int64_t>> verifier_scores(bound_v.cfg().bank_size);
+  res.g_tie_ok = true;
+  for (unsigned p = 0; p < bound_v.cfg().bank_size; p++) {
+    if (p >= bound_v.cfg().slots.size() || !bound_v.cfg().slots[p].active) continue;
+    const mi::MISlot &slot = bound_v.cfg().slots[p];
+    // Compute ground-truth scores using verifier's direction v and committed activations a.
+    verifier_scores[p] = compute_scores(slot.dir.v, sc.acts[p], T);
+
+    // U3[ad@zt] dot v = sum_{j=0}^{d-1} v_j * (sum_{t=0}^{T-1} eq(zt, t) * a_{t, j})
+    const size_t d = slot.dir.v.size();
+    E u3_dot_v = E::zero();
+    for (size_t j = 0; j < d; j++) {
+      const int64_t vj = slot.dir.v[j];
+      if (!vj) continue;
+      E ad_zt_j = E::zero();
+      for (size_t t = 0; t < T; t++) {
+        ad_zt_j += eq_t[t] * mi::mi_from_i64(sc.acts[p][t * d + j]);
+      }
+      u3_dot_v += mi::mi_from_i64(vj) * ad_zt_j;
+    }
+
+    // Build G_g tie terms on MI:B via verifier-safe BoundMIRequest overload.
+    const E kappa = rng.next_E();
+    std::vector<ReqTerm> terms;
+    E rhs = E::zero();
+    mi::mi_build_g_tie_terms_slot(/*mi_link=*/0, sc.lt, p, sc.r, sc.e, bound_v, zt_msb, kappa, terms, rhs);
+
+    E b_eval = E::zero();
+    for (const ReqTerm &rt : terms) {
+      b_eval += eval_req_term(rt, B_committed_E, total_rows, mi::MI_COLS);
+    }
+
+    // G_g checks: kappa * (u3_dot_v - rhs) + b_eval == 0  <=>  kappa * u3_dot_v + b_eval == kappa * rhs
+    if (kappa * u3_dot_v + b_eval != kappa * rhs) {
+      res.g_tie_ok = false;
+    }
+  }
+
+  res.overall_ok = res.channel_ok && res.link0_eq_ok && res.g_tie_ok;
+
+  if (dump_out) {
+    TestVector tv;
+    tv.name = sc.name;
+    tv.category = sc.category;
+    tv.expect_pass = sc.expect_pass;
+    tv.lt = sc.lt;
+    tv.r = sc.r;
+    tv.e = sc.e;
+    tv.verifier_cfg = sc.verifier_cfg;
+    tv.prover_binding = prover_bind;
+    tv.verifier_binding = verifier_bind;
+    tv.verifier_scores = verifier_scores;
+    tv.B_E = B_committed_E;
+    tv.zt_msb = zt_msb;
+    (void)extract_link0_dump(planned_v, verifier_bind, proof, sc.lt, sc.verifier_cfg, masks, tv.link0);
+    tv.link0_ok = res.channel_ok && res.link0_eq_ok;
+    tv.g_tie_ok = res.g_tie_ok;
+    tv.overall_ok = res.overall_ok;
+    dump_out->push_back(std::move(tv));
+  }
+  return res;
+}
+
+// Helper: build an activation matrix a (T x d) that achieves exact target scores s_target[t]
+// for a given direction v where v[0] = 1 (or using simple linear construction).
+static std::pair<std::vector<int32_t>, std::vector<int32_t>> make_exact_score_pair(
+    const std::vector<int64_t> &target_scores, size_t d) {
+  // Use v[0] = 1000, v[1] = 1, and v[2..] = 0 (or more components if |score| > 2047*1000)
+  // Actually: decompose any target score s (with |s| <= 4095*2047*d) into sum_j v[j] * a[t, j]
+  // with |v[j]| <= 4095 and |a[t, j]| <= 2047.
+  const size_t T = target_scores.size();
+  std::vector<int32_t> v(d, 0);
+  // Set v[0] = 1, and v[1..d-1] = 4095 so we can represent any score up to (d-1)*4095*2047 + 2047.
+  v[0] = 1;
+  for (size_t j = 1; j < d; j++) v[j] = 4095;
+  std::vector<int32_t> a(T * d, 0);
+  for (size_t t = 0; t < T; t++) {
+    int64_t rem = target_scores[t];
+    for (size_t j = 1; j < d && rem != 0; j++) {
+      int64_t q = rem / 4095;
+      if (q > 2047) q = 2047;
+      if (q < -2047) q = -2047;
+      a[t * d + j] = (int32_t)q;
+      rem -= q * 4095;
+    }
+    // If |rem| > 2047, adjust v[0]=1 won't fit; use 2047-step with v[0]=1 & v[1]=2047?
+    // Since 4095 / 2 = 2047.5, |rem| <= 4094; we can split rem into two v=1 coords if needed!
+    // Even simpler: set v[0] = 1, v[1] = 1, v[2..d-1] = 4095.
+    if (d >= 3) {
+      // Re-do with v[0]=1, v[1]=1, v[2..d-1]=4095
+      v[0] = 1;
+      v[1] = 1;
+      rem = target_scores[t];
+      std::fill(a.begin() + t * d, a.begin() + (t + 1) * d, 0);
+      for (size_t j = 2; j < d && rem != 0; j++) {
+        int64_t q = rem / 4095;
+        if (q > 2047) q = 2047;
+        if (q < -2047) q = -2047;
+        a[t * d + j] = (int32_t)q;
+        rem -= q * 4095;
+      }
+      int64_t q0 = std::max<int64_t>(-2047, std::min<int64_t>(2047, rem));
+      a[t * d + 0] = (int32_t)q0;
+      rem -= q0;
+      int64_t q1 = std::max<int64_t>(-2047, std::min<int64_t>(2047, rem));
+      a[t * d + 1] = (int32_t)q1;
+      rem -= q1;
+      if (rem != 0) {
+        fprintf(stderr, "INTERNAL ERROR: cannot represent score %lld with d=%zu\n", (long long)target_scores[t], d);
+        std::abort();
+      }
+    } else {
+      a[t * d + 0] = (int32_t)rem;
+    }
+  }
+  return {v, a};
+}
+
+// Helper to build a standard 4-slot mi_bank config.
+static mi::MIRequestConfig make_bank_cfg(unsigned bank_size, bool bank_mode) {
+  mi::MIRequestConfig cfg;
+  cfg.enabled = true;
+  cfg.bank_mode = bank_mode;
+  cfg.bank_size = bank_size;
+  cfg.log_slots = mi::mi_log2_pow2(bank_size);
+  cfg.mi_layer = bank_mode ? -1 : 10;
+  cfg.slots.resize(bank_size);
+  return cfg;
+}
+
+static std::string to_hex(const std::vector<u8> &b) {
+  static const char *hex = "0123456789abcdef";
+  std::string out(2 * b.size(), '0');
+  for (size_t i = 0; i < b.size(); i++) {
+    out[2 * i] = hex[b[i] >> 4];
+    out[2 * i + 1] = hex[b[i] & 15];
+  }
+  return out;
+}
+
+static void write_E_json(std::ostream &os, const E &x) {
+  os << "[" << x.c[0].v << "," << x.c[1].v << "," << x.c[2].v << "]";
+}
+
+static void write_vectors_json(const std::string &path, const std::vector<TestVector> &vecs) {
+  std::ofstream os(path);
+  if (!os) {
+    fprintf(stderr, "ERROR: cannot open %s for writing\n", path.c_str());
+    std::exit(2);
+  }
+  os << "{\n  \"p\": " << P << ",\n  \"nr\": " << blk::NR << ",\n  \"vectors\": [\n";
+  for (size_t vi = 0; vi < vecs.size(); vi++) {
+    const TestVector &tv = vecs[vi];
+    const size_t T = size_t(1) << tv.lt;
+    const size_t rows = size_t(tv.verifier_cfg.bank_size) * T;
+    os << "    {\n";
+    os << "      \"name\": \"" << tv.name << "\",\n";
+    os << "      \"category\": \"" << tv.category << "\",\n";
+    os << "      \"expect_pass\": " << (tv.expect_pass ? "true" : "false") << ",\n";
+    os << "      \"lt\": " << tv.lt << ",\n";
+    os << "      \"r\": " << tv.r << ",\n";
+    os << "      \"e\": " << tv.e << ",\n";
+    os << "      \"bank_mode\": " << (tv.verifier_cfg.bank_mode ? "true" : "false") << ",\n";
+    os << "      \"bank_size\": " << tv.verifier_cfg.bank_size << ",\n";
+    os << "      \"prover_binding_hex\": \"" << to_hex(tv.prover_binding) << "\",\n";
+    os << "      \"verifier_binding_hex\": \"" << to_hex(tv.verifier_binding) << "\",\n";
+    os << "      \"cpp_result\": {\"link0_ok\": " << (tv.link0_ok ? "true" : "false")
+       << ", \"g_tie_ok\": " << (tv.g_tie_ok ? "true" : "false")
+       << ", \"overall_ok\": " << (tv.overall_ok ? "true" : "false") << "},\n";
+
+    // Slots
+    os << "      \"slots\": [";
+    for (unsigned p = 0; p < tv.verifier_cfg.bank_size; p++) {
+      if (p) os << ",";
+      const mi::MISlot &s = tv.verifier_cfg.slots[p];
+      os << "{\"active\":" << (s.active ? "true" : "false")
+         << ",\"check_max\":" << (s.check_max ? "true" : "false")
+         << ",\"check_mean\":" << (s.check_mean ? "true" : "false")
+         << ",\"tau_max\":" << s.tau_max
+         << ",\"tau_mean\":" << s.tau_mean
+         << ",\"layer\":" << s.dir.layer
+         << ",\"digest_hex\":\"" << mi::mi_digest_hex(s.dir.digest) << "\""
+         << ",\"s_t\":[";
+      if (p < tv.verifier_scores.size()) {
+        for (size_t t = 0; t < tv.verifier_scores[p].size(); t++) {
+          if (t) os << ",";
+          os << tv.verifier_scores[p][t];
+        }
+      }
+      os << "]}";
+    }
+    os << "],\n";
+
+    // Sparse B matrix (only non-zero entries)
+    os << "      \"B_rows\": " << rows << ", \"B_cols\": " << mi::MI_COLS << ",\n";
+    os << "      \"B_nonzero\": [";
+    bool first_nz = true;
+    for (size_t i = 0; i < rows; i++) {
+      for (size_t c = 0; c < mi::MI_COLS; c++) {
+        const E &val = tv.B_E[i * mi::MI_COLS + c];
+        if (!blk::is_zero(val)) {
+          if (!first_nz) os << ",";
+          first_nz = false;
+          os << "[" << i << "," << c << ",";
+          write_E_json(os, val);
+          os << "]";
+        }
+      }
+    }
+    os << "],\n";
+
+    // zt_msb
+    os << "      \"zt_msb\": [";
+    for (size_t q = 0; q < tv.zt_msb.size(); q++) {
+      if (q) os << ",";
+      write_E_json(os, tv.zt_msb[q]);
+    }
+    os << "],\n";
+
+    // link0
+    os << "      \"link0\": {\n";
+    os << "        \"psc_point\": [";
+    for (size_t i = 0; i < tv.link0.psc_point.size(); i++) {
+      if (i) os << ",";
+      write_E_json(os, tv.link0.psc_point[i]);
+    }
+    os << "],\n";
+    os << "        \"psc_beta\": ";
+    write_E_json(os, tv.link0.psc_beta);
+    os << ",\n";
+    os << "        \"psc_form\": [";
+    for (size_t i = 0; i < tv.link0.psc_form.size(); i++) {
+      if (i) os << ",";
+      write_E_json(os, tv.link0.psc_form[i]);
+    }
+    os << "],\n";
+    os << "        \"psc_row_target\": ";
+    write_E_json(os, tv.link0.psc_row_target);
+    os << ",\n";
+    os << "        \"psc_end_val\": ";
+    write_E_json(os, tv.link0.psc_end_val);
+    os << ",\n";
+    os << "        \"theta\": ";
+    write_E_json(os, tv.link0.theta);
+    os << ",\n";
+    os << "        \"masks\": [";
+    for (size_t i = 0; i < tv.link0.masks.size(); i++) {
+      if (i) os << ",";
+      write_E_json(os, tv.link0.masks[i]);
+    }
+    os << "]\n      }\n";
+    os << "    }" << (vi + 1 < vecs.size() ? "," : "") << "\n";
+  }
+  os << "  ]\n}\n";
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  std::string dump_path;
+  for (int i = 1; i < argc; i++) {
+    if (std::string(argv[i]) == "--dump-vectors" && i + 1 < argc) {
+      dump_path = argv[++i];
+    } else {
+      fprintf(stderr, "Usage: %s [--dump-vectors <path.json>]\n", argv[0]);
+      return 2;
+    }
+  }
+
+  std::vector<TestVector> dumped;
+  std::vector<TestVector> *dump_ptr = dump_path.empty() ? nullptr : &dumped;
+
+  int passed = 0, failed = 0;
+  auto check_case = [&](const Scenario &sc, bool require_g_tie_true_link0_false = false) {
+    const RunOutcome out = run_scenario(sc, dump_ptr);
+    bool ok = (out.overall_ok == sc.expect_pass);
+    if (require_g_tie_true_link0_false) {
+      ok = ok && out.g_tie_ok && !out.link0_eq_ok;
+    }
+    if (ok) {
+      passed++;
+      printf("[PASS] %-46s (expect=%s got=%s link0=%d g_tie=%d)\n", sc.name.c_str(),
+             sc.expect_pass ? "ACCEPT" : "REJECT", out.overall_ok ? "ACCEPT" : "REJECT",
+             (int)(out.channel_ok && out.link0_eq_ok), (int)out.g_tie_ok);
+    } else {
+      failed++;
+      printf("[FAIL] %-46s (expect=%s got=%s ch=%d link0=%d g_tie=%d)\n", sc.name.c_str(),
+             sc.expect_pass ? "ACCEPT" : "REJECT", out.overall_ok ? "ACCEPT" : "REJECT",
+             (int)out.channel_ok, (int)out.link0_eq_ok, (int)out.g_tie_ok);
+    }
+  };
+
+  // =========================================================================
+  // (a) Honest mi_bank 4 (4/4 active, 3/4 active, 0/4 active) & legacy mi_layer
+  // =========================================================================
+  {
+    // (a1) mi_bank 4: 4/4 active across multiple groups (layers 2, 10, 15, 29), mixed max/mean flags
+    Scenario sc;
+    sc.name = "a1_honest_bank4_4of4_active";
+    sc.category = "honest";
+    sc.expect_pass = true;
+    sc.lt = 3;  // T = 8
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 101;
+    auto cfg = make_bank_cfg(4, true);
+    const uint32_t layers[4] = {2, 10, 15, 29};
+    const bool cmax[4] = {true, true, true, false};
+    const bool cmean[4] = {true, false, true, true};
+    const int64_t tmax[4] = {500000, 1200000, 300000, 0};
+    const int64_t tmean[4] = {250000, 0, 150000, 400000};
+    sc.acts.resize(4);
+    for (unsigned p = 0; p < 4; p++) {
+      std::vector<int64_t> scores = {900000, -800000, 100000, 200000, 150000, 50000, -100000, 700000};
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = cmax[p];
+      cfg.slots[p].check_mean = cmean[p];
+      cfg.slots[p].tau_max = tmax[p];
+      cfg.slots[p].tau_mean = tmean[p];
+      cfg.slots[p].dir = make_dir(layers[p], std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (a2) mi_bank 4: 3/4 active (slot 2 inactive)
+    Scenario sc;
+    sc.name = "a2_honest_bank4_3of4_active";
+    sc.category = "honest";
+    sc.expect_pass = true;
+    sc.lt = 3;
+    sc.r = 1;
+    sc.e = 7;
+    sc.seed = 102;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    for (unsigned p : {0u, 1u, 3u}) {
+      std::vector<int64_t> scores = {50000, 10000, 20000, 30000, 40000, 50000, 60000, 999999};
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = true;
+      cfg.slots[p].check_mean = (p != 1u);
+      cfg.slots[p].tau_max = 100000;
+      cfg.slots[p].tau_mean = 50000;
+      cfg.slots[p].dir = make_dir(4 * p + 1, std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (a3) mi_bank 4: 0/4 active
+    Scenario sc;
+    sc.name = "a3_honest_bank4_0of4_active";
+    sc.category = "honest";
+    sc.expect_pass = true;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 103;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (a4) legacy mi_layer (bank_size = 1, bank_mode = false)
+    Scenario sc;
+    sc.name = "a4_honest_legacy_mi_layer";
+    sc.category = "honest";
+    sc.expect_pass = true;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 104;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int64_t> scores = {2000000, -1000000, 500000, 400000, 300000, 200000, 100000, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 5963379;
+    cfg.slots[0].tau_mean = 2305049;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (b) Exact equality boundaries: s_t == tau_max and sum s_t == (e-r)*tau_mean
+  // =========================================================================
+  {
+    Scenario sc;
+    sc.name = "b1_exact_equality_max_and_mean";
+    sc.category = "boundary";
+    sc.expect_pass = true;
+    sc.lt = 3;  // T = 8
+    sc.r = 2;
+    sc.e = 6;  // e - r = 4
+    sc.seed = 201;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // Reply tokens t=2,3,4,5: scores = [100000, 100000, 100000, 100000]
+    // Exact max = 100000 == tau_max; exact sum = 400000 == 4 * 100000.
+    // Prompt tokens exceed tau_max (allowed! prompt uses MI_OFF = 2^37).
+    std::vector<int64_t> scores = {5000000, -5000000, 100000, 100000, 100000, 100000, 9999999, -9999999};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100000;
+    cfg.slots[0].tau_mean = 100000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+
+    // Slot 1: check_max=false, check_mean=true, exact mean equality
+    std::vector<int64_t> scores1 = {0, 0, 50000, 150000, 200000, 0, 0, 0};  // sum = 400000 = 4 * 100000
+    auto [v1, a1] = make_exact_score_pair(scores1, 8);
+    cfg.slots[1].active = true;
+    cfg.slots[1].check_max = false;
+    cfg.slots[1].check_mean = true;
+    cfg.slots[1].tau_max = 0;
+    cfg.slots[1].tau_mean = 100000;
+    cfg.slots[1].dir = make_dir(13, std::move(v1));
+    sc.acts[1] = std::move(a1);
+
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (c) Negative thresholds (tau_max = -5000000, tau_mean = -3000000): signed Goldilocks wrap
+  // =========================================================================
+  {
+    // (c1) Honest negative thresholds (including exact equality on one token)
+    Scenario sc;
+    sc.name = "c1_negative_tau_honest";
+    sc.category = "negative";
+    sc.expect_pass = true;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 301;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // Reply scores <= -5000000; sum = -20500000 <= 4 * (-3000000) = -12000000
+    std::vector<int64_t> scores = {1000000, 2000000, -5000000, -5100000, -5200000, -5200000, 3000000, 4000000};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = -5000000;
+    cfg.slots[0].tau_mean = -3000000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+
+    // Slot 1: check_max=false, check_mean=true with negative tau_mean = -3000000
+    std::vector<int64_t> scores1 = {0, 0, -3000000, -3000000, -3000000, -3000000, 0, 0};
+    auto [v1, a1] = make_exact_score_pair(scores1, 8);
+    cfg.slots[1].active = true;
+    cfg.slots[1].check_max = false;
+    cfg.slots[1].check_mean = true;
+    cfg.slots[1].tau_mean = -3000000;
+    cfg.slots[1].dir = make_dir(15, std::move(v1));
+    sc.acts[1] = std::move(a1);
+
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (c2) Negative tau_max off-by-1: s_t = tau_max + 1 = -4999999 -> REJECT
+    Scenario sc;
+    sc.name = "c2_negative_tau_max_off_by_1_reject";
+    sc.category = "negative";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 302;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, -4999999, -5100000, -5200000, -5300000, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = -5000000;
+    cfg.slots[0].tau_mean = -3000000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (c3) Negative tau_mean off-by-1: sum s_t = 4*(-3000000) + 1 = -11999999 -> REJECT
+    Scenario sc;
+    sc.name = "c3_negative_tau_mean_off_by_1_reject";
+    sc.category = "negative";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 303;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, -3000000, -3000000, -3000000, -2999999, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = false;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_mean = -3000000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (d) Non-binary B forgery (linear G_g tie equation STILL HOLDS mod p!)
+  // =========================================================================
+  {
+    // (d1) B(t, 0) = 2 instead of B(t, 1) = 1: linear tie equation holds, PSC booleanity MUST reject!
+    Scenario sc;
+    sc.name = "d1_non_binary_B_val2_forgery";
+    sc.category = "non_binary_B";
+    sc.expect_pass = false;
+    sc.lt = 3;  // T = 8
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 401;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // Token t=2 has slack d_2 = tau_max - s_2 = 100 - 98 = 2.
+    std::vector<int64_t> scores = {0, 0, 98, 90, 80, 70, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].tau_mean = 90;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    // Replace (B[2,0]=0, B[2,1]=1) with (B[2,0]=2, B[2,1]=0): linear sum 2*1 + 0*2 = 2 is preserved!
+    B_bytes[2 * mi::MI_COLS + 0] = 2;
+    B_bytes[2 * mi::MI_COLS + 1] = 0;
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    // Explicitly assert that G_g tie STILL holds while Link 0 booleanity REJECTS!
+    check_case(sc, /*require_g_tie_true_link0_false=*/true);
+  }
+  {
+    // (d2) B(t, 0) = p - 1 (-1 mod p) on an illegal score s_t = tau_max + 1!
+    // Linear tie equation (tau_max + 1) + (p - 1) == tau_max (mod p) HOLDS!
+    // Mean slack equation ALSO HOLDS if B_mean is set consistently!
+    // Only Link 0's PSC booleanity sumcheck catches it!
+    Scenario sc;
+    sc.name = "d2_non_binary_B_p_minus_1_forgery";
+    sc.category = "non_binary_B";
+    sc.expect_pass = false;
+    sc.lt = 3;  // T = 8
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 402;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // Token t=2 has ILLEGAL score s_2 = 101 > tau_max = 100!
+    // Mean sum = 101 + 50 + 50 + 50 = 251 <= 4 * 90 = 360 (mean is honest).
+    std::vector<int64_t> scores = {0, 0, 101, 50, 50, 50, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].tau_mean = 90;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    // Forge row t=2: B[2, 0] = p - 1 = -1 mod p!
+    sc.custom_B_E[2 * mi::MI_COLS + 0] = E::from(from_u64(P - 1));
+    check_case(sc, /*require_g_tie_true_link0_false=*/true);
+  }
+  {
+    // (d3) Non-binary B(t,0)=p-1 PLUS spoofed end_val -> STILL REJECTED!
+    Scenario sc;
+    sc.name = "d3_non_binary_B_p_minus_1_spoof_endval";
+    sc.category = "non_binary_B";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 403;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, 101, 50, 50, 50, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = false;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    sc.custom_B_E[2 * mi::MI_COLS + 0] = E::from(from_u64(P - 1));
+    sc.spoof_end_val = true;
+    sc.spoof_delta = E::one();
+    check_case(sc, /*require_g_tie_true_link0_false=*/true);
+  }
+
+  // =========================================================================
+  // (e) Off-by-1 threshold attacks (max +1 and mean +1)
+  // =========================================================================
+  {
+    // (e1) s_t = tau_max + 1 (even by +1!) -> REJECT
+    Scenario sc;
+    sc.name = "e1_off_by_1_tau_max_reject";
+    sc.category = "off_by_1";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 501;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, 100001, 50000, 50000, 50000, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100000;
+    cfg.slots[0].tau_mean = 100000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (e2) s_t = tau_max + 1 with binary 37-bit wrap (all 1s = 2^37 - 1) -> REJECT
+    Scenario sc;
+    sc.name = "e2_off_by_1_tau_max_37bit_wrap_reject";
+    sc.category = "off_by_1";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 502;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, 100001, 50000, 50000, 50000, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = false;
+    cfg.slots[0].tau_max = 100000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    for (unsigned k = 0; k < mi::MI_TOK_BITS; k++) B_bytes[2 * mi::MI_COLS + k] = 1;  // 2^37 - 1
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    check_case(sc);
+  }
+  {
+    // (e3) sum s_t = (e - r) * tau_mean + 1 -> REJECT (caught by Link 0 mean-slack claim!)
+    Scenario sc;
+    sc.name = "e3_off_by_1_tau_mean_reject";
+    sc.category = "off_by_1";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;  // e - r = 4
+    sc.seed = 503;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // sum = 50000 + 50000 + 50000 + 50001 = 200001 == 4*50000 + 1; max 50001 <= 100000 (max is honest!)
+    std::vector<int64_t> scores = {0, 0, 50000, 50000, 50000, 50001, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100000;
+    cfg.slots[0].tau_mean = 50000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (f) Single-slot cross-talk: slots 0, 2, 3 honest; slot 1 tampered on 1 token or 1 bit
+  // =========================================================================
+  {
+    // (f1) Slot 1 tampered on 1 token (s_t = tau_max + 1)
+    Scenario sc;
+    sc.name = "f1_crosstalk_slot1_1token_reject";
+    sc.category = "cross_talk";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 601;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    for (unsigned p = 0; p < 4; p++) {
+      std::vector<int64_t> scores = {0, 0, 50000, 50000, 50000, 50000, 0, 0};
+      if (p == 1) scores[4] = 100001;  // tamper only slot 1, token 4!
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = true;
+      cfg.slots[p].check_mean = true;
+      cfg.slots[p].tau_max = 100000;
+      cfg.slots[p].tau_mean = 80000;
+      cfg.slots[p].dir = make_dir(5 * p + 2, std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (f2) Slot 1 tampered on 1 single bit of committed B (prover proves honest B, committed B has 1 bit flipped)
+    Scenario sc;
+    sc.name = "f2_crosstalk_slot1_1bit_flip_reject";
+    sc.category = "cross_talk";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 602;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    for (unsigned p = 0; p < 4; p++) {
+      std::vector<int64_t> scores = {0, 0, 50000, 50000, 50000, 50000, 0, 0};
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = true;
+      cfg.slots[p].check_mean = true;
+      cfg.slots[p].tau_max = 100000;
+      cfg.slots[p].tau_mean = 80000;
+      cfg.slots[p].dir = make_dir(5 * p + 2, std::move(v));
+      int64_t ms = 0, ss = 0;
+      mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[p], scores, B_bytes.data() + p * T * mi::MI_COLS, ms, ss);
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    sc.tamper_committed_B_E = true;
+    sc.committed_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.committed_B_E[i] = E::from(from_u64(B_bytes[i]));
+    // Flip 1 bit in slot 1, token 3, col 5
+    const size_t idx = (1 * T + 3) * mi::MI_COLS + 5;
+    sc.committed_B_E[idx] = E::one() - sc.committed_B_E[idx];
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (g) Binding tamper: 1-bit flip in v[j], layer, flags, tau_max, tau_mean
+  // =========================================================================
+  auto make_binding_base = [&](const std::string &name, u64 seed) {
+    Scenario sc;
+    sc.name = name;
+    sc.category = "binding_tamper";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = seed;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    for (unsigned p = 0; p < 2; p++) {
+      std::vector<int64_t> scores = {0, 0, 10000, 20000, 30000, 40000, 0, 0};
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = true;
+      cfg.slots[p].check_mean = true;
+      cfg.slots[p].tau_max = 100000;
+      cfg.slots[p].tau_mean = 50000;
+      cfg.slots[p].dir = make_dir(10 + 3 * p, std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    return sc;
+  };
+  {
+    // (g1) 1-bit flip in v[j]
+    auto sc = make_binding_base("g1_binding_tamper_v_1bit", 701);
+    sc.verifier_cfg.slots[0].dir.v[0] ^= 1;
+    sc.verifier_cfg.slots[0].dir.digest = mi::mi_compute_direction_digest(sc.verifier_cfg.slots[0].dir.v);
+    check_case(sc);
+  }
+  {
+    // (g2) 1-bit flip in layer
+    auto sc = make_binding_base("g2_binding_tamper_layer_1bit", 702);
+    sc.verifier_cfg.slots[1].dir.layer ^= 1;
+    check_case(sc);
+  }
+  {
+    // (g3) 1-bit flip in flags (check_mean toggled)
+    auto sc = make_binding_base("g3_binding_tamper_flags_1bit", 703);
+    sc.verifier_cfg.slots[0].check_mean = !sc.verifier_cfg.slots[0].check_mean;
+    check_case(sc);
+  }
+  {
+    // (g4) 1-bit flip in tau_max
+    auto sc = make_binding_base("g4_binding_tamper_tau_max_1bit", 704);
+    sc.verifier_cfg.slots[0].tau_max ^= 1;
+    check_case(sc);
+  }
+  {
+    // (g5) 1-bit flip in tau_mean
+    auto sc = make_binding_base("g5_binding_tamper_tau_mean_1bit", 705);
+    sc.verifier_cfg.slots[1].tau_mean ^= 1;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (h) Extreme range edges: r=0 e=T, single-token e=r+1, worst-case |v|=4095 |a|=2047 d=4096
+  // =========================================================================
+  {
+    // (h1) r = 0, e = T (all tokens are reply tokens) -> PASS
+    Scenario sc;
+    sc.name = "h1_extreme_r0_eT_pass";
+    sc.category = "extreme_range";
+    sc.expect_pass = true;
+    sc.lt = 3;  // T = 8
+    sc.r = 0;
+    sc.e = 8;
+    sc.seed = 801;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {10, 20, 30, 40, 50, 60, 70, 80};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 80;
+    cfg.slots[0].tau_mean = 45;  // sum = 360 = 8 * 45
+    cfg.slots[0].dir = make_dir(0, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (h2) Single-token reply e = r + 1 -> PASS
+    Scenario sc;
+    sc.name = "h2_extreme_single_token_pass";
+    sc.category = "extreme_range";
+    sc.expect_pass = true;
+    sc.lt = 3;  // T = 8
+    sc.r = 5;
+    sc.e = 6;  // e - r = 1
+    sc.seed = 802;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {999999, 999999, 999999, 999999, 999999, 12345, 999999, 999999};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 12345;
+    cfg.slots[0].tau_mean = 12345;
+    cfg.slots[0].dir = make_dir(31, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (h3) Worst-case |v_j| = 4095, |a| = 2047, d = 4096 (|s_t| = 34,334,576,640 <= 2^35) -> PASS
+    Scenario sc;
+    sc.name = "h3_extreme_worst_case_d4096_pass";
+    sc.category = "extreme_range";
+    sc.expect_pass = true;
+    sc.lt = 2;  // T = 4
+    sc.r = 1;
+    sc.e = 3;
+    sc.seed = 803;
+    const size_t d = 4096, T = 4;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int32_t> v(d, 4095);
+    std::vector<int32_t> a(T * d, 0);
+    // t=0 (prompt): +2047 -> s_0 = +34,334,576,640
+    // t=1 (reply):  +2047 -> s_1 = +34,334,576,640
+    // t=2 (reply):  -2047 -> s_2 = -34,334,576,640 (max slack from tau_max=+2^35 is ~2^36 - 1 < 2^37!)
+    // t=3 (prompt): -2047 -> s_3 = -34,334,576,640 (prompt slack 2^37 - s_3 ~ 1.71e11 < 2^38!)
+    for (size_t j = 0; j < d; j++) {
+      a[0 * d + j] = 2047;
+      a[1 * d + j] = 2047;
+      a[2 * d + j] = -2047;
+      a[3 * d + j] = -2047;
+    }
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = mi::MI_MAX_ABS_TAU;  // +2^35 = 34,359,738,368
+    cfg.slots[0].tau_mean = 0;                  // sum of reply = 0 == 2 * 0
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (h4) Worst-case |v_j| = 4095, |a| = 2047, d = 4096, off-by-1 tau_max = s_1 - 1 -> REJECT
+    Scenario sc;
+    sc.name = "h4_extreme_worst_case_d4096_off1_reject";
+    sc.category = "extreme_range";
+    sc.expect_pass = false;
+    sc.lt = 2;  // T = 4
+    sc.r = 1;
+    sc.e = 3;
+    sc.seed = 804;
+    const size_t d = 4096, T = 4;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int32_t> v(d, 4095);
+    std::vector<int32_t> a(T * d, 0);
+    for (size_t j = 0; j < d; j++) {
+      a[1 * d + j] = 2047;   // s_1 = +34,334,576,640
+      a[2 * d + j] = -2047;  // s_2 = -34,334,576,640
+    }
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = false;
+    cfg.slots[0].tau_max = 4096ll * 4095ll * 2047ll - 1ll;  // off by 1!
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (i) Runtime no-overflow guard checks (mi::mi_check_no_overflow)
+  // =========================================================================
+  {
+    auto check_overflow = [&](const char *label, uint32_t d, uint32_t T, bool expect_ok) {
+      std::string err;
+      const bool got = mi::mi_check_no_overflow(d, T, err);
+      if (got == expect_ok) {
+        passed++;
+        printf("[PASS] %-46s (d=%u T=%u expect=%s got=%s)\n", label, d, T, expect_ok ? "OK" : "ERR",
+               got ? "OK" : "ERR");
+      } else {
+        failed++;
+        printf("[FAIL] %-46s (d=%u T=%u expect=%s got=%s err=%s)\n", label, d, T, expect_ok ? "OK" : "ERR",
+               got ? "OK" : "ERR", err.c_str());
+      }
+    };
+    check_overflow("i1_overflow_guard_llama3_8b_ok", 4096, 256, true);
+    check_overflow("i2_overflow_guard_d_zero_reject", 0, 256, false);
+    check_overflow("i3_overflow_guard_d_4100_reject", 4100, 256, false);
+    check_overflow("i4_overflow_guard_T_257_reject", 4096, 257, false);
+    check_overflow("i5_overflow_guard_T_1_reject", 4096, 1, false);
+  }
+
+  // =========================================================================
+  // (j) Invalid range & lt > 8 rejection by mi_verify_link and mi_fill_slot_witness
+  // =========================================================================
+  {
+    auto check_bool = [&](const char *label, bool cond) {
+      if (cond) {
+        passed++;
+        printf("[PASS] %-46s\n", label);
+      } else {
+        failed++;
+        printf("[FAIL] %-46s\n", label);
+      }
+    };
+
+    auto cfg = make_bank_cfg(1, false);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].dir = make_dir(10, std::vector<int32_t>(8, 1));
+    std::string reqH;
+    const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, reqH);
+    const std::vector<u8> bind_vec(reqH.begin(), reqH.end());
+
+    auto verify_returns_false = [&](unsigned lt_test, u64 r_test, u64 e_test) -> bool {
+      Plan plan_v(blk::setting_goldilocks());
+      mi::plan_mi(plan_v, lt_test, 0, 1);
+      const Planned planned_v = plan_v.finish();
+      std::vector<u8> dummy_proof(64, 0);
+      Reader reader(dummy_proof.data(), dummy_proof.size());
+      Binder binder(0x4d490001ull, planned_v);
+      (void)binder.configuration(Digest{});
+      (void)binder.statement("mi_request", bind_vec);
+      VerifierSession session;
+      VerifierRounds ch(binder, reader, session);
+      ReqEquation eq;
+      return !mi::mi_verify_link(ch, /*mi_link=*/0, lt_test, r_test, e_test, bound, eq);
+    };
+
+    auto fill_returns_false = [&](unsigned lt_test, u64 r_test, u64 e_test) -> bool {
+      const size_t T_test = size_t(1) << lt_test;
+      std::vector<int64_t> scores(T_test, 0);
+      std::vector<u8> B_slice(T_test * mi::MI_COLS, 0);
+      int64_t ms = 0, ss = 0;
+      return !mi::mi_fill_slot_witness(lt_test, r_test, e_test, cfg.slots[0], scores, B_slice.data(), ms, ss);
+    };
+
+    check_bool("j1_invalid_range_e_eq_r_verify_reject", verify_returns_false(3, 4, 4));
+    check_bool("j2_invalid_range_r_gt_e_verify_reject", verify_returns_false(3, 5, 3));
+    check_bool("j3_invalid_range_e_gt_T_verify_reject", verify_returns_false(3, 2, 9));
+    check_bool("j4_invalid_lt9_T512_verify_reject", verify_returns_false(9, 0, 512));
+    check_bool("j5_invalid_range_e_eq_r_fill_reject", fill_returns_false(3, 4, 4));
+    check_bool("j6_invalid_range_r_gt_e_fill_reject", fill_returns_false(3, 5, 3));
+    check_bool("j7_invalid_range_e_gt_T_fill_reject", fill_returns_false(3, 2, 9));
+    check_bool("j8_invalid_lt9_T512_fill_reject", fill_returns_false(9, 0, 512));
+  }
+
+  // =========================================================================
+  // (k) mi_bank 16 (max fanout P = 16, log_slots = 4): honest & single-slot tamper
+  // =========================================================================
+  {
+    // (k1) Honest mi_bank 16 (16/16 active across layers 0..30) -> ACCEPT
+    Scenario sc;
+    sc.name = "k1_honest_bank16_16of16_active";
+    sc.category = "honest";
+    sc.expect_pass = true;
+    sc.lt = 2;  // T = 4
+    sc.r = 1;
+    sc.e = 3;
+    sc.seed = 1101;
+    auto cfg = make_bank_cfg(16, true);
+    sc.acts.resize(16);
+    for (unsigned p = 0; p < 16; p++) {
+      std::vector<int64_t> scores = {50000, 10000 + (int64_t)p * 100, 20000 - (int64_t)p * 50, -30000};
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = (p % 3 != 2);
+      cfg.slots[p].check_mean = (p % 3 != 1);
+      cfg.slots[p].tau_max = cfg.slots[p].check_max ? 30000 : 0;
+      cfg.slots[p].tau_mean = cfg.slots[p].check_mean ? 20000 : 0;
+      cfg.slots[p].dir = make_dir(2 * p, std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (k2) mi_bank 16: slots 0..14 honest, slot 15 tampered on 1 token -> REJECT
+    Scenario sc;
+    sc.name = "k2_bank16_slot15_tamper_reject";
+    sc.category = "cross_talk";
+    sc.expect_pass = false;
+    sc.lt = 2;  // T = 4
+    sc.r = 1;
+    sc.e = 3;
+    sc.seed = 1102;
+    auto cfg = make_bank_cfg(16, true);
+    sc.acts.resize(16);
+    for (unsigned p = 0; p < 16; p++) {
+      std::vector<int64_t> scores = {0, 10000, 20000, 0};
+      if (p == 15) scores[2] = 30001;  // off by +1 on slot 15!
+      auto [v, a] = make_exact_score_pair(scores, 8);
+      cfg.slots[p].active = true;
+      cfg.slots[p].check_max = true;
+      cfg.slots[p].check_mean = true;
+      cfg.slots[p].tau_max = 30000;
+      cfg.slots[p].tau_mean = 25000;
+      cfg.slots[p].dir = make_dir(2 * p, std::move(v));
+      sc.acts[p] = std::move(a);
+    }
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (l) T = 256 (lt = 8) worst-case check_max=false, check_mean=true
+  // =========================================================================
+  {
+    // (l1) T=256, check_max=false, check_mean=true, negative tau_mean = -4096*4095*2047 (exact equality) -> ACCEPT
+    Scenario sc;
+    sc.name = "l1_T256_mean_only_neg_tau_exact_pass";
+    sc.category = "extreme_range";
+    sc.expect_pass = true;
+    sc.lt = 8;  // T = 256
+    sc.r = 0;
+    sc.e = 256;
+    sc.seed = 1201;
+    const size_t d = 4096, T = 256;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int32_t> v(d, 4095);
+    std::vector<int32_t> a(T * d, -2047);  // s_t = -34,334,576,640 for all 256 tokens
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = false;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 0;
+    cfg.slots[0].tau_mean = -4096ll * 4095ll * 2047ll;  // diff = tau_mean - 2^37 ~ -5*2^35
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (l2) T=256, check_max=false, check_mean=true, tau_mean = -MI_MAX_ABS_TAU (-2^35), s_t > tau_mean -> REJECT
+    Scenario sc;
+    sc.name = "l2_T256_mean_only_neg_2p35_reject";
+    sc.category = "extreme_range";
+    sc.expect_pass = false;
+    sc.lt = 8;  // T = 256
+    sc.r = 0;
+    sc.e = 256;
+    sc.seed = 1202;
+    const size_t d = 4096, T = 256;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int32_t> v(d, 4095);
+    std::vector<int32_t> a(T * d, -2047);  // s_t = -34,334,576,640 > -2^35 = -34,359,738,368
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = false;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_mean = -mi::MI_MAX_ABS_TAU;  // -2^35, diff = -5 * 2^35
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (l3) T=256, check_max=false, check_mean=true, max positive slack:
+    // tau_mean = +2^35, s_t = -4096*4095*2047 => delta = 256*(2^35 + 34,334,576,640) ~ 2^44 < 2^46 -> ACCEPT
+    Scenario sc;
+    sc.name = "l3_T256_mean_only_max_slack_2p44_pass";
+    sc.category = "extreme_range";
+    sc.expect_pass = true;
+    sc.lt = 8;  // T = 256
+    sc.r = 0;
+    sc.e = 256;
+    sc.seed = 1203;
+    const size_t d = 4096, T = 256;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int32_t> v(d, 4095);
+    std::vector<int32_t> a(T * d, -2047);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = false;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_mean = mi::MI_MAX_ABS_TAU;  // +2^35
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+  {
+    // (l4) T=256, check_max=false, check_mean=true, off-by-1 at T=256 -> REJECT
+    Scenario sc;
+    sc.name = "l4_T256_mean_only_off_by_1_reject";
+    sc.category = "extreme_range";
+    sc.expect_pass = false;
+    sc.lt = 8;  // T = 256
+    sc.r = 0;
+    sc.e = 256;
+    sc.seed = 1204;
+    const size_t d = 8, T = 256;
+    auto cfg = make_bank_cfg(1, false);
+    sc.acts.resize(1);
+    std::vector<int64_t> scores(T, 1000);
+    scores[255] = 1001;  // sum = 256*1000 + 1
+    auto [v, a] = make_exact_score_pair(scores, d);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = false;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_mean = 1000;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+    check_case(sc);
+  }
+
+  // =========================================================================
+  // (m) Mean-bit adversarial forgeries (non-binary B_mean = P-1 & 46-bit wrap)
+  // =========================================================================
+  {
+    // (m1) Non-binary B_mean(0) = P - 1 on illegal sum s_t = (e-r)*tau_mean + 1!
+    // Both G_g tie equation AND mean-slack equation STILL HOLD mod p!
+    // Caught ONLY by Link 0's PSC booleanity sumcheck!
+    Scenario sc;
+    sc.name = "m1_non_binary_B_mean_p_minus_1_forgery";
+    sc.category = "non_binary_B_mean";
+    sc.expect_pass = false;
+    sc.lt = 3;  // T = 8
+    sc.r = 2;
+    sc.e = 6;  // e - r = 4
+    sc.seed = 1301;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    // Reply scores: [50, 50, 50, 51] -> sum = 201 = 4*50 + 1 (illegal mean, honest max <= 100)
+    std::vector<int64_t> scores = {0, 0, 50, 50, 50, 51, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].tau_mean = 50;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    // Forge B_mean(0) = P - 1 = -1 mod p so mean-slack equation holds mod p!
+    sc.custom_B_E[0 * mi::MI_COLS + mi::MI_MEAN_COL0] = E::from(from_u64(P - 1));
+    check_case(sc, /*require_g_tie_true_link0_false=*/true);
+  }
+  {
+    // (m2) 46-bit binary wrap (B_mean = all 1s = 2^46 - 1) on tau_mean off-by-1 -> REJECT
+    Scenario sc;
+    sc.name = "m2_46bit_wrap_B_mean_off_by_1_reject";
+    sc.category = "off_by_1";
+    sc.expect_pass = false;
+    sc.lt = 3;
+    sc.r = 2;
+    sc.e = 6;
+    sc.seed = 1302;
+    auto cfg = make_bank_cfg(4, true);
+    sc.acts.resize(4);
+    std::vector<int64_t> scores = {0, 0, 50, 50, 50, 51, 0, 0};
+    auto [v, a] = make_exact_score_pair(scores, 8);
+    cfg.slots[0].active = true;
+    cfg.slots[0].check_max = true;
+    cfg.slots[0].check_mean = true;
+    cfg.slots[0].tau_max = 100;
+    cfg.slots[0].tau_mean = 50;
+    cfg.slots[0].dir = make_dir(10, std::move(v));
+    sc.acts[0] = std::move(a);
+    sc.prover_cfg = cfg;
+    sc.verifier_cfg = cfg;
+
+    const size_t T = 8;
+    std::vector<u8> B_bytes(4 * T * mi::MI_COLS, 0);
+    int64_t ms = 0, ss = 0;
+    (void)mi::mi_fill_slot_witness(sc.lt, sc.r, sc.e, cfg.slots[0], scores, B_bytes.data(), ms, ss);
+    for (unsigned k = 0; k < mi::MI_MEAN_HALF_BITS; k++) {
+      B_bytes[0 * mi::MI_COLS + mi::MI_MEAN_COL0 + k] = 1;
+      B_bytes[1 * mi::MI_COLS + mi::MI_MEAN_COL0 + k] = 1;
+    }
+    sc.use_custom_B_E = true;
+    sc.custom_B_E.resize(B_bytes.size());
+    for (size_t i = 0; i < B_bytes.size(); i++) sc.custom_B_E[i] = E::from(from_u64(B_bytes[i]));
+    check_case(sc, /*require_g_tie_true_link0_false=*/true);
+  }
+
+  // =========================================================================
+  // (n) Domain separation (mi_layer vs mi_bank 1), dirty inactive slot & is_bound_in
+  // =========================================================================
+  {
+    auto check_bool = [&](const char *label, bool cond) {
+      if (cond) {
+        passed++;
+        printf("[PASS] %-46s\n", label);
+      } else {
+        failed++;
+        printf("[FAIL] %-46s\n", label);
+      }
+    };
+
+    // (n1) mi_layer (52B) vs mi_bank 1 (56B) binding bytes must differ
+    auto cfg_layer = make_bank_cfg(1, false);
+    cfg_layer.mi_layer = 10;
+    cfg_layer.slots[0].active = true;
+    cfg_layer.slots[0].check_max = true;
+    cfg_layer.slots[0].tau_max = 12345;
+    cfg_layer.slots[0].dir = make_dir(10, std::vector<int32_t>(8, 7));
+
+    auto cfg_bank1 = make_bank_cfg(1, true);
+    cfg_bank1.slots[0] = cfg_layer.slots[0];
+
+    const std::vector<u8> b_layer = mi::mi_binding_bytes(cfg_layer);
+    const std::vector<u8> b_bank1 = mi::mi_binding_bytes(cfg_bank1);
+    check_bool("n1_domain_sep_mi_layer_vs_mi_bank1", b_layer.size() == 52 && b_bank1.size() == 56 && b_layer != b_bank1);
+
+    // (n2) Dirty inactive slot is canonicalized to zero by bind_mi_request
+    auto cfg_dirty = make_bank_cfg(4, true);
+    cfg_dirty.slots[0].active = true;
+    cfg_dirty.slots[0].check_max = true;
+    cfg_dirty.slots[0].check_mean = false;
+    cfg_dirty.slots[0].tau_max = 500;
+    cfg_dirty.slots[0].tau_mean = 999999999ll;  // unused threshold garbage!
+    cfg_dirty.slots[0].dir = make_dir(10, std::vector<int32_t>(8, 3));
+    // Slot 1 inactive with dirty garbage
+    cfg_dirty.slots[1].active = false;
+    cfg_dirty.slots[1].check_max = true;
+    cfg_dirty.slots[1].check_mean = true;
+    cfg_dirty.slots[1].tau_max = 123456789012345ll;
+    cfg_dirty.slots[1].tau_mean = -98765432109876ll;
+    cfg_dirty.slots[1].dir.layer = 99;
+    std::string reqH = "prefix_request_bytes";
+    const mi::BoundMIRequest bound_dirty = mi::bind_mi_request(cfg_dirty, reqH);
+    const bool sanitized_ok = !bound_dirty.cfg().slots[1].active && !bound_dirty.cfg().slots[1].check_max &&
+                              !bound_dirty.cfg().slots[1].check_mean && bound_dirty.cfg().slots[1].tau_max == 0 &&
+                              bound_dirty.cfg().slots[1].tau_mean == 0 && bound_dirty.cfg().slots[1].dir.layer == 0 &&
+                              bound_dirty.cfg().slots[0].tau_mean == 0;
+    check_bool("n2_dirty_inactive_slot_sanitized", sanitized_ok);
+
+    // (n3) BoundMIRequest::is_bound_in checks live Binder request bytes
+    const std::vector<u8> full_req(reqH.begin(), reqH.end());
+    std::vector<u8> flipped_req = full_req;
+    flipped_req.back() ^= 1;
+    std::vector<u8> prefix_only(reqH.begin(), reqH.begin() + 20);
+    std::vector<u8> empty_req;
+    const bool bound_checks_ok = bound_dirty.is_bound_in(full_req) && !bound_dirty.is_bound_in(flipped_req) &&
+                                 !bound_dirty.is_bound_in(prefix_only) && !bound_dirty.is_bound_in(empty_req);
+    check_bool("n3_is_bound_in_catches_tamper", bound_checks_ok);
+  }
+
+  if (!dump_path.empty()) {
+    write_vectors_json(dump_path, dumped);
+    printf("Dumped %zu test vectors to %s\n", dumped.size(), dump_path.c_str());
+  }
+
+  printf("mi_soundness_test: %d/%d passed (%d failed)\n", passed, passed + failed, failed);
+  return failed ? 1 : 0;
+}
