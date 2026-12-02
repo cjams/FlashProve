@@ -5,6 +5,7 @@ import MIBank.Booleanity
 import MIBank.CrossLink
 import MIBank.Completeness
 import MIBank.GoldilocksField
+import MIBank.JSpace
 
 /-!
 # Axiom Audit & Llama-3-8B Non-Vacuity Witnesses
@@ -206,6 +207,140 @@ example :
     miLinkTotalErrorNum 8 2 4 = 56 := by
   decide
 
+/-! ### Non-Vacuity Examples for `MI_JSPACE` at Llama-3-8B Parameters
+    (`d = 4096, T = 256, lt = 8, S_v = 32767, r = 128`) -/
+
+/-- Concrete bounded Llama-3-8B activations (`a(t, j) = 2047` for `j = 0`, `0` otherwise)
+    and basis (`V_tilde(m, j) = 32767` for `j = 0`, `0` otherwise). -/
+def llamaJSpaceAct : Nat → Nat → Int := fun _ j => if j = 0 then 2047 else 0
+def llamaJSpaceBasis : Nat → Nat → Int := fun _ j => if j = 0 then 32767 else 0
+
+/-- Forged public coordinate matrix shifting `C_pub(0, 0)` by `+1` while still passing the
+    public range check `|C_pub(t, m)| ≤ B_max`. -/
+def llamaJSpaceForgedC : Nat → Nat → Int :=
+  fun t m =>
+    if t = 0 ∧ m = 0 then
+      jspaceCoordTrue 4096 llamaJSpaceBasis llamaJSpaceAct 0 0 + 1
+    else
+      jspaceCoordTrue 4096 llamaJSpaceBasis llamaJSpaceAct t m
+
+/-- Example 7 (Theorem J1 & J3a): Llama-3-8B `MI_JSPACE` (`d = 4096, T = 256, lt = 8, S_v = 32767, r = 128`):
+    honest coordinates satisfy `|C_true(t, m)| ≤ B_max`, `2 * B_max < p`, exact integer no-wrap,
+    and `lhs(γ, z) = rhs(γ, z)` for ALL `(γ, z) ∈ GoldilocksE × GoldilocksE^8`! -/
+example :
+    let d := 4096
+    let lt := 8
+    let S_v := 32767
+    let r := 128
+    let C_honest := jspaceCoordTrue d llamaJSpaceBasis llamaJSpaceAct
+    2 * jspaceBMax d S_v < GOLDILOCKS_P ∧
+    (∀ (t : Fin (2 ^ lt)) (m : Fin r),
+      -(jspaceBMax d S_v : Int) ≤ C_honest t.val m.val ∧
+      C_honest t.val m.val ≤ (jspaceBMax d S_v : Int)) ∧
+    (∀ (γ : GoldilocksE) (z : Fin lt → GoldilocksE),
+      jspaceLhsInt lt d r llamaJSpaceBasis llamaJSpaceAct γ z =
+      jspaceRhsInt lt r C_honest γ z) := by
+  have ha : ∀ (t : Fin (2 ^ 8)), ∀ j, j < 4096 →
+      -(MI_MAX_ABS_A : Int) ≤ llamaJSpaceAct t.val j ∧ llamaJSpaceAct t.val j ≤ (MI_MAX_ABS_A : Int) := by
+    intro _ j _
+    unfold llamaJSpaceAct
+    split <;> decide
+  have hV : ∀ (m : Fin 128), ∀ j, j < 4096 →
+      -(32767 : Int) ≤ llamaJSpaceBasis m.val j ∧ llamaJSpaceBasis m.val j ≤ (32767 : Int) := by
+    intro _ j _
+    unfold llamaJSpaceBasis
+    split <;> decide
+  have hcomp := jspace_honest_completeness 8 4096 128 32767 llamaJSpaceBasis llamaJSpaceAct ha hV
+  exact ⟨jspace_llama3_8b_params.2.2.2.1, hcomp.1, hcomp.2⟩
+
+/-- Example 8 (Theorem J1 + J2 over `GoldilocksE`): Llama-3-8B `MI_JSPACE` (`d = 4096, T = 256,
+    lt = 8, S_v = 32767, r = 128`) with a single `+1` forgery in `C_pub(0, 0)` (which passes
+    the public range check `|C_pub| ≤ B_max`):
+    BOTH reverse-order (`γ` from `requestH`, then `z` in `G_g`) AND same-order cheating counts
+    over `GoldilocksE × GoldilocksE^8` are at most `135 * (p^3)^8` out of `(p^3)^9`
+    (soundness error `≤ 135 / p^3 < 2^{-184}`)! -/
+example :
+    countPairPredGammaFirst 8 (fun γ z =>
+      jspaceLhsInt 8 4096 128 llamaJSpaceBasis llamaJSpaceAct γ z =
+      jspaceRhsInt 8 128 llamaJSpaceForgedC γ z) ≤
+      135 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    countPairPredZFirst 8 (fun γ z =>
+      jspaceLhsInt 8 4096 128 llamaJSpaceBasis llamaJSpaceAct γ z =
+      jspaceRhsInt 8 128 llamaJSpaceForgedC γ z) ≤
+      135 * (GOLDILOCKS_P ^ 3) ^ 8 ∧
+    135 * 2 ^ 184 < GOLDILOCKS_P ^ 3 := by
+  have ha : ∀ (t : Fin (2 ^ 8)), ∀ j, j < 4096 →
+      -(MI_MAX_ABS_A : Int) ≤ llamaJSpaceAct t.val j ∧ llamaJSpaceAct t.val j ≤ (MI_MAX_ABS_A : Int) := by
+    intro _ j _
+    unfold llamaJSpaceAct
+    split <;> decide
+  have hV : ∀ (m : Fin 128), ∀ j, j < 4096 →
+      -(32767 : Int) ≤ llamaJSpaceBasis m.val j ∧ llamaJSpaceBasis m.val j ≤ (32767 : Int) := by
+    intro _ j _
+    unfold llamaJSpaceBasis
+    split <;> decide
+  have hval_true : ∀ t m, jspaceCoordTrue 4096 llamaJSpaceBasis llamaJSpaceAct t m = 32767 * 2047 := by
+    intro t m
+    unfold jspaceCoordTrue
+    have hsplit : sumInt (fun j => llamaJSpaceBasis m j * llamaJSpaceAct t j) 4096 =
+        sumInt (fun j => llamaJSpaceBasis m j * llamaJSpaceAct t j) 1 +
+        sumInt (fun i => llamaJSpaceBasis m (1 + i) * llamaJSpaceAct t (1 + i)) 4095 :=
+      sumInt_split _ 1 4095
+    rw [hsplit]
+    have hrest : sumInt (fun i => llamaJSpaceBasis m (1 + i) * llamaJSpaceAct t (1 + i)) 4095 = 0 := by
+      have hcongr :
+          sumInt (fun i => llamaJSpaceBasis m (1 + i) * llamaJSpaceAct t (1 + i)) 4095 =
+          sumInt (fun _ => (0 : Int)) 4095 := by
+        apply sumInt_congr
+        intro i _
+        unfold llamaJSpaceBasis llamaJSpaceAct
+        simp
+      rw [hcongr, sumInt_const]
+      rfl
+    rw [hrest]
+    simp [sumInt, llamaJSpaceBasis, llamaJSpaceAct]
+  have hpub : ∀ (t : Fin (2 ^ 8)) (m : Fin 128),
+      -(jspaceBMax 4096 32767 : Int) ≤ llamaJSpaceForgedC t.val m.val ∧
+      llamaJSpaceForgedC t.val m.val ≤ (jspaceBMax 4096 32767 : Int) := by
+    intro t m
+    unfold llamaJSpaceForgedC
+    rw [hval_true 0 0, hval_true t.val m.val]
+    split <;> decide
+  have hforge : ∃ (tStar : Fin (2 ^ 8)) (mStar : Fin 128),
+      llamaJSpaceForgedC tStar.val mStar.val ≠
+      jspaceCoordTrue 4096 llamaJSpaceBasis llamaJSpaceAct tStar.val mStar.val := by
+    refine ⟨⟨0, by decide⟩, ⟨0, by decide⟩, ?_⟩
+    unfold llamaJSpaceForgedC
+    simp only [and_self, ↓reduceIte]
+    omega
+  have hsnd := jspace_end_to_end_soundness_GoldilocksE 8 4096 128 32767
+    llamaJSpaceBasis llamaJSpaceAct llamaJSpaceForgedC
+    jspace_llama3_8b_params.2.2.2.1 ha hV hpub hforge
+  exact ⟨hsnd.1, hsnd.2, jspace_llama3_8b_params.2.2.2.2.2⟩
+
+/-- Example 9 (Theorem J3b): Multi-slot composition of `MI_BANK 4` + `MI_JSPACE 2`
+    (layers L15 and L20 with group size `Lam = 4`: L15 active in `G_3`, L20 active in `G_5`):
+    verifies exact unique-group partitioning and combined `(4 + 2)` power-batching soundness! -/
+example :
+    let slotL15 : MIJSpaceSlotSpec := { active := true, layer := 15, rank := 128, maxAbsV := 32767 }
+    let slotL20 : MIJSpaceSlotSpec := { active := true, layer := 20, rank := 128, maxAbsV := 32767 }
+    jspaceSlotActiveInGroup 4 3 slotL15 = true ∧
+    jspaceSlotActiveInGroup 4 5 slotL15 = false ∧
+    jspaceSlotActiveInGroup 4 5 slotL20 = true ∧
+    jspaceSlotActiveInGroup 4 3 slotL20 = false ∧
+    countFieldPred (fun θ : GoldilocksE =>
+      batchSumPow (4 + 2)
+        (concatGroupResiduals 4 2 (fun _ => (0 : GoldilocksE))
+          (fun s => if s.val = 0 then (1 : GoldilocksE) else 0)) θ = 0) ≤ 5 := by
+  have hbat := jspace_combined_batch_soundness (E := GoldilocksE) 4 2
+    (fun _ => (0 : GoldilocksE))
+    (fun s => if s.val = 0 then (1 : GoldilocksE) else 0)
+    (Or.inr ⟨⟨0, by decide⟩, by
+      intro h
+      exact Field.zero_ne_one h.symm⟩)
+  exact ⟨rfl, rfl, rfl, rfl,
+    Nat.le_trans (Nat.le_of_eq (countFieldPred_congr_dec _ _ _)) hbat⟩
+
 /-! ### Mechanical Axiom Audit (`#print axioms`) on ALL Main Theorems -/
 
 #print axioms MIBank.worst_case_score_bound
@@ -238,5 +373,30 @@ example :
 #print axioms MIBank.GoldilocksF.fieldCard_GoldilocksF
 #print axioms MIBank.GoldilocksF.nr_not_cube
 #print axioms MIBank.GoldilocksE.fieldCard_GoldilocksE
+#print axioms MIBank.jspace_max_bmax_nowrap
+#print axioms MIBank.jspace_bmax_nowrap_of_le
+#print axioms MIBank.jspace_coord_true_abs_le
+#print axioms MIBank.jspace_nowrap_iff
+#print axioms MIBank.jspace_nowrap_iff_E
+#print axioms MIBank.jspace_exact_int_from_activations
+#print axioms MIBank.jspace_exact_int_from_activations_E
+#print axioms MIBank.jspace_lhs_sub_rhs_eq
+#print axioms MIBank.jspace_lhs_sub_rhs_eq_mle
+#print axioms MIBank.jspace_lhs_sub_rhs_int_eq
+#print axioms MIBank.allChallengePairs_length
+#print axioms MIBank.countPairPredGammaFirst_eq_allChallengePairs
+#print axioms MIBank.countPairPredGammaFirst_eq_ZFirst
+#print axioms MIBank.batchSumPow_roots_le
+#print axioms MIBank.jspace_soundness_two_stage_reverse
+#print axioms MIBank.jspace_soundness_reverse_order
+#print axioms MIBank.jspace_soundness_same_order
+#print axioms MIBank.jspace_end_to_end_soundness_GoldilocksE
+#print axioms MIBank.jspace_honest_completeness_field
+#print axioms MIBank.jspace_honest_completeness
+#print axioms MIBank.jspace_slot_inactive_trivial
+#print axioms MIBank.jspace_slot_unique_group
+#print axioms MIBank.jspace_multislot_composition
+#print axioms MIBank.jspace_combined_batch_soundness
+#print axioms MIBank.jspace_llama3_8b_params
 
 end MIBank.Audit
