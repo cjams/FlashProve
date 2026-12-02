@@ -89,7 +89,8 @@ size_t borderCmpF = 0; // Comparisons of placement records made; `runStage` chec
           (rdXI.size() + (g == 0 ? 1 : 0) + rdXO.size()) * (size_t)(y.mxb >> la) +
           rdAD.size() * (size_t)y.parts[1] * (size_t)(y.mrow[1] >> lt) + rdAR.size() * (size_t)(y.mrow[2] >> lt) +
           rdQS.size() * (size_t)(y.mrow[3] >> lt) + 3;
-      P.nLin = lin + P.tl.lins(nX4);
+      const size_t miClaims = miBankMode ? (size_t)miBankSize : (miOn && g == miG ? 1u : 0u);
+      P.nLin = lin + P.tl.lins(nX4) + miClaims;
       P.nBatched = P.nLin + P.tl.equationsF(nX4);
     }
     {

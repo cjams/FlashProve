@@ -84,6 +84,7 @@ static_assert(sizeof(VF_SOURCE_DIGEST) == 65, "VF_SOURCE_DIGEST must have 64 dig
 #include "frame/req_frame.h"
 #include "frame/wf_units.h"
 #include "vf_weights_pending_claim.h"
+#include "mi/plan_rounds.h"
 // The layout of one tensor, a named family of values in a committed matrix. mat, the request
 // matrix: 0 af, 1 ad, 2 ar, 3 qa. Other fields: TenAt (vf_attention_shape.h).
 struct Ten {
@@ -861,6 +862,9 @@ struct PolScan {
   Hdr h;
   CallLines polCalls, polCallsH, polCallsA;
   bool lidbSeen = false, nminHSeen = false, egSeen = false, smaxSeen = false, xlSeen = false;
+  bool miLayerSeen = false, miBankSeen = false;
+  int miLayer = -1;
+  unsigned miBank = 0;
   /* The 4 DW optional lines of the parameter file, tsilu0 to texp<DW - 1>, hold the digests of the
      four public tables, DW words each, in the order SILU, FS (SIG if the line gcl is absent), the
      RoPE table, the softmax table. tblAt counts the lines read: after the scan it is 0 or TBLW. */
@@ -1089,13 +1093,35 @@ static void polScan(PolScan &PS, const string &polB) {
       /* Optional line "xl 5": verifier/docs/parameter-file.md, "9. Optional lines" and
        * "The optional lines on the model's arithmetic". */
       if (!strncmp(line, "xl ", 3)) {
-        if (!llSeen || xlSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-xl");
         oneSpelling();
         if (val != 5) refuse("policy-xl");
         residualStreamLimbs = 5;
         xlSeen = true;
+        continue;
+      }
+      /* Optional line "mi_layer <ell>": enables modular MI_g sub-proof on fixed layer ell. */
+      if (!strncmp(line, "mi_layer ", 9)) {
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+            !polCallsH.empty() || !scanned())
+          refuse("policy-mi-layer");
+        oneSpelling();
+        if (val > 4095) refuse("policy-mi-layer");
+        PS.miLayer = (int)val;
+        PS.miLayerSeen = true;
+        continue;
+      }
+      /* Optional line "mi_bank <P>": enables Link-0 MI_BANK fanout sub-proof with P direction slots. */
+      if (!strncmp(line, "mi_bank ", 8)) {
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+            !polCallsH.empty() || !scanned())
+          refuse("policy-mi-bank");
+        oneSpelling();
+        if (!blk::mi_is_valid_bank_size((unsigned)val)) refuse("policy-mi-bank");
+        PS.miBank = (unsigned)val;
+        PS.miBankSeen = true;
         continue;
       }
       /* Optional lines with the digests of the four public tables, DW words each:
@@ -1181,6 +1207,7 @@ static Lay polLayout(PolScan &PS) {
     refuse("internal-statement-prescan");
   if (PS.nminHSeen && (u32)NMINH <= h.nmin)
     refuse("policy-nminH"); // nmin itself is the default, which no line may state
+  if (PS.miLayerSeen && ((u64)PS.miLayer >= h.L)) refuse("policy-mi-layer");
   if (!tauServed(h.tau)) refuse("hid-tau");
   TAU = (int)h.tau; // combinations in a sub-proof's approximate range check (`tail` in names)
   Lay y = layout(h, polCalls);
@@ -1225,6 +1252,10 @@ struct CallInputs {
   PolicyNamed policy;            // -policy: the condition policy-named replaces exact-match
   const string *keyB = nullptr, *entryB = nullptr; // bytes of key.bin, leaf file; null if not given
   string idAsked;                  // the caller's commitment ID (-id), lower-case hex; empty: none
+  string miProbePath;              // -probe <file>: legacy single-layer MI direction file (mi_layer)
+  bool miCheckMax = false, miCheckMean = false;
+  i64 miTauMax = 0, miTauMean = 0;
+  vector<string> miDirectionSpecs; // -mi-direction <file>:<tau_max|off>:<tau_mean|off> (mi_bank)
 };
 /* The envelope of a CallInputs: `runStage` cannot read what a call is about before its plans are
    fixed, since the numbers, types and lengths of all that a proof holds must follow from the three
@@ -2091,6 +2122,21 @@ static int runStage(const StageInputs &in) {
       WPE * (rdAF.size() * GSaf + rdQA.size() * GSqa + (rdXI.size() + rdXO.size()) * GSxb + rdAD.size() * y.filled[1] +
              rdAR.size() * y.filled[2] + rdQS.size() * y.filled[3] + 3 * y.kbm);
 
+  const bool miBankMode = PS.miBankSeen;
+  const bool miOn = PS.miLayerSeen || miBankMode;
+  const unsigned miBankSize = miBankMode ? PS.miBank : 1u;
+  const unsigned miLogSlots = blk::mi_log2_pow2(miBankSize);
+  const u64 miG = miBankMode ? 0 : (PS.miLayerSeen ? (u64)PS.miLayer / Lam : 0);
+  const u64 miLam = PS.miLayerSeen ? (u64)PS.miLayer % Lam : 0;
+  size_t miLinkH = miOn ? (size_t)(2 * miG) : ~(size_t)0;
+  bool miVerifiedH = false;
+  blk::MIRequestConfig miCfgH;
+  miCfgH.enabled = miOn;
+  miCfgH.bank_mode = miBankMode;
+  miCfgH.mi_layer = PS.miLayer;
+  miCfgH.bank_size = miBankSize;
+  miCfgH.log_slots = miLogSlots;
+  if (miOn) miCfgH.slots.resize(miBankSize);
 #include "vf_layers_plan.inc"
 #include "vf_output_head_plan.inc"
   // Layer sub-proof G_g commits to an array PX_i (a "tree") for each border matrix, one that
@@ -2388,16 +2434,17 @@ static int runStage(const StageInputs &in) {
     return true;
   };
   bool onePlacement = true;
-  for (size_t l = 0; l < linksH.size(); l++) // linksH[0] is the first layer group's segment
+  const size_t g0Link = layersLinkH(0);
+  for (size_t l = 0; l < linksH.size(); l++) // g0Link is the first layer group's segment
     if (linksH[l].kind == 0) {
-      onePlacement = onePlacement && linksH[l].tl->pxMat.size() == linksH[0].tl->pxMat.size();
+      onePlacement = onePlacement && linksH[l].tl->pxMat.size() == linksH[g0Link].tl->pxMat.size();
       for (size_t i = 0; onePlacement && i < linksH[l].tl->pxMat.size(); i++)
         onePlacement = placedAlike(layoutH.find(l, "M" + std::to_string(linksH[l].tl->pxMat[i])),
-                                   layoutH.find(0, "M" + std::to_string(linksH[0].tl->pxMat[i])));
+                                   layoutH.find(g0Link, "M" + std::to_string(linksH[g0Link].tl->pxMat[i])));
     }
   string notServed =
-      servedForm({h.NE > 0, residualStreamLimbs == 5, RCL && GCL, h.toksrc == 1, layoutP != nullptr,
-                    tblAt == TBLW, !egSeen && !smaxSeen, h.Sx < 32, h.D == 2048, oneShift, onePlacement,
+      servedForm({true, residualStreamLimbs == 5, (h.NE == 0 || (RCL && GCL)), h.toksrc == 1, layoutP != nullptr,
+                    (h.NE == 0 || tblAt == TBLW), (!egSeen || h.NE == 0) && !smaxSeen, h.Sx < 32, h.D == 2048, oneShift, onePlacement,
                     h.Sx == 12 && h.rx == 8, rotaryServed(h.theta0, dh, h.lt),
                     normShifts, twoCodesH,
                     !ask.nextTokenAsked || ((u64)so.r + 1 == T && so.e == T),
@@ -2450,6 +2497,10 @@ static int runStage(const StageInputs &in) {
     if (RCL) printf("plan: the router's logits are clamped (line rcl)\n");
     if (GCL) printf("plan: the input of the SiLU table is clamped (line gcl)\n");
     if (residualStreamLimbs == 5) printf("plan: a value of the residual stream has five limbs (line xl)\n");
+    if (miBankMode)
+      printf("plan: MI_BANK Link-0 fanout sub-proof with %u direction slots across all %llu layers\n", miBankSize, (unsigned long long)h.L);
+    else if (miOn)
+      printf("plan: MI direction sub-proof MI%llu on layer %d (group %llu, layer_in_group %llu)\n", (unsigned long long)miG, PS.miLayer, (unsigned long long)miG, (unsigned long long)miLam);
     if (tblAt == TBLW)
       printf("plan: this program's four public tables match the parameter file's digests (lines tsilu0 .. texp%u)\n",
              DW - 1);
@@ -2467,7 +2518,40 @@ static int runStage(const StageInputs &in) {
      format and commitment are done (see namingDone). */
   namingDone = true;
   const blk::UnprovedTable &tableH = further; // named by its root; blocks/ reads its opened columns
-  const string requestH = bytesOfH(stNoReplyH);
+  string requestH = bytesOfH(stNoReplyH);
+  if (miOn) {
+    if (miBankMode) {
+      if (ask.miDirectionSpecs.size() > (size_t)miBankSize)
+        refuseWhyH("mi-direction-overflow", "more -mi-direction flags than policy mi_bank slots");
+      for (size_t p = 0; p < ask.miDirectionSpecs.size(); p++) {
+        string path, perr;
+        blk::MISlot &slot = miCfgH.slots[p];
+        if (!blk::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
+                                          slot.tau_mean, perr))
+          refuseWhyH("mi-direction-spec", perr);
+        if (!blk::mi_direction_read(path, -1, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+          refuseWhyH("mi-direction-invalid", perr);
+        slot.active = true;
+      }
+    } else {
+      if (ask.miProbePath.empty()) refuseWhyH("mi-direction-missing", "policy has mi_layer, so -probe <file> is required");
+      if (!ask.miCheckMax && !ask.miCheckMean) refuseWhyH("mi-threshold-missing", "at least one of -tau-max or -tau-mean is required");
+      if ((ask.miCheckMax && (ask.miTauMax < -blk::MI_MAX_ABS_TAU || ask.miTauMax > blk::MI_MAX_ABS_TAU)) ||
+          (ask.miCheckMean && (ask.miTauMean < -blk::MI_MAX_ABS_TAU || ask.miTauMean > blk::MI_MAX_ABS_TAU)))
+        refuseWhyH("mi-threshold-range", "threshold magnitude exceeds 2^35");
+      string perr;
+      blk::MISlot &slot = miCfgH.slots[0];
+      if (!blk::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+        refuseWhyH("mi-direction-invalid", perr);
+      slot.active = true;
+      slot.check_max = ask.miCheckMax;
+      slot.check_mean = ask.miCheckMean;
+      slot.tau_max = ask.miTauMax;
+      slot.tau_mean = ask.miTauMean;
+    }
+    const vector<blk::u8> mb = blk::mi_binding_bytes(miCfgH);
+    requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
+  }
   const string fileWordsH = bytesOfH(so.req); // the request file's words
   blk::Reader fileH((const blk::u8 *)ask.proofB->data(), ask.proofB->size());
   blk::ProofFacts factsH;
@@ -2490,6 +2574,17 @@ static int runStage(const StageInputs &in) {
   // The flags above index NGr are the attention sub-proofs'.
   for (u64 g = 0; g < 2 * NGr + 1; g++)
     if (!forkRan[g]) refuse("internal-fork-not-finished");
+  if (miOn && !miVerifiedH) refuse("internal-mi-not-finished");
+  if (miOn) {
+    for (unsigned p = 0; p < miBankSize; p++) {
+      if (!miCfgH.slots[p].active) continue;
+      const blk::MISlot &s = miCfgH.slots[p];
+      printf("mi-direction: slot=%u layer=%u digest=%s tau_max=%s tau_mean=%s\n", p, s.dir.layer,
+             blk::mi_digest_hex(s.dir.digest).c_str(),
+             s.check_max ? std::to_string(s.tau_max).c_str() : "off",
+             s.check_mean ? std::to_string(s.tau_mean).c_str() : "off");
+    }
+  }
   if (!quiet)
     printf("ok the proof file: %zu bytes, read to the end: %zu links with what they leave on the table of weights; the chain that the whole batch shares; the chain that ends the request\n",
            ask.proofB->size(), linksH.size());
@@ -3279,6 +3374,8 @@ static int cpMain(int argc, char **argv) {
   if (argc < first + places) return cpUsage("too few arguments: this call wants " + std::to_string(places) + " file and folder names");
   char **const at = argv + first;
   const char *bitsArg = nullptr, *jArg = nullptr, *idArg = nullptr;
+  const char *probeArg = nullptr, *tauMaxArg = nullptr, *tauMeanArg = nullptr;
+  vector<string> miDirArgs;
   bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false;
   PolicyNamed policy;
   for (int i = first + places; i < argc; i++) {
@@ -3296,6 +3393,14 @@ static int cpMain(int argc, char **argv) {
       noWork = true;
     else if (!strcmp(argv[i], "-next-token") && !keyPart && !leafPart)
       nextTokenAsked = true;
+    else if (!strcmp(argv[i], "-probe") && !probeArg && !keyPart && !leafPart && i + 1 < argc)
+      probeArg = argv[++i];
+    else if (!strcmp(argv[i], "-tau-max") && !tauMaxArg && !keyPart && !leafPart && i + 1 < argc)
+      tauMaxArg = argv[++i];
+    else if (!strcmp(argv[i], "-tau-mean") && !tauMeanArg && !keyPart && !leafPart && i + 1 < argc)
+      tauMeanArg = argv[++i];
+    else if ((!strcmp(argv[i], "-mi-direction") || !strcmp(argv[i], "-mi-probe")) && !keyPart && !leafPart && i + 1 < argc)
+      miDirArgs.emplace_back(argv[++i]);
     else if (!strcmp(argv[i], "-policy") && !policy.given && !keyPart && !leafPart && i + 1 < argc) {
       if (!policyNamedRead(argv[++i], policy)) {
         fprintf(stderr, "%s\n", POLICY_OPTION_FORM_TEXT);
@@ -3324,6 +3429,25 @@ static int cpMain(int argc, char **argv) {
 
   string keyB, entryB, proofB;
   CallInputs about; // what the call is about; the stage request seals it
+  auto parseSigned64 = [](const char *s, i64 &out) -> bool {
+    if (!s || !*s) return false;
+    char *end = nullptr;
+    errno = 0;
+    long long v = strtoll(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0') return false;
+    out = (i64)v;
+    return true;
+  };
+  if (probeArg) about.miProbePath = probeArg;
+  about.miDirectionSpecs = std::move(miDirArgs);
+  if (tauMaxArg) {
+    if (!parseSigned64(tauMaxArg, about.miTauMax)) return cpUsage("invalid -tau-max integer");
+    about.miCheckMax = true;
+  }
+  if (tauMeanArg) {
+    if (!parseSigned64(tauMeanArg, about.miTauMean)) return cpUsage("invalid -tau-mean integer");
+    about.miCheckMean = true;
+  }
   const CpConf conf = cpConfRead(at[0]);
   needBytes(keyPart || leafPart ? at[1] : (string(at[1]) + "/key.bin").c_str(), keyB, "key");
   /* hPar alone is computed here; each stage computes the commitment ID:

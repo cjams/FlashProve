@@ -89,9 +89,27 @@ inline int Prover::chain_make() {
     exit(4);
   };
   for (int g = 0; g < NGr; g++) {
+    if (mi_on && g == mi_g) {
+      const int ml = chain.mi_link();
+      ChainLink &ML = chain.plan[ml];
+      ML.name = mi_bank_mode ? "MI_BANK" : ("MI" + std::to_string(g));
+      ML.gid = (u32)(2 + 2 * NGr);
+      ML.masks = nullptr;
+      ML.mask_entries = blk::mi_mask_count((unsigned)lt, mi_cfg.log_slots);
+      ML.moment.assign(1, {});
+      ChainArray z0;
+      z0.name = "Z0", z0.R = 1, z0.K = 1;
+      z0.source.cells = blk::ArrayCells::UBYTES, z0.source.row_stride = 1, z0.source.column_stride = 1, z0.source.pointer = 0;
+      ChainArray b;
+      b.name = "B", b.R = (size_t)mi_bank_size * (size_t)NT, b.K = blk::MI_COLS;
+      b.source.cells = blk::ArrayCells::UBYTES, b.source.row_stride = blk::MI_COLS, b.source.column_stride = 1, b.source.pointer = 1;
+      ML.moment[0] = {z0, b};
+      chain.first_pointers[ml] = {mi_z0_dev, mi_B_dev};
+    }
     HFk &Q = *FK[g].h;
     chain_first_moment(chain.layer(g), "G" + std::to_string(g), (u32)(1 + g), Q.HT, MSG + NSM, Q.door.ns);
     if (g) chain.plan[chain.layer(g)].reads = {border(chain.layer(g - 1), FK[g - 1].h->HT, 1)}; // the residual stream
+    if (mi_bank_mode || (mi_on && g == mi_g)) chain.plan[chain.layer(g)].reads.push_back({chain.mi_link(), "B"});
   }
   for (int g = 0; g < NGr; g++) {
     AForkHid &Hd = *AG[g].o;
@@ -112,6 +130,10 @@ inline int Prover::chain_make() {
   // plans of a proof's three hash chains. chain_link_plan adds the rounds after each commit point.
   chain_link_plan.assign((size_t)chain.links(), nullptr);
   for (int g = 0; g < NGr; g++) {
+    if (mi_on && g == mi_g)
+      chain_link_plan[(size_t)chain.mi_link()] = [this](blk::Plan &p, unsigned moment) {
+        blk::plan_mi(p, (unsigned)lt, moment, mi_bank_size);
+      };
     chain_link_plan[(size_t)chain.layer(g)] = [this, g](blk::Plan &p, unsigned moment) { FK[g].h->plan_rounds(p, moment); };
     chain_link_plan[(size_t)chain.attention(g)] = [this, g](blk::Plan &p, unsigned moment) { AG[g].o->plan_rounds(p, moment); };
   }
@@ -221,6 +243,10 @@ inline void Prover::chain_begin_request() {
   file_words.reserve(4 * g_slot_entered->tokens.size());
   for (int i = 0; i < NH; i++)
     for (int b = 0; b < 4; b++) words.push_back((blk::u8)(hd[(size_t)i] >> (8 * b)));
+  if (mi_on) {
+    const std::vector<blk::u8> mb = blk::mi_binding_bytes(mi_cfg);
+    words.insert(words.end(), mb.begin(), mb.end());
+  }
   for (uint32_t word : g_slot_entered->tokens)
     for (int b = 0; b < 4; b++) file_words.push_back((blk::u8)(word >> (8 * b)));
   // The statement: the batch's leaf table (`IndexName`), that table's number, the request, its words.

@@ -17,7 +17,7 @@
 struct LinkH {
   string name;
   u32 gid = 0; // the sub-proof's public identifier
-  int kind = 0; // 0 layers, 1 attention, 2 the head
+  int kind = 0; // 0 layers, 1 attention, 2 the head, 3 MI probe
   u64 g = 0;
   const HTailF2 *tl = nullptr;
   const HFork *Fp = nullptr;
@@ -39,10 +39,28 @@ auto refuseWhyH = [&](const char *name, const std::string &why) {
   printf("%s: %s\n", name, why.c_str());
   refuse(name);
 };
+std::function<void(blk::Plan &, unsigned)> miRoundsH = [&](blk::Plan &p, unsigned moment) {
+  blk::plan_mi(p, (unsigned)h.lt, moment, miBankSize);
+};
+auto layersLinkH = [&](u64 g) -> size_t {
+  return (size_t)(2 * g + (miOn && g >= miG ? 1 : 0));
+};
 // Builds linksH and, from it, the four objects above. Returns false after printing the list of the
 // segments' arrays, if the call asked for it (`-plan arrays`, or `-plan request` with `-arrays`).
 auto buildLinksH = [&]() -> bool {
   for (u64 g = 0; g < NGr; g++) {
+    if (miOn && g == miG) {
+      miLinkH = linksH.size();
+      LinkH m;
+      m.name = miBankMode ? "MI_BANK" : ("MI" + std::to_string(g));
+      m.gid = (u32)(2 + 2 * NGr);
+      m.kind = 3;
+      m.g = g;
+      m.ns = (u32)blk::mi_mask_count((unsigned)h.lt, miLogSlots);
+      m.fv = false;
+      m.rounds = &miRoundsH;
+      linksH.push_back(m);
+    }
     LinkH a;
     a.name = "G" + std::to_string(g);
     a.gid = (u32)(1 + g);
@@ -98,7 +116,7 @@ auto buildLinksH = [&]() -> bool {
   const size_t NL = linksH.size();
   if (NL < 2 || NL > 64) refuse("plan-shape");
   auto layersLink = [&](u64 g) {
-    return (size_t)(2 * g);
+    return layersLinkH(g);
   };
   /* Each segment's arrays by commit point, named and ordered as the prover declares them
    * (prover/prover/chain_frame.cuh, chain_moments.cuh) and as the layout file numbers a point's
@@ -107,6 +125,20 @@ auto buildLinksH = [&]() -> bool {
   vector<blk::FrameLink> declared;
   for (size_t l = 0; l < NL; l++) {
     LinkH &X = linksH[l];
+    if (X.kind == 3) {
+      blk::FrameLink D;
+      D.name = X.name;
+      D.moment.emplace_back();
+      blk::FrameArray z0;
+      z0.name = "Z0", z0.rows = 1, z0.columns = 1, z0.over_E = false, z0.life = 0;
+      D.moment[0].push_back(z0);
+      blk::FrameArray a;
+      a.name = "B", a.rows = (u64)miBankSize * T, a.columns = (u64)blk::MI_COLS, a.over_E = false,
+      a.life = miBankMode ? (unsigned)(2 * NGr - 1) : 1u;
+      D.moment[0].push_back(a);
+      declared.push_back(std::move(D));
+      continue;
+    }
     const HTailF2 &tl = *X.tl;
     X.arrayOf.assign(X.Tp->nt.size(), {~(size_t)0, string()});
     blk::FrameLink D;
@@ -236,13 +268,15 @@ auto buildLinksH = [&]() -> bool {
   for (auto &X : linksH) made.identifiers.push_back(X.gid);
   // The request's range checks, for the conditions for hiding that blk::configure() tests: one per
   // matrix of each segment, read from an earlier one or not. Sizes are in cells (signed bytes).
-  for (auto &X : linksH)
+  for (auto &X : linksH) {
+    if (!X.tl) continue;
     for (auto &M : X.tl->mats) {
       blk::RangeCheck c;
       c.rows = M.m, c.columns = M.k, c.combinations = (u64)TAU, c.bound = 129, c.range = (u64)1 << LBZ;
       c.digit_bits[0] = T2D0, c.digit_bits[1] = T2D1;
       made.range_checks.push_back(c);
     }
+  }
   if (stageShapesMade) refuse("internal-shapes-order");
   stageShapesMade = &made;
   confH.reset(new blk::Configured(blk::configure({polB, *layoutP, klBytesH}, stageShapesOf)));
@@ -300,6 +334,27 @@ auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::
     }
     if (check.frame().plain().size() != (X.kind == 2 ? 1u : 0u)) refuse("plan-head");
     if (X.kind == 2) out.reply = check.frame().plain()[0], out.replied = true;
+    if (X.kind == 3) {
+      const double t0 = now();
+      blk::ReqEquation eq;
+      if (!blk::mi_verify_link(V.ch, l, (unsigned)h.lt, so.r, so.e, miCfgH, eq)) return false;
+      if (!check.close(eq)) return false;
+      miVerifiedH = true;
+      if (!quiet) {
+        if (miBankMode) {
+          unsigned nAct = 0;
+          for (const auto &s : miCfgH.slots)
+            if (s.active) nAct++;
+          printf("read: sub-proof %s: exact booleanity + threshold proof (%u/%u active slots, life=%llu)  %.3f s\n",
+                 X.name.c_str(), nAct, miBankSize, (unsigned long long)(2 * NGr - 1), now() - t0);
+        } else {
+          const blk::MISlot &s = miCfgH.slots[0];
+          printf("read: sub-proof %s: exact booleanity + threshold proof (layer=%d, max=%s, mean=%s)  %.3f s\n",
+                 X.name.c_str(), miCfgH.mi_layer, s.check_max ? "on" : "off", s.check_mean ? "on" : "off", now() - t0);
+        }
+      }
+      continue;
+    }
     LinkCtx C;
     C.check = &check;
     C.V = &V;

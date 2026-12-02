@@ -160,6 +160,7 @@ inline void Prover::begin_request(Slot &s) {
   // private random value that hz derives under it. The counter must exceed all used before under
   // the batch's key, or the call exits: the nonce is 0, so a repeated counter could repeat values.
   hz::set_attempt(rep, hz::lng::REQUEST, (u32)s.j);
+  s.mi_refused = false;
   s.pad_cells_held = 0, s.pad_links_held.assign(chain.plan.size(), 0), s.pads_differ = false; // [own-test-slot-pads]
   // A [tag] marks a part of the self-check of that name. The error words accumulate over a request.
   for (u32 *word : {err, errc, errf}) CK(cudaMemsetAsync(word, 0, 4, cudaStreamPerThread));
@@ -180,6 +181,7 @@ inline void Prover::begin_request(Slot &s) {
   fork_memory.purpose = MemoryAsSetUp::A_REQUESTS_OWN;
   chain_begin_request();
   fork_memory.purpose = "other buffers of the prover";
+  if (mi_bank_mode) prove_mi_bank_link(s);
 }
 
 // Proves the request's layer sub-proof G_g and attention sub-proof A_g. Non-zero: internal error.
@@ -322,6 +324,7 @@ inline void Prover::finish_request(Slot &s) {
     CK(cudaMemcpy(&found_zero, filler_is_zero, 8, cudaMemcpyDeviceToHost));
     found_zero -= counts_began_at;
     bits |= found_zero != filler_cells ? OWN_TEST : 0;
+    if (s.mi_refused) bits |= ABOVE;
     // For the operator; nothing depends on this line. It prints the number of filler cells, which
     // follows from the configuration files, and not the count, which depends on hidden memory.
     if (found_zero != filler_cells)

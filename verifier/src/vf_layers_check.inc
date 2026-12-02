@@ -29,7 +29,7 @@ auto runForkHidG2 = [&](u64 g) {
   Tail &tw = tails[g];
   // The chain's current segment (`link` in names) must be this sub-proof's. The segments are G_0,
   // A_0, G_1, A_1, .., H (buildLinksH() in vf_segments.inc).
-  if (!currentSegment || !currentSegment->V || !currentSegment->check || currentSegment->link != 2 * (size_t)g) refuse("internal-g-link");
+  if (!currentSegment || !currentSegment->V || !currentSegment->check || currentSegment->link != (size_t)(2 * g + (miOn && g >= miG ? 1 : 0))) refuse("internal-g-link");
   HFork F;
   F.G_ = "G" + std::to_string(g) + ":";
   F.trees = hp.Fp.trees;
@@ -984,6 +984,7 @@ auto runForkHidG2 = [&](u64 g) {
   t2Batch(F, T2, tr, slot);
   // ---- The list of claims and the self-tests on it ----
   // F.lin(a) adds the claim a = 0. This block reads no message and samples no challenge.
+  vector<blk::ReqTerm> miExtraTerms;
   {
     // The lookup's claims that contain mask entries only.
     F.section("layer"); // the lookup prefixes its own section names with it
@@ -1173,6 +1174,40 @@ auto runForkHidG2 = [&](u64 g) {
     // The last claim: the merge's.
     F.section("the merge of the weight claims");
     wsForkLin(F, wo);
+    // Optional MI tie claim(s): binds U3[ad@zt] to foreign array MI:B (1 slot in mi_layer, P slots in mi_bank).
+    if (miBankMode || (miOn && g == miG)) {
+      F.section(miBankMode ? "MI_BANK direction ties at zt" : "MI direction tie at zt");
+      const Ten &ta = y.T_("a");
+      const u64 tAd = tabAt("ad@zt");
+      vector<blk::E> ztBlk(lt);
+      for (int q = 0; q < lt; q++) ztBlk[(size_t)q] = toBlkE(ztF[(size_t)q]);
+      const unsigned nSlots = miBankMode ? miBankSize : 1u;
+      for (unsigned p = 0; p < nSlots; p++) {
+        const blk::MISlot &slot = miCfgH.slots[p];
+        if (slot.active && (u64)slot.dir.layer / Lam == g) {
+          const u64 slotLam = (u64)slot.dir.layer % Lam;
+          blk::E miRhs;
+          vector<blk::ReqTerm> tmpTerms;
+          blk::mi_build_g_tie_terms_slot(miLinkH, (unsigned)lt, miLogSlots, p, so.r, so.e, slot, ztBlk, blk::E::one(),
+                                         tmpTerms, miRhs);
+          Ex rhsEx(miRhs.c[0].v, miRhs.c[1].v, miRhs.c[2].v);
+          Aff a = affC(eZ() - rhsEx);
+          for (u64 j = 0; j < d; j++) {
+            const i64 vj = slot.dir.v[(size_t)j];
+            if (vj) affAdd(a, shortA(tAd, ta, slotLam, j), eI(vj));
+          }
+          F.lin(a);
+          const Ex kapMi = F.kapAt(F.nClaim - 1);
+          const blk::E kapMiBlk = toBlkE(kapMi);
+          for (blk::ReqTerm &rt : tmpTerms) {
+            rt.scale = rt.scale * kapMiBlk;
+            miExtraTerms.push_back(std::move(rt));
+          }
+        } else {
+          F.lin(Aff{});
+        }
+      }
+    }
     // Self-test 1 (of this program, not the proof): every slot is in a claim, except the merged
     // value's (wo.sFv), whose claim leaves the sub-proof. It guards hiding and must stay: without
     // it, the program cp_prove's run of cp_verify may miss an unmasked end value. F.LS[j], slot j's
@@ -1186,7 +1221,7 @@ auto runForkHidG2 = [&](u64 g) {
     tl.coefficients(F);
     tl.rkSelfTest(F); // the range check's tiling self-test; limits at `tileSelfTestF`, vf_smallness_test_members.inc
   } // ---- the end of the list of claims ----
-  doorH(F, T2, tr, tl.equationsLaidF());
+  doorH(F, T2, tr, tl.equationsLaidF(), miExtraTerms.empty() ? nullptr : &miExtraTerms);
   {
     if (F.nClaim != F.planClaimsF) refuse(F.G_ + "internal-f-draws");
     F.kapAllTakenF();

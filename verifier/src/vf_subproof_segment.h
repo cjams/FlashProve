@@ -323,7 +323,7 @@ static blk::IndexWeights rowWeights(const HFork &F, const HTree &X, const HRow &
    as they are added; those of its matrices are not counted, but computed from the matrices by the
    plan's formula, written a second time, so trBatchRows below cannot notice a matrix equation
    that was never added. */
-static void doorH(HFork &F, Tail2 &T, Tr &tr, u64 equationsLaid) {
+static void doorH(HFork &F, Tail2 &T, Tr &tr, u64 equationsLaid, const vector<blk::ReqTerm> *extraTerms = nullptr) {
   if (!T.link || !currentSegment || T.walked || currentSegment->done) refuse(F.G_ + "internal-t2-order");
   const double tDoor = now();
   T.walked = true;
@@ -371,6 +371,8 @@ static void doorH(HFork &F, Tail2 &T, Tr &tr, u64 equationsLaid) {
       }
     }
   }
+  if (extraTerms)
+    for (const blk::ReqTerm &t : *extraTerms) eq.terms.push_back(t);
   // The equation on the mask row itself: LS[j] is mask entry j's coefficient, c0 the constant.
   vector<Ex> LS;
   Ex c0 = eZ();

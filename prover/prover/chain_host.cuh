@@ -62,11 +62,14 @@ struct ChainLink {
 // The plan, the shapes and the runs. A prover has one (Prover::chain).
 struct ChainHost {
   int NGr = 0; // number of layer groups
+  bool mi_on = false;
+  int mi_g = -1;
   // Segments count from 0 here and in the frame's calls, from 1 in the layout file.
-  int layer(int g) const { return 2 * g; }
-  int attention(int g) const { return 2 * g + 1; }
-  int head() const { return 2 * NGr; }
-  int links() const { return 2 * NGr + 1; }
+  int mi_link() const { return 2 * mi_g; }
+  int layer(int g) const { return 2 * g + (mi_on && g >= mi_g ? 1 : 0); }
+  int attention(int g) const { return layer(g) + 1; }
+  int head() const { return 2 * NGr + (mi_on ? 1 : 0); }
+  int links() const { return head() + 1; }
 
   std::vector<ChainLink> plan; // set-up: sub-proofs add later commit points, `chain_make` the rest
   ChainShape fixed;            // made once, by links_from() and settle()
@@ -106,8 +109,10 @@ struct ChainHost {
   // Set by chain_make(). Makes the first prover message's oracle messages that are in no segment.
   std::function<std::vector<blk::OracleDraft>()> at_start;
 
-  void init(int layer_groups) {
+  void init(int layer_groups, int mi_group = -1) {
     NGr = layer_groups;
+    mi_on = mi_group >= 0;
+    mi_g = mi_group;
     plan.assign(links(), {});
     first_pointers.assign(links(), {});
     hz::alloc(no_words, (size_t)ROOTW * 4, hz::OWN);

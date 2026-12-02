@@ -24,6 +24,7 @@
 #include "frame/files.h"
 #include "prover/layer_fork.h"
 #include "prover/chain_host.cuh"
+#include "mi/plan_rounds.h"
 #include "hiding/door_chain.cuh"
 #include "prover/member_state.cuh"
 #include "prover/policy.h"
@@ -272,6 +273,17 @@ struct Prover {
   int NN = 0;
   int NI = 0;
   int xl = 4; // limbs of a residual-stream value: 5 with the parameter file's line "xl 5"
+  bool mi_on = false;
+  bool mi_bank_mode = false;
+  unsigned mi_bank_size = 1;
+  int mi_layer = -1, mi_g = -1, mi_lam = 0;
+  blk::MIRequestConfig mi_cfg;
+  uint8_t *mi_z0_dev = nullptr;
+  uint8_t *mi_B_dev = nullptr;
+  std::vector<T *> mi_v_devs;
+  void prove_mi_link(int g);
+  void mi_bank_prepass_wave(const std::vector<Slot *> &at_place);
+  void prove_mi_bank_link(Slot &s);
   int lNI = 0;
   int H = 0;
   int Gk = 0;

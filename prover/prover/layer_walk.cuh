@@ -755,6 +755,24 @@ inline int Prover::g_walk_stack(int g) {
   }
   Q.GS.walk10(W, gw_RS, gClaim);
   Q.GS.walk11(W);
+  if (mi_bank_mode || (mi_on && g == mi_g)) {
+    const Ten &XA = L.t[X_a];
+    const unsigned n_slots = mi_bank_mode ? mi_bank_size : 1u;
+    for (unsigned p = 0; p < n_slots; p++) {
+      const blk::MISlot &slot = mi_cfg.slots[p];
+      if (slot.active && (int)(slot.dir.layer / Lam) == g) {
+        const int slot_lam = (int)(slot.dir.layer % Lam);
+        AF mi_a;
+        for (int l = 0; l < 2; l++) {
+          const size_t base = off3("UD", "z") + (size_t)(XA.off + ((long long)l * XA.cnt + slot_lam) * XA.J);
+          mi_a = mi_a + rng(3, base, 1, (size_t)d, mi_v_devs[p], 1, Sy(l == 0 ? hE(1) : hE(256)));
+        }
+        W.lin(mi_a);
+      } else {
+        W.lin(AF{});
+      }
+    }
+  }
   return 0;
 }
 // Prepares the row jobs for gs::Fork's run (`RowJob`: each row's inner product with each phi): in

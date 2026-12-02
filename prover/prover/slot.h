@@ -91,6 +91,8 @@ struct Slot {
   unsigned long long pad_cells_held = 0;
   std::vector<unsigned char> pad_links_held;
   bool pads_differ = false;
+  bool mi_refused = false;  // MI direction threshold exceeded -> withhold proof with End::Above
+  std::vector<std::vector<int64_t>> mi_scores;  // precomputed [slot][token] exact scores for MI_BANK
 };
 
 struct Batch {

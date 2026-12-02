@@ -27,6 +27,7 @@
 namespace hd {
 static ChainHost *the_chain = nullptr;
 static bool the_chain_puts_vectors = false; // set by link_frame() alone
+static std::vector<blk::ReqTerm> extra_terms_for_next_close;
 
 // eq(point, .) as a product form. Coordinate 0 of the point belongs to the top bit of the index;
 // blk::IndexWeights counts bits from the lowest.
@@ -223,6 +224,10 @@ static int close_by_frame(const Door &D, Tr *tr, const char *who, int g) {
         return 4;
       }
     }
+  }
+  if (!extra_terms_for_next_close.empty()) {
+    for (blk::ReqTerm &rt : extra_terms_for_next_close) eq.terms.push_back(std::move(rt));
+    extra_terms_for_next_close.clear();
   }
   eq.on_masks = chain_fetch(D.LS0, D.ns, cudaStreamPerThread);
   C.request->close(std::move(eq));

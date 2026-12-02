@@ -214,6 +214,31 @@ public:
     if (link > 0) tables_->give_back(link - 1);  // opened and dropped in `ReqProver::first` above
     lend();
   }
+  // Host-only Moment 0 commit (for MI_g, whose sumcheck runs directly on channel() on the CPU):
+  // commits arrays from GPU pointers `at` and mask entries `drawn`, without lending the chain to GPU.
+  void first_host(const std::vector<const void *> &at, const std::vector<blk::E> &drawn,
+                  std::vector<blk::OracleDraft> at_start = {}) {
+    take_back();
+    const bool index_masks_go_out = !at_start.empty();
+    slots_go_on_at_ = nullptr, scalars_of_the_link_ = drawn.size(), mask_entries_of_the_link_ = drawn.size();
+    const size_t link = frame_->link();
+    const ChainClock clock("first_host", link, stream_);
+    blk::Table row(blk::E_DEGREE, 1, fixed_.codes.mask[fixed_.shape.mask_code].ell);
+    BLK_REQUIRE(drawn.size() < row.len, "the chain: host sub-proof uses more mask entries than the mask row has");
+    for (size_t j = 0; j < row.len; j++) row.set(0, j, j < drawn.size() ? drawn[j] : context_->coins.e());
+    for (const blk::ReqMessage &m : fixed_.shape.link[link].messages)
+      if (m.shape.mask_rows) {
+        for (const blk::PadPlace &p : blk::Send::pad(fixed_.codes, m.shape)) {
+          BLK_REQUIRE(p.part == blk::Part::MASK && p.index >= drawn.size(), "the chain: host mask entries reach a pad's place");
+          row.set_entry(p.index, blk::E::zero());
+        }
+        break;
+      }
+    std::vector<blk::TableId> laid = tables_->lay(fixed_.codes, fixed_.shape, fixed_.layout, fixed_.sources, link, 0, at);
+    own_ = frame_->first(laid, std::move(at_start), std::move(row), {});
+    if (index_masks_go_out) hold_the_index_masks();
+    if (link > 0) tables_->give_back(link - 1);
+  }
   // Sends the oracle messages of the segment's next commit point. at: as in first(). On return the
   // chain is lent.
   void later(const std::vector<const void *> &at) {

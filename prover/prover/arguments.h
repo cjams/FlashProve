@@ -57,6 +57,11 @@ struct Arguments {
   // which cp_commit derived the seed, so nothing is hidden. read_isk() accepts the option and
   // isk.txt's line "seed public" only together; read_the_seed() checks seed.bin against that seed.
   std::string public_weights;
+  // MI direction options (mi_layer or mi_bank):
+  std::string mi_probe;
+  bool mi_check_max = false, mi_check_mean = false, mi_force_prove = false;
+  int64_t mi_tau_max = 0, mi_tau_mean = 0;
+  std::vector<std::string> mi_direction_specs;
 
   // The keywords of -memory: the fields down to close_on_the_slab, typed with - for _ and = before
   // a number (tensor-rooms=10). All but the last can save GPU memory, most at a cost in time. They
@@ -267,6 +272,7 @@ struct Arguments {
                          : a == "-overlap"        ? &overlap
                          : a == "-overlap-two"    ? &overlap_two
                          : a == "-huge-pages"     ? &huge_pages
+                         : a == "-mi-force-prove" ? &mi_force_prove
                          SERVING_OR(, : a == "-test-no-requests" ? &test_no_requests)
                                                   : nullptr;
       if (flag) {
@@ -278,10 +284,12 @@ struct Arguments {
                                 : a == "-out"        ? &out
                                 : a == "-spool"      ? &spool
                                 : a == "-memory"     ? &memory
+                                : a == "-probe"      ? &mi_probe
                                 SERVING_OR(: a == "-public-weights" ? &public_weights, )
                                 SERVING_OR(, : a == "-test-coins" ? &test_coins)
                                                      : nullptr;
-      if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches"
+      if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches" && a != "-tau-max" && a != "-tau-mean" &&
+          a != "-mi-direction" && a != "-mi-probe"
           SERVING_OR(, && a != "-test-leaf"))
         return fault("unknown option " + a);
       if (i + 1 >= argc) return fault(a + " needs a value");
@@ -290,7 +298,18 @@ struct Arguments {
       if (text == &public_weights && !public_weights.empty()) return fault("-public-weights is given twice");
       if (text)
         *text = v;
-      else if (a == "-batch")
+      else if (a == "-mi-direction" || a == "-mi-probe")
+        mi_direction_specs.emplace_back(v);
+      else if (a == "-tau-max" || a == "-tau-mean") {
+        char *end = nullptr;
+        errno = 0;
+        long long tv = std::strtoll(v, &end, 10);
+        if (errno != 0 || !v[0] || !end || *end != '\0') return fault(a + " takes a signed 64-bit integer");
+        if (a == "-tau-max")
+          mi_tau_max = (int64_t)tv, mi_check_max = true;
+        else
+          mi_tau_mean = (int64_t)tv, mi_check_mean = true;
+      } else if (a == "-batch")
         batch = (int)whole(v), batch_given = true;
       else if (a == "-in-step")
         in_step = (int)whole(v);

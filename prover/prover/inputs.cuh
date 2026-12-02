@@ -169,6 +169,83 @@ inline int Prover::read_inputs() {
   seed = policy["seed_lo"] | ((u64)policy["seed_hi"] << 32);
   Lam = 1 << ll;
   NGr = Lr / Lam;
+  mi_bank_mode = policy.has("mi_bank");
+  mi_on = policy.has("mi_layer") || mi_bank_mode;
+  mi_bank_size = mi_bank_mode ? (unsigned)policy["mi_bank"] : 1u;
+  if (mi_on) {
+    mi_cfg.enabled = true;
+    mi_cfg.bank_mode = mi_bank_mode;
+    mi_cfg.bank_size = mi_bank_size;
+    mi_cfg.log_slots = blk::mi_log2_pow2(mi_bank_size);
+    mi_cfg.force_prove = args.mi_force_prove;
+    mi_cfg.slots.assign(mi_bank_size, blk::MISlot{});
+    if (mi_bank_mode) {
+      mi_layer = -1;
+      mi_g = 0;
+      mi_lam = 0;
+      mi_cfg.mi_layer = -1;
+      if (args.mi_direction_specs.size() > (size_t)mi_bank_size) {
+        printf("policy: more -mi-direction flags (%zu) than policy mi_bank slots (%u)\n",
+               args.mi_direction_specs.size(), mi_bank_size);
+        return 2;
+      }
+      printf("# MI_BANK enabled: Link-0 fanout with %u slots across all %d layers (%zu active)%s\n",
+             mi_bank_size, Lr, args.mi_direction_specs.size(), mi_cfg.force_prove ? " [FORCE-PROVE]" : "");
+      for (size_t p = 0; p < args.mi_direction_specs.size(); p++) {
+        std::string path, perr;
+        blk::MISlot &slot = mi_cfg.slots[p];
+        if (!blk::mi_parse_direction_spec(args.mi_direction_specs[p], path, slot.check_max, slot.tau_max,
+                                          slot.check_mean, slot.tau_mean, perr)) {
+          printf("policy: invalid -mi-direction spec: %s\n", perr.c_str());
+          return 2;
+        }
+        if (!blk::mi_direction_read(path, -1, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
+          printf("policy: invalid MI direction: %s\n", perr.c_str());
+          return 2;
+        }
+        slot.active = true;
+        printf("#   slot %zu: layer=%u (G%u, lam=%u), digest=%s, tau_max=%s, tau_mean=%s\n",
+               p, slot.dir.layer, slot.dir.layer / (unsigned)Lam, slot.dir.layer % (unsigned)Lam,
+               blk::mi_digest_hex(slot.dir.digest).c_str(),
+               slot.check_max ? std::to_string(slot.tau_max).c_str() : "off",
+               slot.check_mean ? std::to_string(slot.tau_mean).c_str() : "off");
+      }
+    } else {
+      mi_layer = (int)policy["mi_layer"];
+      mi_g = mi_layer / Lam;
+      mi_lam = mi_layer % Lam;
+      mi_cfg.mi_layer = mi_layer;
+      if (args.mi_probe.empty()) {
+        printf("policy: policy has mi_layer %d, so -probe <file> is required\n", mi_layer);
+        return 2;
+      }
+      if (!args.mi_check_max && !args.mi_check_mean) {
+        printf("policy: policy has mi_layer %d, so at least one of -tau-max or -tau-mean is required\n", mi_layer);
+        return 2;
+      }
+      if ((args.mi_check_max && (args.mi_tau_max < -blk::MI_MAX_ABS_TAU || args.mi_tau_max > blk::MI_MAX_ABS_TAU)) ||
+          (args.mi_check_mean && (args.mi_tau_mean < -blk::MI_MAX_ABS_TAU || args.mi_tau_mean > blk::MI_MAX_ABS_TAU))) {
+        printf("policy: MI threshold magnitude exceeds 2^35\n");
+        return 2;
+      }
+      std::string perr;
+      blk::MISlot &slot = mi_cfg.slots[0];
+      if (!blk::mi_direction_read(args.mi_probe, mi_layer, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
+        printf("policy: invalid MI direction: %s\n", perr.c_str());
+        return 2;
+      }
+      slot.active = true;
+      slot.check_max = args.mi_check_max;
+      slot.check_mean = args.mi_check_mean;
+      slot.tau_max = args.mi_tau_max;
+      slot.tau_mean = args.mi_tau_mean;
+      printf("# MI direction enabled: layer %d (group %d, layer_in_group %d), digest=%s, tau_max=%s, tau_mean=%s%s\n",
+             mi_layer, mi_g, mi_lam, blk::mi_digest_hex(slot.dir.digest).c_str(),
+             slot.check_max ? std::to_string(slot.tau_max).c_str() : "off",
+             slot.check_mean ? std::to_string(slot.tau_mean).c_str() : "off",
+             mi_cfg.force_prove ? " [FORCE-PROVE]" : "");
+    }
+  }
   // The Lr layers form NGr layer groups of Lam layers. Sub-proof numbers run from 0 to 2 * NGr + 1:
   // a layer and an attention sub-proof for each group, one for the output head, and number 0, whose
   // randomness streams belong to the request's pad tree CP. The format allows 59 numbers, 0 to 58:
@@ -179,8 +256,29 @@ inline int Prover::read_inputs() {
   // width, rounded up to powers of two. A layer writes NW states of the residual stream and has NN
   // norms, so a group has NI norm instances. LA = 2^la cells (2^ls features, NT tokens each) form a
   // block; a layer sub-proof evaluates its matrices af, qa, xg and xn (Fork) block by block.
-  chain.init(NGr);
+  chain.init(NGr, mi_on ? mi_g : -1);
   NT = 1 << lt;
+  if (mi_on) {
+    CK(cudaMalloc(&mi_z0_dev, 1));
+    CK(cudaMemset(mi_z0_dev, 0, 1));
+    CK(cudaMalloc(&mi_B_dev, (size_t)mi_bank_size * (size_t)NT * blk::MI_COLS));
+    CK(cudaMemset(mi_B_dev, 0, (size_t)mi_bank_size * (size_t)NT * blk::MI_COLS));
+    mi_v_devs.assign(mi_bank_size, nullptr);
+    for (unsigned p = 0; p < mi_bank_size; p++) {
+      if (!mi_cfg.slots[p].active) continue;
+      CK(cudaMalloc(&mi_v_devs[p], (size_t)d * sizeof(T)));
+      std::vector<T> hv((size_t)d);
+      for (int j = 0; j < d; j++) {
+        const blk::E e = blk::mi_from_i64(mi_cfg.slots[p].dir.v[(size_t)j]);
+        T x{};
+        set_coord(x, 0, e.c[0].v);
+        set_coord(x, 1, e.c[1].v);
+        set_coord(x, 2, e.c[2].v);
+        hv[(size_t)j] = x;
+      }
+      CK(cudaMemcpy(mi_v_devs[p], hv.data(), (size_t)d * sizeof(T), cudaMemcpyHostToDevice));
+    }
+  }
   ls = la - lt;
   lPd = l2i(d);
   Pd = 1 << lPd;
@@ -326,11 +424,13 @@ inline int Prover::read_inputs() {
   // GPU has enough memory for the service. In a test run (-test-coins, which a production build
   // does not accept) it only warns, so that a small test can run beside another program.
   {
+    int integrated = 0;
+    CK(cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, 0));
     size_t free_bytes = 0, total_bytes = 0;
     CK(cudaMemGetInfo(&free_bytes, &total_bytes));
     printf("# GPU memory: %.3f GB are in use at the start of this run, including its own CUDA context\n",
            (total_bytes - free_bytes) / 1e9);
-    if (total_bytes - free_bytes > GPU_IN_USE_AT_THE_START) {
+    if (!integrated && total_bytes - free_bytes > GPU_IN_USE_AT_THE_START) {
       const bool a_tests_run = !args.test_coins.empty();
       printf("%s (gpu-in-use): more than %zu GiB (%.3f GB) of this GPU's memory are in use, so something else is taken to be "
              "on it%s\n",
