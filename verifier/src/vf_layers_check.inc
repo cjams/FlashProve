@@ -1183,12 +1183,12 @@ auto runForkHidG2 = [&](u64 g) {
       for (int q = 0; q < lt; q++) ztBlk[(size_t)q] = toBlkE(ztF[(size_t)q]);
       const unsigned nSlots = miBankMode ? miBankSize : 1u;
       for (unsigned p = 0; p < nSlots; p++) {
-        const blk::MISlot &slot = miCfgH.slots[p];
+        const mi::MISlot &slot = miCfgH.slots[p];
         if (slot.active && (u64)slot.dir.layer / Lam == g) {
           const u64 slotLam = (u64)slot.dir.layer % Lam;
           blk::E miRhs;
           vector<blk::ReqTerm> tmpTerms;
-          blk::mi_build_g_tie_terms_slot(miLinkH, (unsigned)lt, miLogSlots, p, so.r, so.e, slot, ztBlk, blk::E::one(),
+          mi::mi_build_g_tie_terms_slot(miLinkH, (unsigned)lt, miLogSlots, p, so.r, so.e, slot, ztBlk, blk::E::one(),
                                          tmpTerms, miRhs);
           Ex rhsEx(miRhs.c[0].v, miRhs.c[1].v, miRhs.c[2].v);
           Aff a = affC(eZ() - rhsEx);

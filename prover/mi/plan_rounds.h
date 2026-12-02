@@ -36,7 +36,38 @@
 #include "numbers/blocks.h"
 #include "numbers/round_names.h"
 
-namespace blk {
+namespace mi {
+
+using blk::DIGEST_BYTES;
+using blk::Digest;
+using blk::Domain;
+using blk::E;
+using blk::Hasher;
+using blk::HidingPolynomial;
+using blk::IndexWeights;
+using blk::P;
+using blk::Plan;
+using blk::PscSize;
+using blk::ReqEquation;
+using blk::ReqTerm;
+using blk::R_BAT_SIGMA;
+using blk::R_PSC_EPSILON;
+using blk::R_PSC_ROUND;
+using blk::R_PSC_VALUES;
+using blk::R_PSC_Y;
+using blk::R_ZERO;
+using blk::Tag;
+using blk::Weight;
+using blk::digest_to_bytes;
+using blk::from_u64;
+using blk::hp_entries;
+using blk::hp_form;
+using blk::plan_bat_sigma;
+using blk::plan_psc;
+using blk::plan_zero;
+using blk::poly_at;
+using blk::u8;
+using blk::u64;
 
 static constexpr unsigned MI_LOG_COLS = 6;
 static constexpr size_t MI_COLS = size_t(1) << MI_LOG_COLS;  // 64
@@ -734,4 +765,4 @@ ReqEquation mi_prove_link(Ch &ch, size_t mi_link, unsigned lt, u64 r, u64 e, con
   return mi_build_link_equation(mi_link, lt, r, e, cfg, psc_point, psc_beta, psc_form, psc_row_target, end_val, theta);
 }
 
-}  // namespace blk
+}  // namespace mi

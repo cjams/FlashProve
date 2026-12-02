@@ -277,7 +277,7 @@ struct Prover {
   bool mi_bank_mode = false;
   unsigned mi_bank_size = 1;
   int mi_layer = -1, mi_g = -1, mi_lam = 0;
-  blk::MIRequestConfig mi_cfg;
+  mi::MIRequestConfig mi_cfg;
   uint8_t *mi_z0_dev = nullptr;
   uint8_t *mi_B_dev = nullptr;
   std::vector<T *> mi_v_devs;

@@ -40,7 +40,7 @@ auto refuseWhyH = [&](const char *name, const std::string &why) {
   refuse(name);
 };
 std::function<void(blk::Plan &, unsigned)> miRoundsH = [&](blk::Plan &p, unsigned moment) {
-  blk::plan_mi(p, (unsigned)h.lt, moment, miBankSize);
+  mi::plan_mi(p, (unsigned)h.lt, moment, miBankSize);
 };
 auto layersLinkH = [&](u64 g) -> size_t {
   return (size_t)(2 * g + (miOn && g >= miG ? 1 : 0));
@@ -56,7 +56,7 @@ auto buildLinksH = [&]() -> bool {
       m.gid = (u32)(2 + 2 * NGr);
       m.kind = 3;
       m.g = g;
-      m.ns = (u32)blk::mi_mask_count((unsigned)h.lt, miLogSlots);
+      m.ns = (u32)mi::mi_mask_count((unsigned)h.lt, miLogSlots);
       m.fv = false;
       m.rounds = &miRoundsH;
       linksH.push_back(m);
@@ -133,7 +133,7 @@ auto buildLinksH = [&]() -> bool {
       z0.name = "Z0", z0.rows = 1, z0.columns = 1, z0.over_E = false, z0.life = 0;
       D.moment[0].push_back(z0);
       blk::FrameArray a;
-      a.name = "B", a.rows = (u64)miBankSize * T, a.columns = (u64)blk::MI_COLS, a.over_E = false,
+      a.name = "B", a.rows = (u64)miBankSize * T, a.columns = (u64)mi::MI_COLS, a.over_E = false,
       a.life = miBankMode ? (unsigned)(2 * NGr - 1) : 1u;
       D.moment[0].push_back(a);
       declared.push_back(std::move(D));
@@ -337,7 +337,7 @@ auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::
     if (X.kind == 3) {
       const double t0 = now();
       blk::ReqEquation eq;
-      if (!blk::mi_verify_link(V.ch, l, (unsigned)h.lt, so.r, so.e, miCfgH, eq)) return false;
+      if (!mi::mi_verify_link(V.ch, l, (unsigned)h.lt, so.r, so.e, miCfgH, eq)) return false;
       if (!check.close(eq)) return false;
       miVerifiedH = true;
       if (!quiet) {
@@ -348,7 +348,7 @@ auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::
           printf("read: sub-proof %s: exact booleanity + threshold proof (%u/%u active slots, life=%llu)  %.3f s\n",
                  X.name.c_str(), nAct, miBankSize, (unsigned long long)(2 * NGr - 1), now() - t0);
         } else {
-          const blk::MISlot &s = miCfgH.slots[0];
+          const mi::MISlot &s = miCfgH.slots[0];
           printf("read: sub-proof %s: exact booleanity + threshold proof (layer=%d, max=%s, mean=%s)  %.3f s\n",
                  X.name.c_str(), miCfgH.mi_layer, s.check_max ? "on" : "off", s.check_mean ? "on" : "off", now() - t0);
         }

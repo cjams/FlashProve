@@ -1119,7 +1119,7 @@ static void polScan(PolScan &PS, const string &polB) {
             !polCallsH.empty() || !scanned())
           refuse("policy-mi-bank");
         oneSpelling();
-        if (!blk::mi_is_valid_bank_size((unsigned)val)) refuse("policy-mi-bank");
+        if (!mi::mi_is_valid_bank_size((unsigned)val)) refuse("policy-mi-bank");
         PS.miBank = (unsigned)val;
         PS.miBankSeen = true;
         continue;
@@ -2125,12 +2125,12 @@ static int runStage(const StageInputs &in) {
   const bool miBankMode = PS.miBankSeen;
   const bool miOn = PS.miLayerSeen || miBankMode;
   const unsigned miBankSize = miBankMode ? PS.miBank : 1u;
-  const unsigned miLogSlots = blk::mi_log2_pow2(miBankSize);
+  const unsigned miLogSlots = mi::mi_log2_pow2(miBankSize);
   const u64 miG = miBankMode ? 0 : (PS.miLayerSeen ? (u64)PS.miLayer / Lam : 0);
   const u64 miLam = PS.miLayerSeen ? (u64)PS.miLayer % Lam : 0;
   size_t miLinkH = miOn ? (size_t)(2 * miG) : ~(size_t)0;
   bool miVerifiedH = false;
-  blk::MIRequestConfig miCfgH;
+  mi::MIRequestConfig miCfgH;
   miCfgH.enabled = miOn;
   miCfgH.bank_mode = miBankMode;
   miCfgH.mi_layer = PS.miLayer;
@@ -2525,23 +2525,23 @@ static int runStage(const StageInputs &in) {
         refuseWhyH("mi-direction-overflow", "more -mi-direction flags than policy mi_bank slots");
       for (size_t p = 0; p < ask.miDirectionSpecs.size(); p++) {
         string path, perr;
-        blk::MISlot &slot = miCfgH.slots[p];
-        if (!blk::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
+        mi::MISlot &slot = miCfgH.slots[p];
+        if (!mi::mi_parse_direction_spec(ask.miDirectionSpecs[p], path, slot.check_max, slot.tau_max, slot.check_mean,
                                           slot.tau_mean, perr))
           refuseWhyH("mi-direction-spec", perr);
-        if (!blk::mi_direction_read(path, -1, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+        if (!mi::mi_direction_read(path, -1, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
           refuseWhyH("mi-direction-invalid", perr);
         slot.active = true;
       }
     } else {
       if (ask.miProbePath.empty()) refuseWhyH("mi-direction-missing", "policy has mi_layer, so -probe <file> is required");
       if (!ask.miCheckMax && !ask.miCheckMean) refuseWhyH("mi-threshold-missing", "at least one of -tau-max or -tau-mean is required");
-      if ((ask.miCheckMax && (ask.miTauMax < -blk::MI_MAX_ABS_TAU || ask.miTauMax > blk::MI_MAX_ABS_TAU)) ||
-          (ask.miCheckMean && (ask.miTauMean < -blk::MI_MAX_ABS_TAU || ask.miTauMean > blk::MI_MAX_ABS_TAU)))
+      if ((ask.miCheckMax && (ask.miTauMax < -mi::MI_MAX_ABS_TAU || ask.miTauMax > mi::MI_MAX_ABS_TAU)) ||
+          (ask.miCheckMean && (ask.miTauMean < -mi::MI_MAX_ABS_TAU || ask.miTauMean > mi::MI_MAX_ABS_TAU)))
         refuseWhyH("mi-threshold-range", "threshold magnitude exceeds 2^35");
       string perr;
-      blk::MISlot &slot = miCfgH.slots[0];
-      if (!blk::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
+      mi::MISlot &slot = miCfgH.slots[0];
+      if (!mi::mi_direction_read(ask.miProbePath, PS.miLayer, (uint32_t)h.L, (uint32_t)d, slot.dir, perr))
         refuseWhyH("mi-direction-invalid", perr);
       slot.active = true;
       slot.check_max = ask.miCheckMax;
@@ -2549,7 +2549,7 @@ static int runStage(const StageInputs &in) {
       slot.tau_max = ask.miTauMax;
       slot.tau_mean = ask.miTauMean;
     }
-    const vector<blk::u8> mb = blk::mi_binding_bytes(miCfgH);
+    const vector<blk::u8> mb = mi::mi_binding_bytes(miCfgH);
     requestH.append(reinterpret_cast<const char *>(mb.data()), mb.size());
   }
   const string fileWordsH = bytesOfH(so.req); // the request file's words
@@ -2578,9 +2578,9 @@ static int runStage(const StageInputs &in) {
   if (miOn) {
     for (unsigned p = 0; p < miBankSize; p++) {
       if (!miCfgH.slots[p].active) continue;
-      const blk::MISlot &s = miCfgH.slots[p];
+      const mi::MISlot &s = miCfgH.slots[p];
       printf("mi-direction: slot=%u layer=%u digest=%s tau_max=%s tau_mean=%s\n", p, s.dir.layer,
-             blk::mi_digest_hex(s.dir.digest).c_str(),
+             mi::mi_digest_hex(s.dir.digest).c_str(),
              s.check_max ? std::to_string(s.tau_max).c_str() : "off",
              s.check_mean ? std::to_string(s.tau_mean).c_str() : "off");
     }

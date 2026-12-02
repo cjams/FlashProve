@@ -176,9 +176,9 @@ inline int Prover::read_inputs() {
     mi_cfg.enabled = true;
     mi_cfg.bank_mode = mi_bank_mode;
     mi_cfg.bank_size = mi_bank_size;
-    mi_cfg.log_slots = blk::mi_log2_pow2(mi_bank_size);
+    mi_cfg.log_slots = mi::mi_log2_pow2(mi_bank_size);
     mi_cfg.force_prove = args.mi_force_prove;
-    mi_cfg.slots.assign(mi_bank_size, blk::MISlot{});
+    mi_cfg.slots.assign(mi_bank_size, mi::MISlot{});
     if (mi_bank_mode) {
       mi_layer = -1;
       mi_g = 0;
@@ -193,20 +193,20 @@ inline int Prover::read_inputs() {
              mi_bank_size, Lr, args.mi_direction_specs.size(), mi_cfg.force_prove ? " [FORCE-PROVE]" : "");
       for (size_t p = 0; p < args.mi_direction_specs.size(); p++) {
         std::string path, perr;
-        blk::MISlot &slot = mi_cfg.slots[p];
-        if (!blk::mi_parse_direction_spec(args.mi_direction_specs[p], path, slot.check_max, slot.tau_max,
+        mi::MISlot &slot = mi_cfg.slots[p];
+        if (!mi::mi_parse_direction_spec(args.mi_direction_specs[p], path, slot.check_max, slot.tau_max,
                                           slot.check_mean, slot.tau_mean, perr)) {
           printf("policy: invalid -mi-direction spec: %s\n", perr.c_str());
           return 2;
         }
-        if (!blk::mi_direction_read(path, -1, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
+        if (!mi::mi_direction_read(path, -1, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
           printf("policy: invalid MI direction: %s\n", perr.c_str());
           return 2;
         }
         slot.active = true;
         printf("#   slot %zu: layer=%u (G%u, lam=%u), digest=%s, tau_max=%s, tau_mean=%s\n",
                p, slot.dir.layer, slot.dir.layer / (unsigned)Lam, slot.dir.layer % (unsigned)Lam,
-               blk::mi_digest_hex(slot.dir.digest).c_str(),
+               mi::mi_digest_hex(slot.dir.digest).c_str(),
                slot.check_max ? std::to_string(slot.tau_max).c_str() : "off",
                slot.check_mean ? std::to_string(slot.tau_mean).c_str() : "off");
       }
@@ -223,14 +223,14 @@ inline int Prover::read_inputs() {
         printf("policy: policy has mi_layer %d, so at least one of -tau-max or -tau-mean is required\n", mi_layer);
         return 2;
       }
-      if ((args.mi_check_max && (args.mi_tau_max < -blk::MI_MAX_ABS_TAU || args.mi_tau_max > blk::MI_MAX_ABS_TAU)) ||
-          (args.mi_check_mean && (args.mi_tau_mean < -blk::MI_MAX_ABS_TAU || args.mi_tau_mean > blk::MI_MAX_ABS_TAU))) {
+      if ((args.mi_check_max && (args.mi_tau_max < -mi::MI_MAX_ABS_TAU || args.mi_tau_max > mi::MI_MAX_ABS_TAU)) ||
+          (args.mi_check_mean && (args.mi_tau_mean < -mi::MI_MAX_ABS_TAU || args.mi_tau_mean > mi::MI_MAX_ABS_TAU))) {
         printf("policy: MI threshold magnitude exceeds 2^35\n");
         return 2;
       }
       std::string perr;
-      blk::MISlot &slot = mi_cfg.slots[0];
-      if (!blk::mi_direction_read(args.mi_probe, mi_layer, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
+      mi::MISlot &slot = mi_cfg.slots[0];
+      if (!mi::mi_direction_read(args.mi_probe, mi_layer, (uint32_t)Lr, (uint32_t)d, slot.dir, perr)) {
         printf("policy: invalid MI direction: %s\n", perr.c_str());
         return 2;
       }
@@ -240,7 +240,7 @@ inline int Prover::read_inputs() {
       slot.tau_max = args.mi_tau_max;
       slot.tau_mean = args.mi_tau_mean;
       printf("# MI direction enabled: layer %d (group %d, layer_in_group %d), digest=%s, tau_max=%s, tau_mean=%s%s\n",
-             mi_layer, mi_g, mi_lam, blk::mi_digest_hex(slot.dir.digest).c_str(),
+             mi_layer, mi_g, mi_lam, mi::mi_digest_hex(slot.dir.digest).c_str(),
              slot.check_max ? std::to_string(slot.tau_max).c_str() : "off",
              slot.check_mean ? std::to_string(slot.tau_mean).c_str() : "off",
              mi_cfg.force_prove ? " [FORCE-PROVE]" : "");
@@ -261,15 +261,15 @@ inline int Prover::read_inputs() {
   if (mi_on) {
     CK(cudaMalloc(&mi_z0_dev, 1));
     CK(cudaMemset(mi_z0_dev, 0, 1));
-    CK(cudaMalloc(&mi_B_dev, (size_t)mi_bank_size * (size_t)NT * blk::MI_COLS));
-    CK(cudaMemset(mi_B_dev, 0, (size_t)mi_bank_size * (size_t)NT * blk::MI_COLS));
+    CK(cudaMalloc(&mi_B_dev, (size_t)mi_bank_size * (size_t)NT * mi::MI_COLS));
+    CK(cudaMemset(mi_B_dev, 0, (size_t)mi_bank_size * (size_t)NT * mi::MI_COLS));
     mi_v_devs.assign(mi_bank_size, nullptr);
     for (unsigned p = 0; p < mi_bank_size; p++) {
       if (!mi_cfg.slots[p].active) continue;
       CK(cudaMalloc(&mi_v_devs[p], (size_t)d * sizeof(T)));
       std::vector<T> hv((size_t)d);
       for (int j = 0; j < d; j++) {
-        const blk::E e = blk::mi_from_i64(mi_cfg.slots[p].dir.v[(size_t)j]);
+        const blk::E e = mi::mi_from_i64(mi_cfg.slots[p].dir.v[(size_t)j]);
         T x{};
         set_coord(x, 0, e.c[0].v);
         set_coord(x, 1, e.c[1].v);

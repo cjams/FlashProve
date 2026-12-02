@@ -40,7 +40,7 @@ inline void Prover::prove_mi_link(int g) {
   CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, mi_lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
   CK(cudaStreamSynchronize(cudaStreamPerThread));
 
-  const blk::MISlot &slot = mi_cfg.slots[0];
+  const mi::MISlot &slot = mi_cfg.slots[0];
   std::vector<int64_t> s_t((size_t)NT, 0);
   for (int j = 0; j < d; j++) {
     const int64_t vj = slot.dir.v[(size_t)j];
@@ -53,9 +53,9 @@ inline void Prover::prove_mi_link(int g) {
     }
   }
 
-  std::vector<blk::u8> B_bytes((size_t)NT * blk::MI_COLS, 0);
+  std::vector<blk::u8> B_bytes((size_t)NT * mi::MI_COLS, 0);
   int64_t max_s = 0, sum_s = 0;
-  const bool honest = blk::mi_fill_slot_witness((unsigned)lt, r, e, slot, s_t, B_bytes.data(), max_s, sum_s);
+  const bool honest = mi::mi_fill_slot_witness((unsigned)lt, r, e, slot, s_t, B_bytes.data(), max_s, sum_s);
   const double mean_s = (e > r) ? (double)sum_s / (double)(e - r) : 0.0;
   printf("# MI direction (layer=%d, r=%llu, e=%llu): max=%lld (tau_max=%s) mean=%.0f (tau_mean=%s) -> %s\n",
          mi_layer, (unsigned long long)r, (unsigned long long)e, (long long)max_s,
@@ -67,7 +67,7 @@ inline void Prover::prove_mi_link(int g) {
   CK(cudaMemcpyAsync(mi_B_dev, B_bytes.data(), B_bytes.size(), cudaMemcpyHostToDevice, cudaStreamPerThread));
   CK(cudaStreamSynchronize(cudaStreamPerThread));
 
-  const size_t n_masks = blk::mi_mask_count((unsigned)lt, 0);
+  const size_t n_masks = mi::mi_mask_count((unsigned)lt, 0);
   std::vector<blk::E> mi_masks(n_masks);
   blk::Coins &coins = chain_coins();
   for (size_t i = 0; i < n_masks; i++) mi_masks[i] = coins.e();
@@ -76,7 +76,7 @@ inline void Prover::prove_mi_link(int g) {
   chain.hold_the_attempt("prove_mi_link()");
   chain.request->first_host({mi_z0_dev, mi_B_dev}, mi_masks,
                             ml == 0 && chain.at_start ? chain.at_start() : std::vector<blk::OracleDraft>());
-  blk::ReqEquation eq = blk::mi_prove_link(chain.request->channel(), (size_t)ml, (unsigned)lt, r, e, mi_cfg, B_bytes, mi_masks);
+  blk::ReqEquation eq = mi::mi_prove_link(chain.request->channel(), (size_t)ml, (unsigned)lt, r, e, mi_cfg, B_bytes, mi_masks);
   chain.request->close(std::move(eq));
 }
 
@@ -132,7 +132,7 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
         CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
         CK(cudaStreamSynchronize(cudaStreamPerThread));
         for (unsigned p = 0; p < mi_bank_size; p++) {
-          const blk::MISlot &slot = mi_cfg.slots[p];
+          const mi::MISlot &slot = mi_cfg.slots[p];
           if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g ||
               (int)(slot.dir.layer % (unsigned)Lam) != lam)
             continue;
@@ -170,12 +170,12 @@ inline void Prover::prove_mi_bank_link(Slot &s) {
   const u64 e = s.tokens[(size_t)NT + 1];
   const std::vector<std::vector<int64_t>> &scores = s.mi_scores;
 
-  std::vector<blk::u8> B_bytes((size_t)mi_bank_size * (size_t)NT * blk::MI_COLS, 0);
+  std::vector<blk::u8> B_bytes((size_t)mi_bank_size * (size_t)NT * mi::MI_COLS, 0);
   for (unsigned p = 0; p < mi_bank_size; p++) {
-    const blk::MISlot &slot = mi_cfg.slots[p];
+    const mi::MISlot &slot = mi_cfg.slots[p];
     int64_t max_s = 0, sum_s = 0;
-    const bool honest = blk::mi_fill_slot_witness((unsigned)lt, r, e, slot, scores[p],
-                                                  B_bytes.data() + (size_t)p * (size_t)NT * blk::MI_COLS, max_s, sum_s);
+    const bool honest = mi::mi_fill_slot_witness((unsigned)lt, r, e, slot, scores[p],
+                                                  B_bytes.data() + (size_t)p * (size_t)NT * mi::MI_COLS, max_s, sum_s);
     if (slot.active) {
       const double mean_s = (e > r) ? (double)sum_s / (double)(e - r) : 0.0;
       printf("# MI_BANK slot=%u (layer=%u, r=%llu, e=%llu): max=%lld (tau_max=%s) mean=%.0f (tau_mean=%s) -> %s\n",
@@ -190,7 +190,7 @@ inline void Prover::prove_mi_bank_link(Slot &s) {
   CK(cudaMemcpyAsync(mi_B_dev, B_bytes.data(), B_bytes.size(), cudaMemcpyHostToDevice, cudaStreamPerThread));
   CK(cudaStreamSynchronize(cudaStreamPerThread));
 
-  const size_t n_masks = blk::mi_mask_count((unsigned)lt, mi_cfg.log_slots);
+  const size_t n_masks = mi::mi_mask_count((unsigned)lt, mi_cfg.log_slots);
   std::vector<blk::E> mi_masks(n_masks);
   blk::Coins &coins = chain_coins();
   for (size_t i = 0; i < n_masks; i++) mi_masks[i] = coins.e();
@@ -199,7 +199,7 @@ inline void Prover::prove_mi_bank_link(Slot &s) {
   chain.hold_the_attempt("prove_mi_bank_link()");
   chain.request->first_host({mi_z0_dev, mi_B_dev}, mi_masks,
                             ml == 0 && chain.at_start ? chain.at_start() : std::vector<blk::OracleDraft>());
-  blk::ReqEquation eq = blk::mi_prove_link(chain.request->channel(), (size_t)ml, (unsigned)lt, r, e, mi_cfg, B_bytes, mi_masks);
+  blk::ReqEquation eq = mi::mi_prove_link(chain.request->channel(), (size_t)ml, (unsigned)lt, r, e, mi_cfg, B_bytes, mi_masks);
   chain.request->close(std::move(eq));
 }
 
@@ -732,10 +732,10 @@ inline int Prover::g_equations_and_columns(int g) {
     const unsigned n_slots = mi_bank_mode ? mi_bank_size : 1u;
     const std::vector<blk::E> kaps = chain_fetch(Q.W.kap + (Q.W.nclaim - n_slots), n_slots, cudaStreamPerThread);
     for (unsigned p = 0; p < n_slots; p++) {
-      const blk::MISlot &slot = mi_cfg.slots[p];
+      const mi::MISlot &slot = mi_cfg.slots[p];
       if (!slot.active || (int)(slot.dir.layer / (unsigned)Lam) != g) continue;
       blk::E dummy_rhs;
-      blk::mi_build_g_tie_terms_slot((size_t)chain.mi_link(), (unsigned)lt, mi_cfg.log_slots, p, r, e, slot, zt_msb,
+      mi::mi_build_g_tie_terms_slot((size_t)chain.mi_link(), (unsigned)lt, mi_cfg.log_slots, p, r, e, slot, zt_msb,
                                      kaps[p], hd::extra_terms_for_next_close, dummy_rhs);
     }
   }

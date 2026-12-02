@@ -759,7 +759,7 @@ inline int Prover::g_walk_stack(int g) {
     const Ten &XA = L.t[X_a];
     const unsigned n_slots = mi_bank_mode ? mi_bank_size : 1u;
     for (unsigned p = 0; p < n_slots; p++) {
-      const blk::MISlot &slot = mi_cfg.slots[p];
+      const mi::MISlot &slot = mi_cfg.slots[p];
       if (slot.active && (int)(slot.dir.layer / Lam) == g) {
         const int slot_lam = (int)(slot.dir.layer % Lam);
         AF mi_a;
