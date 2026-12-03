@@ -80,9 +80,82 @@ inline void Prover::prove_mi_link(int g) {
   chain.request->close(std::move(eq));
 }
 
+// Builds the [d * NT] device steering delta buffer for (layer, write_site_id) on `stream`,
+// accumulating all active MI_STEER specs targeting that (layer, write_site_id).
+// Returns nullptr when unsteered, skipped (-mi-steer-skip), or when all gates w[t] == 0.
+inline const ResidualInt *Prover::mi_build_steer_delta_dev(Slot &s, int layer, uint32_t write_site_id,
+                                                           bool use_tap_slots, cudaStream_t stream) {
+  if (mi_steer_slots == 0 || mi_steer_specs.empty() || mi_steer_skip || !mi_steer_delta_dev) return nullptr;
+  const uint32_t req_r = s.tokens[(size_t)NT];
+  const uint32_t req_e = s.tokens[(size_t)NT + 1];
+  std::vector<size_t> matched;
+  std::vector<std::vector<int64_t>> gates;
+  bool any_nonzero = false;
+  for (size_t idx = 0; idx < mi_steer_specs.size(); idx++) {
+    const mi::MISteerSpec &sp = mi_steer_specs[idx];
+    if (sp.layer != (uint32_t)layer || sp.write_site_id != write_site_id) continue;
+    std::vector<int64_t> w;
+    if (sp.gate_mode == mi::MI_STEER_GATE_CONST) {
+      w = mi::mi_steer_eval_gates(sp, nullptr, 0u, (uint32_t)NT, req_r, req_e);
+    } else if (use_tap_slots) {
+      w = mi::mi_steer_eval_gates(sp, s.mi_tap_slots, (uint32_t)NT, req_r, req_e);
+    } else {
+      const uint32_t tslot = sp.src_tap_slot;
+      if (tslot >= mi_tap_bases.size() || tslot >= s.mi_tap_coords.size() || s.mi_tap_coords[tslot].empty()) {
+        printf("internal error: MI_STEER causal tap slot %u not computed before layer %d write_site %u\n",
+               tslot, layer, write_site_id);
+        exit(4);
+      }
+      w = mi::mi_steer_eval_gates(sp, s.mi_tap_coords[tslot].data(), mi_tap_bases[tslot].rows,
+                                  (uint32_t)NT, req_r, req_e);
+    }
+    for (int64_t wt : w) {
+      if (wt != 0) {
+        any_nonzero = true;
+        break;
+      }
+    }
+    matched.push_back(idx);
+    gates.push_back(std::move(w));
+  }
+  if (!any_nonzero) return nullptr;
+  CK(cudaStreamSynchronize(stream));
+  std::fill(mi_steer_delta_host.begin(), mi_steer_delta_host.end(), (ResidualInt)0);
+  for (size_t m = 0; m < matched.size(); m++) {
+    const mi::MISteerSpec &sp = mi_steer_specs[matched[m]];
+    const std::vector<int64_t> &w = gates[m];
+    if (sp.repr_kind == mi::MI_STEER_REPR_DENSE) {
+      for (int j = 0; j < d; j++) {
+        const int64_t uj = (int64_t)sp.u[(size_t)j];
+        if (!uj) continue;
+        ResidualInt *row = mi_steer_delta_host.data() + (size_t)j * (size_t)NT;
+        for (int t = 0; t < NT; t++) {
+          if (w[(size_t)t]) row[(size_t)t] += (ResidualInt)(w[(size_t)t] * uj);
+        }
+      }
+    } else {
+      for (uint32_t i = 0; i < sp.nnz; i++) {
+        const uint32_t j = sp.indices[i];
+        const int64_t vj = (int64_t)sp.values[i];
+        if (!vj) continue;
+        ResidualInt *row = mi_steer_delta_host.data() + (size_t)j * (size_t)NT;
+        for (int t = 0; t < NT; t++) {
+          if (w[(size_t)t]) row[(size_t)t] += (ResidualInt)(w[(size_t)t] * vj);
+        }
+      }
+    }
+  }
+  CK(cudaMemcpyAsync(mi_steer_delta_dev, mi_steer_delta_host.data(),
+                     mi_steer_delta_host.size() * sizeof(ResidualInt), cudaMemcpyHostToDevice, stream));
+  return mi_steer_delta_dev;
+}
+
 // Pre-passes the wave through groups 0 .. max_active_g using the real weight_stream so every
 // request in the wave has exact integer MI_BANK scores s_t = <a_t^(ell), v> and/or MI_JSPACE
-// coordinates C = a^(ell) V_tilde^T ready before chain_begin_request() / Link 0 (MI_BANK).
+// coordinates C = a^(ell) V_tilde^T and/or MI_LINEAR_TAP coordinates ready before
+// chain_begin_request() / Link 0 (MI_BANK). When MI_STEER is active, tap coordinates are
+// computed on the fly right after each site (a/o/m) and causal steer deltas are applied inside
+// ForwardPass::forward(0) so downstream taps and scores observe the exact steered trajectory.
 inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   int max_active_g = -1;
   if (mi_bank_mode) {
@@ -109,11 +182,20 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
   const size_t n = at_place.size();
   const size_t res_elems = (size_t)d * (size_t)NT;
   const size_t nbytes = (size_t)d * (size_t)NT;
+  const int dq_o = (int)((uint64_t)policy["H"] * (uint64_t)policy["dh"]);
+  const size_t nbytes_o = (size_t)dq_o * (size_t)NT;
   std::vector<std::vector<ResidualInt>> pre_x(n, std::vector<ResidualInt>(res_elems));
   std::vector<i8> a_lo(nbytes), a_hi(nbytes);
   std::vector<int32_t> a_td;
   if ((mi_jspace_slots > 0 && !mi_jspace_bases.empty()) || (mi_tap_slots > 0 && !mi_tap_bases.empty()))
     a_td.resize((size_t)NT * (size_t)d);
+  std::vector<i8> o_lo, o_hi;
+  std::vector<int32_t> o_td;
+  if (mi_tap_slots > 0 && !mi_tap_bases.empty()) {
+    o_lo.resize(nbytes_o);
+    o_hi.resize(nbytes_o);
+    o_td.resize((size_t)NT * (size_t)dq_o);
+  }
 
   for (auto &K : FK) K.g.raise_flags_in(errf);
   CK(cudaMemsetAsync(errf, 0, 4, cudaStreamPerThread));
@@ -137,7 +219,56 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
         CK(cudaMemcpyAsync(K.g.xs(0), pre_x[place].data(), res_elems * sizeof(ResidualInt), cudaMemcpyHostToDevice,
                            cudaStreamPerThread));
       }
+      if (mi_tap_slots > 0 && !mi_tap_bases.empty()) {
+        K.g.on_site_ready = [&](int layer, int lam, uint32_t site_id, cudaStream_t st) {
+          bool any = false;
+          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+            if (mi_tap_bases[idx].layer == (uint32_t)layer && mi_tap_bases[idx].site_id == site_id) {
+              any = true;
+              break;
+            }
+          }
+          if (!any) return;
+          if (site_id == mi::MI_SITE_RESID_ATTN_IN || site_id == mi::MI_SITE_RESID_MLP_IN) {
+            const TenId tid = (site_id == mi::MI_SITE_RESID_ATTN_IN) ? X_a : X_m;
+            CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(tid, 0, lam), nbytes, cudaMemcpyDeviceToHost, st));
+            CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(tid, 1, lam), nbytes, cudaMemcpyDeviceToHost, st));
+            CK(cudaStreamSynchronize(st));
+            for (int j = 0; j < d; j++) {
+              const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
+              const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
+              for (int t = 0; t < NT; t++)
+                a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
+            }
+            for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+              if (mi_tap_bases[idx].layer == (uint32_t)layer && mi_tap_bases[idx].site_id == site_id)
+                s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], a_td.data(), (uint32_t)NT);
+            }
+          } else if (site_id == mi::MI_SITE_ATTN_OUT) {
+            CK(cudaMemcpyAsync(o_lo.data(), K.g.qcell(3, 0, lam), nbytes_o, cudaMemcpyDeviceToHost, st));
+            CK(cudaMemcpyAsync(o_hi.data(), K.g.qcell(3, 1, lam), nbytes_o, cudaMemcpyDeviceToHost, st));
+            CK(cudaStreamSynchronize(st));
+            for (int j = 0; j < dq_o; j++) {
+              const i8 *lo_j = o_lo.data() + (size_t)j * (size_t)NT;
+              const i8 *hi_j = o_hi.data() + (size_t)j * (size_t)NT;
+              for (int t = 0; t < NT; t++)
+                o_td[(size_t)t * (size_t)dq_o + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
+            }
+            for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
+              if (mi_tap_bases[idx].layer == (uint32_t)layer && mi_tap_bases[idx].site_id == site_id)
+                s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], o_td.data(), (uint32_t)NT);
+            }
+          }
+        };
+      }
+      if (mi_steer_slots > 0 && !mi_steer_specs.empty() && !mi_steer_skip) {
+        K.g.steer_delta_for = [&](int layer, uint32_t write_site_id, cudaStream_t st) -> const ResidualInt * {
+          return mi_build_steer_delta_dev(s, layer, write_site_id, /*use_tap_slots=*/false, st);
+        };
+      }
       K.g.forward(0);
+      K.g.on_site_ready = nullptr;
+      K.g.steer_delta_for = nullptr;
       fork_memory.arena_idle();
       for (int lam = 0; lam < Lam; lam++) {
         bool need_bank = false;
@@ -154,18 +285,7 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
                 (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) == lam)
               need_jspace = true;
         }
-        bool need_tap_a = false, need_tap_m = false, need_tap_o = false;
-        if (mi_tap_slots > 0) {
-          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
-            if ((int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
-                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
-              continue;
-            if (mi_tap_bases[idx].site_id == mi::MI_SITE_RESID_ATTN_IN) need_tap_a = true;
-            else if (mi_tap_bases[idx].site_id == mi::MI_SITE_RESID_MLP_IN) need_tap_m = true;
-            else if (mi_tap_bases[idx].site_id == mi::MI_SITE_ATTN_OUT) need_tap_o = true;
-          }
-        }
-        if (need_bank || need_jspace || need_tap_a) {
+        if (need_bank || need_jspace) {
           CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_a, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
           CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_a, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
           CK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -188,70 +308,19 @@ inline void Prover::mi_bank_prepass_wave(const std::vector<Slot *> &at_place) {
               }
             }
           }
-          if (need_jspace || need_tap_a) {
+          if (need_jspace) {
             for (int j = 0; j < d; j++) {
               const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
               const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
               for (int t = 0; t < NT; t++)
                 a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
             }
-            if (need_jspace) {
-              for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++) {
-                if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) != g ||
-                    (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) != lam)
-                  continue;
-                s.mi_jspace_coords[idx] = mi::mi_jspace_compute_coords(mi_jspace_bases[idx], a_td.data(), (uint32_t)NT);
-              }
+            for (size_t idx = 0; idx < mi_jspace_bases.size(); idx++) {
+              if ((int)(mi_jspace_bases[idx].layer / (unsigned)Lam) != g ||
+                  (int)(mi_jspace_bases[idx].layer % (unsigned)Lam) != lam)
+                continue;
+              s.mi_jspace_coords[idx] = mi::mi_jspace_compute_coords(mi_jspace_bases[idx], a_td.data(), (uint32_t)NT);
             }
-            if (need_tap_a) {
-              for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
-                if (mi_tap_bases[idx].site_id != mi::MI_SITE_RESID_ATTN_IN ||
-                    (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
-                    (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
-                  continue;
-                s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], a_td.data(), (uint32_t)NT);
-              }
-            }
-          }
-        }
-        if (need_tap_m) {
-          CK(cudaMemcpyAsync(a_lo.data(), K.g.cell(X_m, 0, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-          CK(cudaMemcpyAsync(a_hi.data(), K.g.cell(X_m, 1, lam), nbytes, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-          CK(cudaStreamSynchronize(cudaStreamPerThread));
-          for (int j = 0; j < d; j++) {
-            const i8 *lo_j = a_lo.data() + (size_t)j * (size_t)NT;
-            const i8 *hi_j = a_hi.data() + (size_t)j * (size_t)NT;
-            for (int t = 0; t < NT; t++)
-              a_td[(size_t)t * (size_t)d + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
-          }
-          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
-            if (mi_tap_bases[idx].site_id != mi::MI_SITE_RESID_MLP_IN ||
-                (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
-                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
-              continue;
-            s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], a_td.data(), (uint32_t)NT);
-          }
-        }
-        if (need_tap_o) {
-          const int dq_o = (int)((uint64_t)policy["H"] * (uint64_t)policy["dh"]);
-          const size_t nbytes_o = (size_t)dq_o * (size_t)NT;
-          std::vector<i8> o_lo(nbytes_o), o_hi(nbytes_o);
-          std::vector<int32_t> o_td((size_t)NT * (size_t)dq_o);
-          CK(cudaMemcpyAsync(o_lo.data(), K.g.qcell(3, 0, lam), nbytes_o, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-          CK(cudaMemcpyAsync(o_hi.data(), K.g.qcell(3, 1, lam), nbytes_o, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-          CK(cudaStreamSynchronize(cudaStreamPerThread));
-          for (int j = 0; j < dq_o; j++) {
-            const i8 *lo_j = o_lo.data() + (size_t)j * (size_t)NT;
-            const i8 *hi_j = o_hi.data() + (size_t)j * (size_t)NT;
-            for (int t = 0; t < NT; t++)
-              o_td[(size_t)t * (size_t)dq_o + (size_t)j] = (int32_t)lo_j[t] + 256 * (int32_t)hi_j[t];
-          }
-          for (size_t idx = 0; idx < mi_tap_bases.size(); idx++) {
-            if (mi_tap_bases[idx].site_id != mi::MI_SITE_ATTN_OUT ||
-                (int)(mi_tap_bases[idx].layer / (unsigned)Lam) != g ||
-                (int)(mi_tap_bases[idx].layer % (unsigned)Lam) != lam)
-              continue;
-            s.mi_tap_coords[idx] = mi::mi_tap_compute_coords(mi_tap_bases[idx], o_td.data(), (uint32_t)NT);
           }
         }
       }

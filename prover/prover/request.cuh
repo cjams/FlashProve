@@ -125,7 +125,13 @@ inline void Prover::forward_and_counts(int g) {
       return row >= 0 && row < d && token >= 0 && token < NT ? K.g.xs(0) + row * NT + token : nullptr;
     });
   }
+  if (mi_steer_slots > 0 && !mi_steer_specs.empty() && !mi_steer_skip) {
+    K.g.steer_delta_for = [this](int layer, uint32_t write_site_id, cudaStream_t st) -> const ResidualInt * {
+      return mi_build_steer_delta_dev(*g_slot_entered, layer, write_site_id, /*use_tap_slots=*/true, st);
+    };
+  }
   K.g.forward(1); // its range flags go to errf (begin_request())
+  K.g.steer_delta_for = nullptr;
   fork_memory.arena_idle();
   for (int c = 0; c < NC; c++) K.F->counts(c, K.g.b.key[c], K.pub + layer_forest.first[c], K.padded[c].data());
   K.F->planes();

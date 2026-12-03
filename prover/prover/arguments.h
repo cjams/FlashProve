@@ -68,6 +68,9 @@ struct Arguments {
   // MI_LINEAR_TAP unified linear tap options (mi_linear_tap):
   std::vector<std::string> mi_tap_paths;
   bool mi_tap_corrupt = false;
+  // MI_STEER verifiable closed-loop activation steering options (mi_steer, non_zk 1 only):
+  std::vector<std::string> mi_steer_paths;
+  bool mi_steer_skip = false;
 
   // The keywords of -memory: the fields down to close_on_the_slab, typed with - for _ and = before
   // a number (tensor-rooms=10). All but the last can save GPU memory, most at a cost in time. They
@@ -281,6 +284,7 @@ struct Arguments {
                          : a == "-mi-force-prove" ? &mi_force_prove
                          : a == "-mi-jspace-corrupt" ? &mi_jspace_corrupt
                          : a == "-mi-tap-corrupt" ? &mi_tap_corrupt
+                         : a == "-mi-steer-skip" ? &mi_steer_skip
                          SERVING_OR(, : a == "-test-no-requests" ? &test_no_requests)
                                                   : nullptr;
       if (flag) {
@@ -297,7 +301,7 @@ struct Arguments {
                                 SERVING_OR(, : a == "-test-coins" ? &test_coins)
                                                      : nullptr;
       if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches" && a != "-tau-max" && a != "-tau-mean" &&
-          a != "-mi-direction" && a != "-mi-probe" && a != "-mi-jspace" && a != "-mi-tap"
+          a != "-mi-direction" && a != "-mi-probe" && a != "-mi-jspace" && a != "-mi-tap" && a != "-mi-steer"
           SERVING_OR(, && a != "-test-leaf"))
         return fault("unknown option " + a);
       if (i + 1 >= argc) return fault(a + " needs a value");
@@ -312,6 +316,8 @@ struct Arguments {
         mi_jspace_paths.emplace_back(v);
       else if (a == "-mi-tap")
         mi_tap_paths.emplace_back(v);
+      else if (a == "-mi-steer")
+        mi_steer_paths.emplace_back(v);
       else if (a == "-tau-max" || a == "-tau-mean") {
         char *end = nullptr;
         errno = 0;

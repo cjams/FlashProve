@@ -632,12 +632,12 @@ template <int W = 1>
 __global__ void k_epi_residual(const int *P0, const int *P1, const int *P2, const int *P3, const int *P4, int nP, int T,
                           int d, int k, int form, int xl, const ResidualInt *xold, ResidualInt *xnew, i8 *xc /* xl limbs */, size_t stX,
                           i8 *rh, size_t stR, u16 *kLo, u16 *kHi, Pos2 pLo, Pos2 pHi, size_t bLo, size_t bHi, u32 *err,
-                          int proof) {
+                          int proof, const ResidualInt *steer_delta = nullptr) {
   const i64 least = xl == 5 ? -547599908735ll : -2147483647ll, most = xl == 5 ? 547599908735ll : 2139062143ll;
   GRID_LOOP(z, (size_t)T * d / W) {
     const size_t i = W * z;
     const int t = i % T, j = i / T;
-    i64 a[W], old[W], xn[W], left[W];
+    i64 a[W], old[W], xn[W], left[W], del[W];
     {
       int p0[W], p1[W], p2[W];
       ld_w<W>(P0 + i, p0), ld_w<W>(P1 + i, p1), ld_w<W>(P2 + i, p2);
@@ -651,12 +651,18 @@ __global__ void k_epi_residual(const int *P0, const int *P1, const int *P2, cons
       for (int e = 0; e < W; e++) a[e] += ((i64)p3[e] << 24) + ((i64)p4[e] << 32);
     }
     ld_w<W>(xold + i, old);
+    if (steer_delta) {
+      ld_w<W>(steer_delta + i, del);
+    } else {
+#pragma unroll
+      for (int e = 0; e < W; e++) del[e] = 0;
+    }
     bool outside = false;
 #pragma unroll
     for (int e = 0; e < W; e++) {
       a[e] = lie::at(lie::ACCUMULATOR, j, t + e, a[e]) + (1ll << (k - 1));
       const i64 q = lie::at(lie::ROUNDED, j, t + e, a[e] >> k);
-      xn[e] = lie::at(lie::STREAM, j, t + e, old[e] + q), left[e] = a[e] - (q << k);
+      xn[e] = lie::at(lie::STREAM, j, t + e, old[e] + q + del[e]), left[e] = a[e] - (q << k);
       if (xn[e] < least || xn[e] > most) outside = true, xn[e] = 0;
     }
     if (outside) atomicOr(err, (u32)E_XS);
@@ -956,6 +962,12 @@ struct ForwardPass {
   // returns a routed tensor (st 10 .. 12) as quantized blocks instead: it is "kept as blocks".
   std::function<void(int st, int l, int e, i8 *w0, i8 *w1, cudaStream_t s)> wplanes;
   std::function<const wb::Blocks *(int st, int l)> wblocks;
+  // Optional MI_LINEAR_TAP / MI_STEER callbacks (null when unused):
+  //   on_site_ready(l, lam, site_id, s): called immediately after site 0 (a), 1 (m), or 2 (o) is written.
+  //   steer_delta_for(l, write_site_id, s): called immediately before k_epi_residual for write_site 0 ("O") or 1 ("D");
+  //     returns device pointer to [d * T] ResidualInt Delta[j * T + t], or nullptr when unsteered / skipped.
+  std::function<void(int l, int lam, uint32_t site_id, cudaStream_t s)> on_site_ready;
+  std::function<const ResidualInt *(int l, uint32_t write_site_id, cudaStream_t s)> steer_delta_for;
   // Optional callbacks, with wblocks, for a source that loads routed tensors layer by layer or one
   // by one. They are called while kernels are queued: routed_wanted(l) before any that reads layer
   // l's routed gating or up tensor, routed_down_wanted(l) after wblocks(12, l) and before any that
@@ -1199,14 +1211,16 @@ struct ForwardPass {
                    kbase(c2, lam), kbase(c3, lam), proof, clampW());
     for (int i = 0; i < 2; i++) transpose_i8(cell(Xo, i, lam), b.mT[i], d, T, s);
   }
-  void write(const char *sLo, const char *sHi, TenId Xr, int nP, int k, int lam, int sgOld, int proof, cudaStream_t s) {
+  void write(const char *sLo, const char *sHi, TenId Xr, int nP, int k, int lam, int sgOld, int proof, cudaStream_t s,
+             const ResidualInt *steer_delta = nullptr) {
     const int T = L.T, d = L.s.d, sgN = sgOld + 1;
     const bool last = sgN == L.NW * L.Lam;
     const int c1 = callOf(sLo), c2 = callOf(sHi);
     LAUNCH_BY_FOUR(k_epi_residual, T, (size_t)T * d, s, //
                    b.C[0], b.C[1], b.C[2], b.C[3], b.C[4], nP, T, d, k, L.t[Xr].nl, L.s.xl, xs(sgOld), xs(sgN),
                    last ? b.xb1 : cell(X_xs, 0, sgN - 1), last ? (size_t)d * T : lst(X_xs), cell(Xr, 0, lam), lst(Xr),
-                   b.key[c1], b.key[c2], pos2(sLo), pos2(sHi), kbase(c1, lam), kbase(c2, lam), b.err, proof);
+                   b.key[c1], b.key[c2], pos2(sLo), pos2(sHi), kbase(c1, lam), kbase(c2, lam), b.err, proof,
+                   steer_delta);
   }
   // From alloc_scratch(), for experts kept as blocks. rank: a token's index when sorted by expert.
   int *moeI = nullptr;
@@ -1302,11 +1316,12 @@ struct ForwardPass {
     ResidualInt *accT = xs(sgN);
     unpermute(accM, M.rank_of, T, d, accT, s);
     lie::here(l, lie::D, s);
+    const ResidualInt *sdelta = steer_delta_for ? steer_delta_for(l, 1u, s) : nullptr;
     LAUNCH_BY_FOUR(k_epi_residual, T, (size_t)T * d, s, //
                    b.C[0], b.C[1], b.C[2], b.C[3], b.C[4], 5, T, d, kl[l].kd, L.t[X_rd].nl, L.s.xl, xs(sgOld), xs(sgN),
                    last ? b.xb1 : cell(X_xs, 0, sgN - 1), last ? (size_t)d * T : lst(X_xs), cell(X_rd, 0, lam),
                    lst(X_rd), b.key[c1], b.key[c2], pos2("D"), pos2("DH"), kbase(c1, lam), kbase(c2, lam), b.err, proof,
-                   accT);
+                   accT, sdelta);
     CK(cudaGetLastError());
   }
   // A MoE layer after its second norm (m in b.mT). Without wblocks each expert's product runs over
@@ -1509,6 +1524,7 @@ struct ForwardPass {
         const int dq = (int)L.dq, dkv = (int)L.dkv, nqk = (int)L.nqk;
         lie::here(l, lie::NORM1, s);
         norm(0, lam, sg, 2 * lam, proof, s);
+        if (on_site_ready) on_site_ready(l, lam, 0u, s);
         lie::here(l, lie::QKV, s);
         if (wres)
           cur = wres(0, l);
@@ -1545,6 +1561,7 @@ struct ForwardPass {
             fa->run(b.q16, b.k16, b.v16, kl[l].sh, b.o16, s);
           lie::here(l, lie::QKV, s);
           k_t2c<<<grid_blocks((size_t)T * dq), 256, 0, s>>>(b.o16, T, dq, qcell(3, 0, lam), qlst(3), b.mT[0], b.mT[1]);
+          if (on_site_ready) on_site_ready(l, lam, 2u, s);
         }
         if (wres)
           cur = wres(1, l);
@@ -1554,11 +1571,13 @@ struct ForwardPass {
         }
         gemm3(b.mT, d, dq, s);
         lie::here(l, lie::O, s);
-        write("O", "OH", X_ro, 3, kl[l].ko, lam, sg, proof, s);
+        const ResidualInt *sdelta_o = steer_delta_for ? steer_delta_for(l, 0u, s) : nullptr;
+        write("O", "OH", X_ro, 3, kl[l].ko, lam, sg, proof, s, sdelta_o);
         sg++;
       }
       lie::here(l, lie::NORM2, s);
       norm(1, lam, sg, L.NN * lam + L.NN - 1, proof, s);
+      if (on_site_ready) on_site_ready(l, lam, 1u, s);
       const bool mo = moe_at_layer(pf, l);
       bool wrote = false;
       lie::here(l, mo ? lie::ROUTER : lie::FFN, s);
@@ -1567,7 +1586,10 @@ struct ForwardPass {
       else
         ffn_dense(lam, l, proof, s);
       lie::here(l, lie::D, s);
-      if (!wrote) write("D", "DH", X_rd, 5, kl[l].kd, lam, sg, proof, s);
+      if (!wrote) {
+        const ResidualInt *sdelta_d = steer_delta_for ? steer_delta_for(l, 1u, s) : nullptr;
+        write("D", "DH", X_rd, 5, kl[l].kd, lam, sg, proof, s, sdelta_d);
+      }
     }
   }
 };

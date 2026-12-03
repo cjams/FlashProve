@@ -81,12 +81,12 @@ template <int W = 1>
 __global__ void k_epi_residual(const int *P0, const int *P1, const int *P2, const int *P3, const int *P4, int nP, int T,
                           int d, int k, int form, int xl, const ResidualInt *xold, ResidualInt *xnew, i8 *xc /* xl limbs */, size_t stX,
                           i8 *rh, size_t stR, u16 *kLo, u16 *kHi, Pos2 pLo, Pos2 pHi, size_t bLo, size_t bHi, u32 *err,
-                          int proof, const ResidualInt *add) {
+                          int proof, const ResidualInt *add, const ResidualInt *steer_delta) {
   const i64 least = xl == 5 ? -547599908735ll : -2147483647ll, most = xl == 5 ? 547599908735ll : 2139062143ll;
   GRID_LOOP(z, (size_t)T * d / W) {
     const size_t i = W * z;
     const int t = i % T, j = i / T;
-    i64 a[W], old[W], xn[W], left[W];
+    i64 a[W], old[W], xn[W], left[W], del[W];
     {
       int p0[W], p1[W], p2[W];
       ld_w<W>(P0 + i, p0), ld_w<W>(P1 + i, p1), ld_w<W>(P2 + i, p2);
@@ -106,12 +106,18 @@ __global__ void k_epi_residual(const int *P0, const int *P1, const int *P2, cons
       for (int e = 0; e < W; e++) a[e] += more[e];
     }
     ld_w<W>(xold + i, old);
+    if (steer_delta) {
+      ld_w<W>(steer_delta + i, del);
+    } else {
+#pragma unroll
+      for (int e = 0; e < W; e++) del[e] = 0;
+    }
     bool outside = false;
 #pragma unroll
     for (int e = 0; e < W; e++) {
       a[e] = lie::at(lie::ACCUMULATOR, j, t + e, a[e]) + (1ll << (k - 1));
       const i64 q = lie::at(lie::ROUNDED, j, t + e, a[e] >> k);
-      xn[e] = lie::at(lie::STREAM, j, t + e, old[e] + q), left[e] = a[e] - (q << k);
+      xn[e] = lie::at(lie::STREAM, j, t + e, old[e] + q + del[e]), left[e] = a[e] - (q << k);
       if (xn[e] < least || xn[e] > most) outside = true, xn[e] = 0;
     }
     if (outside) atomicOr(err, (u32)E_XS);

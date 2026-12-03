@@ -243,7 +243,7 @@ inline void Prover::chain_begin_request() {
   file_words.reserve(4 * g_slot_entered->tokens.size());
   for (int i = 0; i < NH; i++)
     for (int b = 0; b < 4; b++) words.push_back((blk::u8)(hd[(size_t)i] >> (8 * b)));
-  if (mi_on || mi_jspace_slots > 0 || mi_tap_slots > 0) {
+  if (mi_on || mi_jspace_slots > 0 || mi_tap_slots > 0 || mi_steer_slots > 0) {
     mi::MIRequestConfig req_cfg = mi_cfg;
     if (mi_jspace_slots > 0) {
       req_cfg.jspace_slots_policy = mi_jspace_slots;
@@ -252,6 +252,10 @@ inline void Prover::chain_begin_request() {
     if (mi_tap_slots > 0) {
       req_cfg.tap_slots_policy = mi_tap_slots;
       req_cfg.tap_slots = g_slot_entered->mi_tap_slots;
+    }
+    if (mi_steer_slots > 0) {
+      req_cfg.steer_slots_policy = mi_steer_slots;
+      req_cfg.steer_slots = mi_cfg.steer_slots;
     }
     const std::vector<blk::u8> mb = mi::mi_binding_bytes(req_cfg);
     words.insert(words.end(), mb.begin(), mb.end());

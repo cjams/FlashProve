@@ -239,6 +239,19 @@ inline bool read_parameters(const std::string &text, Parameters &p, std::string 
   if (in.ok() && in.peek_head("non_zk")) p.non_zk = one("non_zk", 0, 1) != 0;
   if (in.ok() && !p.non_zk && p.salt < 40) in.refuse("parameter-range: salt");
   p.rest = in.rest();
+  if (in.ok() && !p.non_zk) {
+    for (size_t pos = 0; pos < p.rest.size();) {
+      const size_t eol = p.rest.find('\n', pos);
+      const size_t end = eol == std::string::npos ? p.rest.size() : eol;
+      if ((end - pos > 9 && p.rest.compare(pos, 9, "mi_steer ") == 0) ||
+          (end - pos == 8 && p.rest.compare(pos, 8, "mi_steer") == 0)) {
+        in.refuse("parameter-mi-steer-requires-non-zk");
+        break;
+      }
+      if (eol == std::string::npos) break;
+      pos = eol + 1;
+    }
+  }
   why = in.why();
   return in.ok();
 }

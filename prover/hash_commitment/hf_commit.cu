@@ -841,6 +841,8 @@ static int cp_commit_main(int argc, char **argv) {
   static rf::HfShape &shape = *new rf::HfShape;
   if (int rc = read_shape(O, policy_file, PO, shape)) return rc;
   const bool non_zk = PO.file.frame.non_zk;
+  if (PO.file.has("mi_steer") && !non_zk)
+    return making::refuse("policy-mi-steer-requires-non-zk", "mi_steer requires non_zk 1 in policy.txt");
   if (O.from_weights && !non_zk && (!O.M_given || O.M < 1))
     return making::refuse("usage", "-M must be at least 1 unless policy.txt sets non_zk 1");
   if (O.from_weights && non_zk && O.M > 0)

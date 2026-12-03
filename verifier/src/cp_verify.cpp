@@ -862,9 +862,9 @@ struct PolScan {
   Hdr h;
   CallLines polCalls, polCallsH, polCallsA;
   bool lidbSeen = false, nminHSeen = false, egSeen = false, smaxSeen = false, xlSeen = false;
-  bool miLayerSeen = false, miBankSeen = false, miJSpaceSeen = false, miTapSeen = false;
+  bool miLayerSeen = false, miBankSeen = false, miJSpaceSeen = false, miTapSeen = false, miSteerSeen = false;
   int miLayer = -1;
-  unsigned miBank = 0, miJSpace = 0, miTap = 0;
+  unsigned miBank = 0, miJSpace = 0, miTap = 0, miSteer = 0;
   /* The 4 DW optional lines of the parameter file, tsilu0 to texp<DW - 1>, hold the digests of the
      four public tables, DW words each, in the order SILU, FS (SIG if the line gcl is absent), the
      RoPE table, the softmax table. tblAt counts the lines read: after the scan it is 0 or TBLW. */
@@ -1093,8 +1093,8 @@ static void polScan(PolScan &PS, const string &polB) {
       /* Optional line "xl 5": verifier/docs/parameter-file.md, "9. Optional lines" and
        * "The optional lines on the model's arithmetic". */
       if (!strncmp(line, "xl ", 3)) {
-        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
-            !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
+        if (!llSeen || xlSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || PS.miSteerSeen ||
+            tblAt || !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-xl");
         oneSpelling();
         if (val != 5) refuse("policy-xl");
@@ -1104,7 +1104,7 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_layer <ell>": enables modular MI_g sub-proof on fixed layer ell. */
       if (!strncmp(line, "mi_layer ", 9)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || PS.miSteerSeen || tblAt ||
             !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-mi-layer");
         oneSpelling();
@@ -1115,7 +1115,7 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_bank <P>": enables Link-0 MI_BANK fanout sub-proof with P direction slots. */
       if (!strncmp(line, "mi_bank ", 8)) {
-        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt ||
+        if (!llSeen || PS.miLayerSeen || PS.miBankSeen || PS.miJSpaceSeen || PS.miTapSeen || PS.miSteerSeen || tblAt ||
             !polCalls.empty() || !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-mi-bank");
         oneSpelling();
@@ -1126,8 +1126,8 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_jspace <J>": enables J low-rank MI_JSPACE projection slots (composable or standalone). */
       if (!strncmp(line, "mi_jspace ", 10)) {
-        if (!llSeen || PS.miJSpaceSeen || PS.miTapSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
-            !polCallsH.empty() || !scanned())
+        if (!llSeen || PS.miJSpaceSeen || PS.miTapSeen || PS.miSteerSeen || tblAt || !polCalls.empty() ||
+            !polCallsA.empty() || !polCallsH.empty() || !scanned())
           refuse("policy-mi-jspace");
         oneSpelling();
         if (!mi::mi_is_valid_jspace_slots((unsigned)val)) refuse("policy-mi-jspace");
@@ -1137,13 +1137,25 @@ static void polScan(PolScan &PS, const string &polB) {
       }
       /* Optional line "mi_linear_tap <S>": enables S model-agnostic MI_LINEAR_TAP slots (1..16). */
       if (!strncmp(line, "mi_linear_tap ", 14)) {
-        if (!llSeen || PS.miTapSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+        if (!llSeen || PS.miTapSeen || PS.miSteerSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
           refuse("policy-mi-linear-tap");
         oneSpelling();
         if (!mi::mi_is_valid_tap_slots((unsigned)val)) refuse("policy-mi-linear-tap");
         PS.miTap = (unsigned)val;
         PS.miTapSeen = true;
+        continue;
+      }
+      /* Optional line "mi_steer <W>": enables W verifiable closed-loop activation steering slots (1..16, non_zk 1 only). */
+      if (!strncmp(line, "mi_steer ", 9)) {
+        if (!llSeen || PS.miSteerSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
+            !polCallsH.empty() || !scanned())
+          refuse("policy-mi-steer");
+        oneSpelling();
+        if (!mi::mi_is_valid_steer_slots((unsigned)val)) refuse("policy-mi-steer");
+        if (!PS.frame.non_zk) refuse("policy-mi-steer-requires-non-zk");
+        PS.miSteer = (unsigned)val;
+        PS.miSteerSeen = true;
         continue;
       }
       /* Optional lines with the digests of the four public tables, DW words each:
@@ -1282,6 +1294,7 @@ struct CallInputs {
   string miJSpaceCoordsPath;       // -mi-jspace-coords <file.jspace> (mi_jspace)
   vector<string> miTapPaths;       // -mi-tap <file.tapbasis> (mi_linear_tap)
   string miTapCoordsPath;          // -mi-tap-coords <file.tap> (mi_linear_tap)
+  vector<string> miSteerPaths;     // -mi-steer <file.steer> (mi_steer, non_zk 1 only)
 };
 /* The envelope of a CallInputs: `runStage` cannot read what a call is about before its plans are
    fixed, since the numbers, types and lengths of all that a proof holds must follow from the three
@@ -2154,7 +2167,9 @@ static int runStage(const StageInputs &in) {
   const bool miOn = PS.miLayerSeen || miBankMode;
   const unsigned miJSpaceSlots = PS.miJSpaceSeen ? PS.miJSpace : 0u;
   const unsigned miTapSlots = PS.miTapSeen ? PS.miTap : 0u;
-  const bool miAny = miOn || miJSpaceSlots > 0 || miTapSlots > 0;
+  const unsigned miSteerSlots = PS.miSteerSeen ? PS.miSteer : 0u;
+  const bool miAny = miOn || miJSpaceSlots > 0 || miTapSlots > 0 || miSteerSlots > 0;
+  if (miSteerSlots > 0 && !PS.frame.non_zk) refuse("policy-mi-steer-requires-non-zk");
   const unsigned miBankSize = miBankMode ? PS.miBank : 1u;
   const unsigned miLogSlots = mi::mi_log2_pow2(miBankSize);
   const u64 miG = miBankMode ? 0 : (PS.miLayerSeen ? (u64)PS.miLayer / Lam : 0);
@@ -2558,6 +2573,8 @@ static int runStage(const StageInputs &in) {
       printf("plan: MI_JSPACE low-rank projection verification with %u slots across all %llu layers\n", miJSpaceSlots, (unsigned long long)h.L);
     if (miTapSlots > 0)
       printf("plan: MI_LINEAR_TAP unified linear tap verification with %u slots across all %llu layers\n", miTapSlots, (unsigned long long)h.L);
+    if (miSteerSlots > 0)
+      printf("plan: MI_STEER closed-loop activation steering verification with %u slots across all %llu layers\n", miSteerSlots, (unsigned long long)h.L);
     if (PS.frame.non_zk)
       printf("WARNING: non-zk mode (weights and activations are NOT hidden)\n");
     if (tblAt == TBLW)
@@ -2589,6 +2606,10 @@ static int runStage(const StageInputs &in) {
   if (miTapSlots == 0) {
     if (!ask.miTapPaths.empty() || !ask.miTapCoordsPath.empty())
       refuseWhyH("mi-linear-tap-unexpected-flags", "MI_LINEAR_TAP CLI flags given, but policy.txt has no mi_linear_tap");
+  }
+  if (miSteerSlots == 0) {
+    if (!ask.miSteerPaths.empty())
+      refuseWhyH("mi-steer-unexpected-flags", "MI_STEER CLI flags given, but policy.txt has no mi_steer");
   }
   if (miAny) {
     mi::MIRequestConfig miCfg;
@@ -2700,6 +2721,23 @@ static int runStage(const StageInputs &in) {
       }
       miCfg.tap_slots_policy = miTapSlots;
     }
+    if (miSteerSlots > 0) {
+      if (!PS.frame.non_zk)
+        refuseWhyH("policy-mi-steer-requires-non-zk", "mi_steer requires non_zk 1 in policy.txt");
+      if (ask.miSteerPaths.size() > (size_t)miSteerSlots)
+        refuseWhyH("mi-steer-overflow", "more -mi-steer flags than policy mi_steer slots");
+      miCfg.steer_slots_policy = miSteerSlots;
+      miCfg.steer_slots.assign(miSteerSlots, mi::MISteerSlot{});
+      for (size_t s = 0; s < ask.miSteerPaths.size(); s++) {
+        string perr;
+        if (!mi::mi_steer_spec_read(ask.miSteerPaths[s], (uint32_t)h.L, (uint32_t)d, (uint32_t)T,
+                                    miCfg.steer_slots[s].spec, perr))
+          refuseWhyH("mi-steer-spec-invalid", perr);
+        if (!mi::mi_steer_check_causal(miCfg.steer_slots[s].spec, miCfg.tap_slots, perr))
+          refuseWhyH("mi-steer-noncausal", perr);
+        miCfg.steer_slots[s].active = true;
+      }
+    }
     miBoundH = std::make_unique<mi::BoundMIRequest>(mi::bind_mi_request(std::move(miCfg), requestH));
   }
   const string fileWordsH = bytesOfH(so.req); // the request file's words
@@ -2758,6 +2796,17 @@ static int runStage(const StageInputs &in) {
              s, ts.basis.layer, ts.basis.site_id, ts.basis.repr_kind, ts.basis.site_dim, ts.basis.rows, ts.T,
              ts.basis.max_abs_v, ts.basis.max_abs_wire,
              mi::mi_digest_hex(ts.basis.digest).c_str(), mi::mi_digest_hex(ts.C_digest).c_str());
+    }
+  }
+  if (miSteerSlots > 0) {
+    if (!miBoundH) refuse("internal-mi-unbound");
+    const mi::MIRequestConfig &miCfg = miBoundH->cfg();
+    for (unsigned s = 0; s < miSteerSlots; s++) {
+      if (!miCfg.steer_slots[s].active) continue;
+      const mi::MISteerSpec &sp = miCfg.steer_slots[s].spec;
+      printf("mi-steer: slot=%u layer=%u write_site=%u repr=%u nnz=%u gate=%u alpha=%d flags=%u digest=%s\n",
+             s, sp.layer, sp.write_site_id, sp.repr_kind, sp.nnz, sp.gate_mode, sp.alpha, sp.flags,
+             mi::mi_digest_hex(sp.digest).c_str());
     }
   }
   if (!quiet)
@@ -3350,6 +3399,7 @@ static int cpUsage(const string &fault) {
       "  -mi-jspace-coords <file.jspace>: required when policy.txt has mi_jspace; FPJC public integer coordinates file\n"
       "  -mi-tap <file.tapbasis>: repeatable (up to policy mi_linear_tap slots) FPLT linear tap basis file\n"
       "  -mi-tap-coords <file.tap>: required when policy.txt has mi_linear_tap; FPLC public integer coordinates file\n"
+      "  -mi-steer <file.steer>: repeatable (up to policy mi_steer slots) FPLS activation steering spec file (non_zk 1 only)\n"
       "  -allow-non-zk: explicitly allow verifying a non_zk 1 soundness-only commitment/proof (weights and activations are NOT hidden)\n"
       "  last line and status:\n"
       "    YES, 0\n"
@@ -3572,7 +3622,7 @@ static int cpMain(int argc, char **argv) {
   const char *probeArg = nullptr, *tauMaxArg = nullptr, *tauMeanArg = nullptr;
   const char *miJSpaceCoordsArg = nullptr;
   const char *miTapCoordsArg = nullptr;
-  vector<string> miDirArgs, miJSpaceArgs, miTapArgs;
+  vector<string> miDirArgs, miJSpaceArgs, miTapArgs, miSteerArgs;
   bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false, allowNonZk = false;
   PolicyNamed policy;
   for (int i = first + places; i < argc; i++) {
@@ -3608,6 +3658,8 @@ static int cpMain(int argc, char **argv) {
       miTapArgs.emplace_back(argv[++i]);
     else if (!strcmp(argv[i], "-mi-tap-coords") && !miTapCoordsArg && !keyPart && !leafPart && i + 1 < argc)
       miTapCoordsArg = argv[++i];
+    else if (!strcmp(argv[i], "-mi-steer") && !keyPart && !leafPart && i + 1 < argc)
+      miSteerArgs.emplace_back(argv[++i]);
     else if (!strcmp(argv[i], "-policy") && !policy.given && !keyPart && !leafPart && i + 1 < argc) {
       if (!policyNamedRead(argv[++i], policy)) {
         fprintf(stderr, "%s\n", POLICY_OPTION_FORM_TEXT);
@@ -3651,6 +3703,7 @@ static int cpMain(int argc, char **argv) {
   if (miJSpaceCoordsArg) about.miJSpaceCoordsPath = miJSpaceCoordsArg;
   about.miTapPaths = std::move(miTapArgs);
   if (miTapCoordsArg) about.miTapCoordsPath = miTapCoordsArg;
+  about.miSteerPaths = std::move(miSteerArgs);
   if (tauMaxArg) {
     if (!parseSigned64(tauMaxArg, about.miTauMax)) return cpUsage("invalid -tau-max integer");
     about.miCheckMax = true;

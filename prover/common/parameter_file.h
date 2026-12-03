@@ -178,7 +178,7 @@ inline std::string parse(const std::string &bytes, Parameters &p) {
   for (size_t i = 1; i < fixed.size(); i++)
     if (!value_line(fixed[i], "policy-name-" + fixed[i])) return why;
   if (!optional_line("lidb") || (p.has("lidb") && !optional_line("nminH"))) return why;
-  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank", "mi_jspace", "mi_linear_tap"})
+  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank", "mi_jspace", "mi_linear_tap", "mi_steer"})
     if (!optional_line(name)) return why;
   if (p.has("mi_layer") && p.has("mi_bank")) return refusal("policy-mi-bank", next, "mi_layer and mi_bank are mutually exclusive");
   // Each of the four public tables' digests takes DW lines: TBLW = 4 DW (prover/common/setting.h).
@@ -324,6 +324,7 @@ inline std::string limit_missed(const Parameters &p) {
       {"mi_bank", 1, 16, "policy-mi-bank"},
       {"mi_jspace", 1, 8, "policy-mi-jspace"},
       {"mi_linear_tap", 1, 16, "policy-mi-linear-tap"},
+      {"mi_steer", 1, 16, "policy-mi-steer"},
       {"MF", 24, 47, "policy-norm-F"},
       {"KF", 17, 32, "policy-norm-F"},
       {"s", 0, 63, "policy-gap-words"},
@@ -360,6 +361,8 @@ inline std::string limit_missed(const Parameters &p) {
     if (b < 1 || b > 16 || (b & (b - 1)) != 0)
       return refusal("policy-mi-bank", p.line_of("mi_bank"), "mi_bank must be a power of two from 1 to 16");
   }
+  if (p.has("mi_steer") && !p.frame.non_zk)
+    return refusal("policy-mi-steer-requires-non-zk", p.line_of("mi_steer"), "mi_steer requires non_zk 1");
   // All rules are evaluated, then the first that does not hold is reported. From here on every
   // shift count is inside its range and no divisor is 0. The arithmetic is unsigned: where a
   // product or a difference can wrap, an earlier rule fails.

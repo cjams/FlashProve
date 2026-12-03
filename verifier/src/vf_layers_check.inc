@@ -447,9 +447,22 @@ auto runForkHidG2 = [&](u64 g) {
       return site(w, S(n1 ? "aw" : "mw"), normK(l, n1), 2, [&]() { return S(n1 ? "ra" : "rm"); });
     }
     if (sn == "N1H" || sn == "N2H") return high(w, S(sn == "N1H" ? "ra" : "rm"), normK(l, sn == "N1H"), 2);
-    if (sn == "O") return site(w, SxsA(wh, Z, 2 * lam + 1) - SxsA(wh, Z, 2 * lam), ko, fO, [&]() { return S("ro"); });
-    if (sn == "D")
-      return site(w, SxsA(wh, Z, 2 * lam + 2) - SxsA(wh, Z, 2 * lam + 1), kd, fD, [&]() { return S("rd"); });
+    if (sn == "O" || sn == "D") {
+      const bool isO = sn == "O";
+      Aff sq = isO ? (SxsA(wh, Z, 2 * lam + 1) - SxsA(wh, Z, 2 * lam))
+                   : (SxsA(wh, Z, 2 * lam + 2) - SxsA(wh, Z, 2 * lam + 1));
+      if (miSteerSlots > 0) {
+        if (!miBoundH) refuse("internal-mi-unbound");
+        vector<blk::E> ztBlk((size_t)lt), ewBlk((size_t)n);
+        for (int q = 0; q < lt; q++) ztBlk[(size_t)q] = toBlkE(ztF[(size_t)q]);
+        for (u64 j = 0; j < n; j++) ewBlk[(size_t)j] = toBlkE(ew[(size_t)j]);
+        const blk::E delta = mi::mi_steer_eval_site_delta_E(
+            *miBoundH, (uint32_t)l, isO ? mi::MI_STEER_SITE_POST_ATTN : mi::MI_STEER_SITE_POST_FFN, (uint32_t)T,
+            (uint32_t)so.r, (uint32_t)so.e, ztBlk, ewBlk);
+        if (delta != blk::E::zero()) sq = sq - affC(Ex(delta.c[0].v, delta.c[1].v, delta.c[2].v));
+      }
+      return isO ? site(w, sq, ko, fO, [&]() { return S("ro"); }) : site(w, sq, kd, fD, [&]() { return S("rd"); });
+    }
     if (sn == "V") return site(w, S("vw"), kv, fV, [&]() { return S("rv"); });
     if (sn == "OH") return high(w, S("ro"), ko, fO);
     if (sn == "DH") return high(w, S("rd"), kd, fD);

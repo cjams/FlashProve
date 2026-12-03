@@ -290,10 +290,17 @@ struct Prover {
   bool mi_tap_corrupt = false;
   std::vector<mi::MITapBasis> mi_tap_bases;
   std::vector<T *> mi_tap_w_devs;
+  unsigned mi_steer_slots = 0;
+  bool mi_steer_skip = false;
+  std::vector<mi::MISteerSpec> mi_steer_specs;
+  ResidualInt *mi_steer_delta_dev = nullptr;
+  std::vector<ResidualInt> mi_steer_delta_host;
   void prove_mi_link(int g);
   void mi_bank_prepass_wave(const std::vector<Slot *> &at_place);
   void mi_prepare_jspace_request(Slot &s);
   void mi_prepare_tap_request(Slot &s);
+  const ResidualInt *mi_build_steer_delta_dev(Slot &s, int layer, uint32_t write_site_id, bool use_tap_slots,
+                                              cudaStream_t stream);
   void prove_mi_bank_link(Slot &s);
   int lNI = 0;
   int H = 0;

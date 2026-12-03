@@ -377,6 +377,49 @@ inline int Prover::read_inputs() {
              mi::mi_digest_hex(mi_tap_bases[s].digest).c_str());
     }
   }
+  mi_steer_slots = policy.has("mi_steer") ? (unsigned)policy["mi_steer"] : 0u;
+  mi_steer_skip = args.mi_steer_skip;
+  if (mi_steer_slots > 0 && !policy.frame.non_zk) {
+    printf("policy: policy-mi-steer-requires-non-zk: mi_steer requires non_zk 1 in policy.txt\n");
+    return 2;
+  }
+  if (mi_steer_slots == 0) {
+    if (!args.mi_steer_paths.empty() || args.mi_steer_skip) {
+      printf("policy: MI_STEER CLI flags given, but policy.txt has no mi_steer\n");
+      return 2;
+    }
+  } else {
+    if (args.mi_steer_paths.size() > (size_t)mi_steer_slots) {
+      printf("policy: more -mi-steer flags (%zu) than policy mi_steer slots (%u)\n",
+             args.mi_steer_paths.size(), mi_steer_slots);
+      return 2;
+    }
+    mi_cfg.steer_slots_policy = mi_steer_slots;
+    mi_cfg.steer_slots.assign(mi_steer_slots, mi::MISteerSlot{});
+    mi_steer_specs.resize(args.mi_steer_paths.size());
+    printf("# MI_STEER enabled: %u slots across all %d layers (%zu active)%s\n",
+           mi_steer_slots, Lr, args.mi_steer_paths.size(), mi_steer_skip ? " [SKIP-TEST]" : "");
+    for (size_t s = 0; s < args.mi_steer_paths.size(); s++) {
+      std::string perr;
+      if (!mi::mi_steer_spec_read(args.mi_steer_paths[s], (uint32_t)Lr, (uint32_t)d, (uint32_t)(1u << lt),
+                                  mi_steer_specs[s], perr)) {
+        printf("policy: invalid MI_STEER spec: %s\n", perr.c_str());
+        return 2;
+      }
+      if (!mi::mi_steer_check_causal(mi_steer_specs[s], mi_tap_bases, perr)) {
+        printf("policy: mi-steer-noncausal: %s\n", perr.c_str());
+        return 2;
+      }
+      mi_cfg.steer_slots[s].active = true;
+      mi_cfg.steer_slots[s].spec = mi_steer_specs[s];
+      printf("#   steer slot %zu: layer=%u (G%u, lam=%u), write_site=%u (%s), repr=%u, nnz=%u, gate=%u, alpha=%d, flags=%u, digest=%s\n",
+             s, mi_steer_specs[s].layer, mi_steer_specs[s].layer / (unsigned)Lam,
+             mi_steer_specs[s].layer % (unsigned)Lam, mi_steer_specs[s].write_site_id,
+             mi_steer_specs[s].write_site_id == 0 ? "O" : "D", mi_steer_specs[s].repr_kind, mi_steer_specs[s].nnz,
+             mi_steer_specs[s].gate_mode, mi_steer_specs[s].alpha, mi_steer_specs[s].flags,
+             mi::mi_digest_hex(mi_steer_specs[s].digest).c_str());
+    }
+  }
   // The Lr layers form NGr layer groups of Lam layers. Sub-proof numbers run from 0 to 2 * NGr + 1:
   // a layer and an attention sub-proof for each group, one for the output head, and number 0, whose
   // randomness streams belong to the request's pad tree CP. The format allows 59 numbers, 0 to 58:
@@ -428,6 +471,13 @@ inline int Prover::read_inputs() {
         CK(cudaMemset(mi_tap_w_devs[s], 0, dim * sizeof(T)));
       }
     }
+  }
+  if (mi_steer_slots > 0 && !mi_steer_specs.empty()) {
+    const size_t delta_bytes = (size_t)d * (size_t)NT * sizeof(ResidualInt);
+    CK(cudaMalloc(&mi_steer_delta_dev, delta_bytes));
+    CK(cudaMemset(mi_steer_delta_dev, 0, delta_bytes));
+    fork_memory.of_a_request.push_back({mi_steer_delta_dev, delta_bytes});
+    mi_steer_delta_host.assign((size_t)d * (size_t)NT, 0);
   }
   ls = la - lt;
   lPd = l2i(d);
