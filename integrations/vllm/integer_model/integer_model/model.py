@@ -26,6 +26,17 @@ from typing import overload
 
 import torch
 
+from ._mi_steer import (
+    MI_SITE_ATTN_OUT,
+    MI_SITE_MLP_GATE_SILU,
+    MI_SITE_MLP_UP,
+    MI_SITE_RESID_ATTN_IN,
+    MI_SITE_RESID_MLP_IN,
+    MI_STEER_SITE_POST_ATTN,
+    MI_STEER_SITE_POST_FFN,
+    MiSteerConfig,
+    MiSteerTrace,
+)
 from .arithmetic import (
     FLOAT64_EXACT,
     balanced_low_byte,
@@ -149,6 +160,7 @@ class Sequence:
         self.failure: RangeConditionFailed | None = None
         self.keys = torch.zeros((p.L, p.T, p.dkv), dtype=torch.int16, device=device)
         self.values = torch.zeros((p.L, p.T, p.dkv), dtype=torch.int16, device=device)
+        self._steer_triggered: dict[int, bool] = {}
 
     def cached(self, layer: int) -> tuple[torch.Tensor, torch.Tensor]:
         """The keys and the values of one layer, each of shape (tokens fed so far, dkv)."""
@@ -209,6 +221,10 @@ class IntegerModel:
         gap_for: None = None,
         record: Record | None = None,
         seed: int | None = None,
+        *,
+        steer: MiSteerConfig | None = None,
+        steer_span: tuple[int, int | None] | None = None,
+        steer_trace: MiSteerTrace | None = None,
     ) -> torch.Tensor: ...
 
     @overload
@@ -219,6 +235,10 @@ class IntegerModel:
         gap_for: TokenIds,
         record: Record | None = None,
         seed: int | None = None,
+        *,
+        steer: MiSteerConfig | None = None,
+        steer_span: tuple[int, int | None] | None = None,
+        steer_trace: MiSteerTrace | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]: ...
 
     def extend(
@@ -228,6 +248,10 @@ class IntegerModel:
         gap_for: TokenIds | None = None,
         record: Record | None = None,
         seed: int | None = None,
+        *,
+        steer: MiSteerConfig | None = None,
+        steer_span: tuple[int, int | None] | None = None,
+        steer_trace: MiSteerTrace | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Feeds the next n >= 1 tokens of seq and returns the model's greedy choice after each.
 
@@ -287,13 +311,37 @@ class IntegerModel:
             )
         note = record if record is not None else _record_nothing
         checks = _RangeChecks(n, self.device)
+        step_taps: dict[int, object] | None = {} if steer is not None else None
+        req_r, req_e = steer_span if steer_span is not None else (0, None)
 
         x = self.weights.embedding_rows(tokens).to(torch.int64)  # x^0_t = Emb[tok_t]
         for layer in range(p.L):
             note("x", layer, x)
-            x = self._attention(layer, x, seq, checks, note)
+            x = self._attention(
+                layer,
+                x,
+                seq,
+                checks,
+                note,
+                steer=steer,
+                step_taps=step_taps,
+                req_r=req_r,
+                req_e=req_e,
+                steer_trace=steer_trace,
+            )
             note("x_mid", layer, x)
-            x = self._feed_forward(layer, x, checks, note)
+            x = self._feed_forward(
+                layer,
+                x,
+                seq,
+                checks,
+                note,
+                steer=steer,
+                step_taps=step_taps,
+                req_r=req_r,
+                req_e=req_e,
+                steer_trace=steer_trace,
+            )
         note("x_last", None, x)
         aF = self._norm(x, p.MF, p.KF, p.epsF, checks, note, None, "aF")
         lam = self._product(aF, "Wh", p.V)  # the logits; exact by bound (a)
@@ -452,7 +500,18 @@ class IntegerModel:
         return torch.stack((C * A0 - S * A1, S * A0 + C * A1), dim=-1).view(n, -1)
 
     def _attention(
-        self, layer: int, x: torch.Tensor, seq: Sequence, checks: _RangeChecks, note: Record
+        self,
+        layer: int,
+        x: torch.Tensor,
+        seq: Sequence,
+        checks: _RangeChecks,
+        note: Record,
+        *,
+        steer: MiSteerConfig | None = None,
+        step_taps: dict | None = None,
+        req_r: int = 0,
+        req_e: int | None = None,
+        steer_trace: MiSteerTrace | None = None,
     ) -> torch.Tensor:
         """Maps the stream x that enters the layer, at the n new positions, to x' after
         attention."""
@@ -460,6 +519,9 @@ class IntegerModel:
         n, start = x.shape[0], seq.length
         end = start + n
         a = self._norm(x, k.M1, k.K1, p.eps1, checks, note, layer, "a")
+        if steer is not None:
+            assert step_taps is not None
+            steer.record_taps(layer, MI_SITE_RESID_ATTN_IN, a, step_taps, steer_trace)
 
         # The three products are exact by bound (a). The range conditions are on the wide values qw,
         # kw and vw, before the clamp.
@@ -509,10 +571,27 @@ class IntegerModel:
             o[:, g] = floor_quotient(2 * acc + Z, 2 * Z).view(n, heads_per_group * p.dh)
         o = o.view(n, p.dq)
         note("o", layer, o)
+        if steer is not None:
+            assert step_taps is not None
+            steer.record_taps(layer, MI_SITE_ATTN_OUT, o, step_taps, steer_trace)
 
         # Output projection and residual. o is a rounded convex combination of values, so |o| <=
         # 2,047: bound (d).
-        return x + rounded_quotient(self._product(o, "Wo", p.d, layer), k.ko)
+        x_mid = x + rounded_quotient(self._product(o, "Wo", p.d, layer), k.ko)
+        if steer is not None:
+            assert step_taps is not None
+            x_mid = steer.apply_steers(
+                layer,
+                MI_STEER_SITE_POST_ATTN,
+                x_mid,
+                start_pos=start,
+                req_r=req_r,
+                req_e=req_e,
+                step_taps=step_taps,
+                triggered_state=seq._steer_triggered,
+                trace=steer_trace,
+            )
+        return x_mid
 
     def _route(
         self, layer: int, m: torch.Tensor, checks: _RangeChecks, note: Record
@@ -538,7 +617,18 @@ class IntegerModel:
         return e_star, xr
 
     def _feed_forward(
-        self, layer: int, x: torch.Tensor, checks: _RangeChecks, note: Record
+        self,
+        layer: int,
+        x: torch.Tensor,
+        seq: Sequence,
+        checks: _RangeChecks,
+        note: Record,
+        *,
+        steer: MiSteerConfig | None = None,
+        step_taps: dict | None = None,
+        req_r: int = 0,
+        req_e: int | None = None,
+        steer_trace: MiSteerTrace | None = None,
     ) -> torch.Tensor:
         """Maps the stream x' after attention to the stream x'' that enters the next layer
         (docs/model.md, "7 Feed-forward").
@@ -548,8 +638,11 @@ class IntegerModel:
         xr. Bound (e)'s message calls a hidden unit a slot.
         """
         p, k = self.parameters, self.parameters.layers[layer]
-        n = x.shape[0]
+        n, start = x.shape[0], seq.length
         m = self._norm(x, k.M2, k.K2, p.eps2, checks, note, layer, "m")
+        if steer is not None:
+            assert step_taps is not None
+            steer.record_taps(layer, MI_SITE_RESID_MLP_IN, m, step_taps, steer_trace)
         experts = p.has_experts(layer)
         shared = p.fe if experts else p.f  # the hidden units that every token uses
 
@@ -587,6 +680,10 @@ class IntegerModel:
         u = checks.admit(7, u, *_TWO_LIMBS)
         for name, tensor in (("gw", gw), ("key", table_key), ("s", s), ("u", u)):
             note(name, layer, tensor)
+        if steer is not None:
+            assert step_taps is not None
+            steer.record_taps(layer, MI_SITE_MLP_GATE_SILU, s, step_taps, steer_trace)
+            steer.record_taps(layer, MI_SITE_MLP_UP, u, step_taps, steer_trace)
 
         # Down projection and residual. The shared and the routed part are added before the one
         # shift kd. The sum over all f hidden units is exact by bound (e), and so is each part.
@@ -595,7 +692,21 @@ class IntegerModel:
         ad = self._product(su[:, :shared], "Wd", p.d, layer, x_limbs=4)
         for e, rows in rows_of_expert:
             ad[rows] += self._product(su[rows, shared:], "Wdr", p.d, layer, e, x_limbs=4)
-        return x + rounded_quotient(ad, k.kd)
+        x_out = x + rounded_quotient(ad, k.kd)
+        if steer is not None:
+            assert step_taps is not None
+            x_out = steer.apply_steers(
+                layer,
+                MI_STEER_SITE_POST_FFN,
+                x_out,
+                start_pos=start,
+                req_r=req_r,
+                req_e=req_e,
+                step_taps=step_taps,
+                triggered_state=seq._steer_triggered,
+                trace=steer_trace,
+            )
+        return x_out
 
 
 def _record_nothing(name: str, layer: int | None, tensor: torch.Tensor) -> None:
