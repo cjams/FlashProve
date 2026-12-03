@@ -66,6 +66,26 @@ TAP_BASIS_HASH_IDX = 0x46504C540001
 TAP_C_HASH_IDX = 0x46504C430001
 TAP_GAMMA_HASH_IDX = 0x46504C470001
 
+# MI_STEER spec constants (must match prover/mi/plan_rounds.h)
+MI_STEER_MAX_SLOTS = 16
+MI_STEER_MAX_DIM = 32768
+MI_STEER_MAX_SPARSE = 1024
+MI_STEER_MAX_ABS_W = 65536
+MI_STEER_MAX_ABS_U = 32767
+MI_STEER_MAX_DELTA = 1 << 28
+MI_STEER_MAX_SHIFT = 48
+MI_STEER_SITE_POST_ATTN = 0
+MI_STEER_SITE_POST_FFN = 1
+MI_STEER_REPR_DENSE = 0
+MI_STEER_REPR_SPARSE_INDICES = 1
+MI_STEER_GATE_CONST = 0
+MI_STEER_GATE_COND_GT = 1
+MI_STEER_GATE_COND_LT = 2
+MI_STEER_GATE_COND_SPAN_MAX = 3
+MI_STEER_GATE_PROPORTIONAL = 4
+MI_STEER_FLAG_REPLY_SPAN = 1
+MI_STEER_HASH_SPEC = 0x5354455200000001
+
 
 class E:
     """Element of E = F_p[X] / (X^3 - 2), represented as (c0, c1, c2) with ci in [0, P)."""
@@ -422,6 +442,7 @@ def self_test_field() -> None:
     assert P == 0xFFFFFFFF00000001
     assert 2 * MI_JSPACE_MAX_BMAX < P
     assert 2 * MI_TAP_MAX_BMAX < P
+    assert 2 * MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA < P
     # Verify X^3 = 2 in E
     X = E(0, 1, 0)
     assert X * X * X == E(NR, 0, 0)
@@ -1619,6 +1640,805 @@ def self_test_tap() -> Tuple[int, int]:
     return passed, failed
 
 
+# ---- Independent Pure-Python MI_STEER Twin Verifier ----
+
+
+def steer_check_caps(
+    dim: int,
+    repr_kind: int,
+    nnz: int,
+    gate_mode: int,
+    alpha: int,
+    shift: int,
+    max_abs_w: int,
+    max_abs_u: int,
+) -> Tuple[bool, str]:
+    if not (1 <= dim <= MI_STEER_MAX_DIM):
+        return False, f"dim={dim} out of [1, {MI_STEER_MAX_DIM}]"
+    if repr_kind == MI_STEER_REPR_DENSE:
+        if nnz != dim:
+            return False, f"DENSE nnz={nnz} != dim={dim}"
+    elif repr_kind == MI_STEER_REPR_SPARSE_INDICES:
+        if not (1 <= nnz <= MI_STEER_MAX_SPARSE and nnz <= dim):
+            return False, f"SPARSE nnz={nnz} out of [1, min({MI_STEER_MAX_SPARSE}, {dim})]"
+    else:
+        return False, f"unknown repr_kind={repr_kind}"
+    if gate_mode not in (
+        MI_STEER_GATE_CONST,
+        MI_STEER_GATE_COND_GT,
+        MI_STEER_GATE_COND_LT,
+        MI_STEER_GATE_COND_SPAN_MAX,
+        MI_STEER_GATE_PROPORTIONAL,
+    ):
+        return False, f"unknown gate_mode={gate_mode}"
+    if not (1 <= max_abs_w <= MI_STEER_MAX_ABS_W):
+        return False, f"max_abs_w={max_abs_w} out of [1, {MI_STEER_MAX_ABS_W}]"
+    if not (1 <= max_abs_u <= MI_STEER_MAX_ABS_U):
+        return False, f"max_abs_u={max_abs_u} out of [1, {MI_STEER_MAX_ABS_U}]"
+    if max_abs_w * max_abs_u > MI_STEER_MAX_DELTA:
+        return False, f"max_abs_w*max_abs_u={max_abs_w * max_abs_u} > {MI_STEER_MAX_DELTA}"
+    if alpha < -max_abs_w or alpha > max_abs_w:
+        return False, f"alpha={alpha} out of [-{max_abs_w}, {max_abs_w}]"
+    if gate_mode == MI_STEER_GATE_PROPORTIONAL:
+        if shift > MI_STEER_MAX_SHIFT:
+            return False, f"PROPORTIONAL shift={shift} > {MI_STEER_MAX_SHIFT}"
+    else:
+        if shift != 0:
+            return False, f"non-PROPORTIONAL shift={shift} must be 0"
+    return True, ""
+
+
+def build_fpls_bytes(
+    *,
+    layer: int,
+    write_site_id: int,
+    dim: int,
+    repr_kind: int,
+    gate_mode: int,
+    flags: int = MI_STEER_FLAG_REPLY_SPAN,
+    src_tap_slot: int = 0,
+    src_row_idx: int = 0,
+    t_start: int = 0,
+    t_end: int = 0,
+    alpha: int = 1,
+    shift: int = 0,
+    max_abs_w: int = 1024,
+    max_abs_u: int = 1024,
+    threshold: int = 0,
+    u_dense: Optional[List[int]] = None,
+    indices: Optional[List[int]] = None,
+    values: Optional[List[int]] = None,
+    nnz_override: Optional[int] = None,
+    version: int = 1,
+    magic: bytes = b"FPLS",
+) -> bytes:
+    if repr_kind == MI_STEER_REPR_DENSE:
+        assert u_dense is not None
+        nnz = dim if nnz_override is None else nnz_override
+        payload = struct.pack(f"<{len(u_dense)}h", *u_dense)
+    else:
+        assert indices is not None and values is not None
+        nnz = len(indices) if nnz_override is None else nnz_override
+        payload = struct.pack(f"<{len(indices)}I", *indices) + struct.pack(f"<{len(values)}h", *values)
+    hdr = magic + struct.pack(
+        "<12Ii3Iq",
+        version,
+        layer,
+        write_site_id,
+        dim,
+        repr_kind,
+        nnz,
+        gate_mode,
+        flags,
+        src_tap_slot,
+        src_row_idx,
+        t_start,
+        t_end,
+        alpha,
+        shift,
+        max_abs_w,
+        max_abs_u,
+        threshold,
+    )
+    assert len(hdr) == 76
+    return hdr + payload
+
+
+def parse_fpls_bytes(
+    raw: bytes,
+    num_layers: Optional[int] = None,
+    expected_dim: Optional[int] = None,
+    expected_T: Optional[int] = None,
+) -> Tuple[bool, Optional[dict], str]:
+    if len(raw) < 76:
+        return False, None, f"FPLS too small ({len(raw)} bytes)"
+    if raw[:4] != b"FPLS":
+        return False, None, f"bad FPLS magic {raw[:4]!r}"
+    (
+        ver,
+        layer,
+        write_site_id,
+        dim,
+        repr_kind,
+        nnz,
+        gate_mode,
+        flags,
+        src_tap_slot,
+        src_row_idx,
+        t_start,
+        t_end,
+        alpha,
+        shift,
+        max_abs_w,
+        max_abs_u,
+        threshold,
+    ) = struct.unpack_from("<12Ii3Iq", raw, 4)
+    if ver != 1:
+        return False, None, f"unsupported FPLS version {ver}"
+    if num_layers is not None and layer >= num_layers:
+        return False, None, f"FPLS layer {layer} >= num_layers {num_layers}"
+    if write_site_id not in (MI_STEER_SITE_POST_ATTN, MI_STEER_SITE_POST_FFN):
+        return False, None, f"FPLS unknown write_site_id {write_site_id}"
+    if expected_dim is not None and dim != expected_dim:
+        return False, None, f"FPLS dim={dim} != expected_dim={expected_dim}"
+    if (flags & ~MI_STEER_FLAG_REPLY_SPAN) != 0:
+        return False, None, f"FPLS reserved flag bits set: 0x{flags:x}"
+    ok_caps, err_caps = steer_check_caps(dim, repr_kind, nnz, gate_mode, alpha, shift, max_abs_w, max_abs_u)
+    if not ok_caps:
+        return False, None, f"FPLS cap violation: {err_caps}"
+    if gate_mode == MI_STEER_GATE_CONST:
+        if src_tap_slot != 0 or src_row_idx != 0:
+            return False, None, f"FPLS CONST requires src_tap_slot=0, src_row_idx=0"
+    if gate_mode not in (MI_STEER_GATE_COND_GT, MI_STEER_GATE_COND_LT, MI_STEER_GATE_COND_SPAN_MAX):
+        if threshold != 0:
+            return False, None, f"FPLS gate_mode={gate_mode} requires threshold=0, got {threshold}"
+    if flags & MI_STEER_FLAG_REPLY_SPAN:
+        if t_start != 0 or t_end != 0:
+            return False, None, f"FPLS REPLY_SPAN requires t_start=0, t_end=0"
+    else:
+        if t_start > t_end:
+            return False, None, f"FPLS t_start={t_start} > t_end={t_end}"
+        if expected_T is not None and t_end > expected_T:
+            return False, None, f"FPLS t_end={t_end} > expected_T={expected_T}"
+
+    payload_len = (2 * dim) if repr_kind == MI_STEER_REPR_DENSE else (4 * nnz + 2 * nnz)
+    expected_len = 76 + payload_len
+    if len(raw) != expected_len:
+        return False, None, f"FPLS size mismatch: {len(raw)} != {expected_len}"
+
+    u_dense: List[int] = []
+    indices: List[int] = []
+    values: List[int] = []
+    if repr_kind == MI_STEER_REPR_DENSE:
+        u_dense = list(struct.unpack_from(f"<{dim}h", raw, 76))
+        for j, v in enumerate(u_dense):
+            if v < -max_abs_u or v > max_abs_u:
+                return False, None, f"FPLS dense u[{j}]={v} out of [-{max_abs_u}, {max_abs_u}]"
+    else:
+        indices = list(struct.unpack_from(f"<{nnz}I", raw, 76))
+        for i, idx in enumerate(indices):
+            if idx >= dim:
+                return False, None, f"FPLS sparse indices[{i}]={idx} >= dim={dim}"
+            if i > 0 and idx <= indices[i - 1]:
+                return False, None, f"FPLS sparse indices not strictly increasing at {i}: {indices[i-1]} >= {idx}"
+        values = list(struct.unpack_from(f"<{nnz}h", raw, 76 + 4 * nnz))
+        for i, v in enumerate(values):
+            if v < -max_abs_u or v > max_abs_u:
+                return False, None, f"FPLS sparse values[{i}]={v} out of [-{max_abs_u}, {max_abs_u}]"
+
+    steer_digest = blk_blake2b(BLK_DOMAIN_STATEMENT, MI_STEER_HASH_SPEC, raw)
+    return (
+        True,
+        {
+            "version": ver,
+            "layer": layer,
+            "write_site_id": write_site_id,
+            "dim": dim,
+            "repr_kind": repr_kind,
+            "nnz": nnz,
+            "gate_mode": gate_mode,
+            "flags": flags,
+            "src_tap_slot": src_tap_slot,
+            "src_row_idx": src_row_idx,
+            "t_start": t_start,
+            "t_end": t_end,
+            "alpha": alpha,
+            "shift": shift,
+            "max_abs_w": max_abs_w,
+            "max_abs_u": max_abs_u,
+            "threshold": threshold,
+            "u_dense": u_dense,
+            "indices": indices,
+            "values": values,
+            "steer_digest": steer_digest,
+        },
+        "",
+    )
+
+
+def steer_is_causal_pair(tap_layer: int, tap_site_id: int, steer_layer: int, write_site_id: int) -> bool:
+    """Strict causal partial order between MI_LINEAR_TAP read site and MI_STEER write site."""
+    if tap_site_id not in (0, 1, 2):
+        return False
+    if write_site_id not in (MI_STEER_SITE_POST_ATTN, MI_STEER_SITE_POST_FFN):
+        return False
+    if tap_layer < steer_layer:
+        return True
+    if tap_layer == steer_layer:
+        if tap_site_id in (0, 2):
+            return True
+        if tap_site_id == 1 and write_site_id == MI_STEER_SITE_POST_FFN:
+            return True
+    return False
+
+
+def steer_check_causal(spec: dict, tap_slots: List[dict]) -> Tuple[bool, str]:
+    """Validate causality and source tap reference for a parsed FPLS steer spec."""
+    if spec["gate_mode"] == MI_STEER_GATE_CONST:
+        return True, ""
+    slot_idx = spec["src_tap_slot"]
+    row_idx = spec["src_row_idx"]
+    if slot_idx >= len(tap_slots):
+        return False, f"src_tap_slot={slot_idx} >= len(tap_slots)={len(tap_slots)}"
+    tap = tap_slots[slot_idx]
+    if not tap.get("active", False):
+        return False, f"src_tap_slot={slot_idx} is inactive"
+    if row_idx >= tap["rows"]:
+        return False, f"src_row_idx={row_idx} >= tap.rows={tap['rows']}"
+    if not steer_is_causal_pair(tap["layer"], tap["site_id"], spec["layer"], spec["write_site_id"]):
+        return (
+            False,
+            f"non-causal: tap(L={tap['layer']}, site={tap['site_id']}) -> "
+            f"steer(L={spec['layer']}, write_site={spec['write_site_id']})",
+        )
+    return True, ""
+
+
+def steer_round_half_away_from_zero(raw: int, shift: int) -> int:
+    """Exact symmetric round-half-away-from-zero of raw / 2^shift."""
+    assert 0 <= shift <= MI_STEER_MAX_SHIFT
+    if shift == 0:
+        return raw
+    half = 1 << (shift - 1)
+    if raw >= 0:
+        return (raw + half) >> shift
+    return -((-raw + half) >> shift)
+
+
+def steer_eval_gates(
+    spec: dict,
+    T: int,
+    req_r: int,
+    req_e: int,
+    C_row: Optional[List[int]] = None,
+) -> List[int]:
+    """Deterministic exact integer gate computation w[0..T-1]."""
+    flags = spec["flags"]
+    t_lo, t_hi = (req_r, req_e) if (flags & MI_STEER_FLAG_REPLY_SPAN) else (spec["t_start"], spec["t_end"])
+    mode = spec["gate_mode"]
+    alpha = spec["alpha"]
+    threshold = spec["threshold"]
+    shift = spec["shift"]
+    max_abs_w = spec["max_abs_w"]
+
+    w = [0] * T
+    if mode == MI_STEER_GATE_CONST:
+        for t in range(T):
+            if t_lo <= t < t_hi:
+                w[t] = alpha
+        return w
+
+    assert C_row is not None and len(C_row) == T
+    if mode == MI_STEER_GATE_COND_GT:
+        for t in range(T):
+            if t_lo <= t < t_hi and C_row[t] > threshold:
+                w[t] = alpha
+    elif mode == MI_STEER_GATE_COND_LT:
+        for t in range(T):
+            if t_lo <= t < t_hi and C_row[t] < threshold:
+                w[t] = alpha
+    elif mode == MI_STEER_GATE_COND_SPAN_MAX:
+        trig = False
+        for t in range(T):
+            if C_row[t] > threshold:
+                trig = True
+            if t_lo <= t < t_hi and trig:
+                w[t] = alpha
+    elif mode == MI_STEER_GATE_PROPORTIONAL:
+        for t in range(T):
+            if t_lo <= t < t_hi:
+                raw = alpha * C_row[t]
+                q = steer_round_half_away_from_zero(raw, shift)
+                if q > max_abs_w:
+                    q = max_abs_w
+                elif q < -max_abs_w:
+                    q = -max_abs_w
+                w[t] = q
+    else:
+        raise ValueError(f"Unknown gate_mode {mode}")
+    return w
+
+
+def steer_eval_delta_E(spec: dict, w: List[int], zt_msb: List[E], ew: List[E]) -> E:
+    """Exact GoldilocksE rank-1 residual delta evaluation W_time(zt) * U_feat(ew)."""
+    eq_t = eq_table_msb(zt_msb)
+    assert len(eq_t) == len(w)
+    assert len(ew) == spec["dim"]
+
+    w_time = ZERO
+    for t, wt in enumerate(w):
+        if wt != 0:
+            w_time = w_time + eq_t[t] * E.from_int(wt)
+
+    u_feat = ZERO
+    if spec["repr_kind"] == MI_STEER_REPR_DENSE:
+        for j, uj in enumerate(spec["u_dense"]):
+            if uj != 0:
+                u_feat = u_feat + ew[j] * E.from_int(uj)
+    else:
+        for idx, val in zip(spec["indices"], spec["values"]):
+            if val != 0:
+                u_feat = u_feat + ew[idx] * E.from_int(val)
+
+    return w_time * u_feat
+
+
+def steer_eval_matrix_E(mat: List[List[int]], zt_msb: List[E], ew: List[E]) -> E:
+    """Direct multilinear evaluation sum_{t,j} eq(zt_msb, t) * ew[j] * mat[t][j] in E."""
+    eq_t = eq_table_msb(zt_msb)
+    T = len(eq_t)
+    d = len(ew)
+    assert len(mat) == T
+    acc = ZERO
+    for t in range(T):
+        row_acc = ZERO
+        row = mat[t]
+        assert len(row) == d
+        for j in range(d):
+            v = row[j]
+            if v != 0:
+                row_acc = row_acc + ew[j] * E.from_int(v)
+        acc = acc + eq_t[t] * row_acc
+    return acc
+
+
+def compute_steer_binding_bytes(steer_slots_policy: int, steer_slots: List[dict]) -> bytes:
+    """Canonical MI_STEER binding bytes appended after FPLINTAP when steer_slots_policy > 0."""
+    if steer_slots_policy == 0:
+        return b""
+    assert len(steer_slots) == steer_slots_policy
+    parts = [b"FPMISTEER", struct.pack("<I", steer_slots_policy)]
+    for s in steer_slots:
+        if not s.get("active", False):
+            parts.append(b"\x00" * 48)
+            continue
+        sd = bytes.fromhex(s["steer_digest_hex"]) if "steer_digest_hex" in s else s["steer_digest"]
+        assert len(sd) == 32
+        part = struct.pack("<4I", 1, s["layer"], s["write_site_id"], s["gate_mode"]) + sd
+        assert len(part) == 48
+        parts.append(part)
+    out = b"".join(parts)
+    assert len(out) == 13 + 48 * steer_slots_policy
+    return out
+
+
+def verify_steer_vector(vec: dict) -> Tuple[bool, str]:
+    """Cross-check one dumped MI_STEER vector from mi_soundness_test against independent Python twin."""
+    name = vec["name"]
+    expect_pass = vec["expect_pass"]
+    fpls_raw = bytes.fromhex(vec["fpls_hex"])
+    ok_p, spec, err_p = parse_fpls_bytes(
+        fpls_raw,
+        num_layers=vec.get("num_layers", 32),
+        expected_dim=vec["dim"],
+        expected_T=1 << vec["lt"],
+    )
+    if not ok_p or spec is None:
+        return False, f"{name}: failed to parse dumped FPLS: {err_p}"
+
+    if "cpp_steer_digest_hex" in vec:
+        if spec["steer_digest"].hex() != vec["cpp_steer_digest_hex"]:
+            return (
+                False,
+                f"{name}: steer_digest mismatch python={spec['steer_digest'].hex()} != cpp={vec['cpp_steer_digest_hex']}",
+            )
+
+    T = 1 << vec["lt"]
+    req_r = vec["r"]
+    req_e = vec["e"]
+    C_row = vec.get("C_row")
+    w = steer_eval_gates(spec, T, req_r, req_e, C_row)
+    if "cpp_w" in vec and w != vec["cpp_w"]:
+        return False, f"{name}: gate vector w mismatch python={w} != cpp={vec['cpp_w']}"
+
+    zt_msb = [E.from_list(x) for x in vec["zt_msb"]]
+    ew = [E.from_list(x) for x in vec["ew"]]
+    delta_eval = steer_eval_delta_E(spec, w, zt_msb, ew)
+    if "cpp_delta_eval" in vec:
+        cpp_de = E.from_list(vec["cpp_delta_eval"])
+        if delta_eval != cpp_de:
+            return False, f"{name}: delta_eval mismatch python={delta_eval} != cpp={cpp_de}"
+
+    sxs_old = steer_eval_matrix_E(vec["old_mat"], zt_msb, ew)
+    sxs_q = steer_eval_matrix_E(vec["q_mat"], zt_msb, ew)
+    sxs_steered = steer_eval_matrix_E(vec["steered_mat"], zt_msb, ew)
+    eq_ok = (sxs_steered - sxs_old - delta_eval) == sxs_q
+
+    if "cpp_ok" in vec and eq_ok != vec["cpp_ok"]:
+        return False, f"{name}: Python eq_ok={eq_ok} != C++ cpp_ok={vec['cpp_ok']}"
+    if eq_ok != expect_pass:
+        return False, f"{name}: eq_ok={eq_ok} != expect_pass={expect_pass}"
+
+    return True, f"expect={'ACCEPT' if expect_pass else 'REJECT'} eq={int(eq_ok)} mode={spec['gate_mode']}"
+
+
+def self_test_steer() -> Tuple[int, int]:
+    """Run independent pure-Python MI_STEER soundness & adversarial parser self-tests (>= 25 cases)."""
+    passed = 0
+    failed = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"[PASS] steer_py/{name:<44s} {detail}")
+        else:
+            failed += 1
+            print(f"[FAIL] steer_py/{name:<44s} {detail}")
+
+    d = 16
+    lt = 3
+    T = 1 << lt  # 8
+    r, e = 2, 6
+
+    u_dense = [((j * 197 + 13) % 2001) - 1000 for j in range(d)]
+    u_dense[0] = 1024
+    u_dense[-1] = -1024
+
+    # 1. Honest DENSE FPLS parse & digest
+    raw_dense = build_fpls_bytes(
+        layer=15,
+        write_site_id=MI_STEER_SITE_POST_ATTN,
+        dim=d,
+        repr_kind=MI_STEER_REPR_DENSE,
+        gate_mode=MI_STEER_GATE_COND_GT,
+        flags=MI_STEER_FLAG_REPLY_SPAN,
+        src_tap_slot=0,
+        src_row_idx=0,
+        alpha=50,
+        max_abs_w=1024,
+        max_abs_u=1024,
+        threshold=100,
+        u_dense=u_dense,
+    )
+    ok_d, spec_d, err_d = parse_fpls_bytes(raw_dense, num_layers=32, expected_dim=d, expected_T=T)
+    check("fpls_dense_honest_parse", ok_d and spec_d is not None and len(spec_d["steer_digest"]) == 32, err_d)
+    assert spec_d is not None
+
+    # 2. Honest SPARSE_INDICES FPLS parse & digest
+    sp_idx = [1, 4, 9, 15]
+    sp_val = [300, -500, 1024, -1024]
+    raw_sp = build_fpls_bytes(
+        layer=15,
+        write_site_id=MI_STEER_SITE_POST_FFN,
+        dim=d,
+        repr_kind=MI_STEER_REPR_SPARSE_INDICES,
+        gate_mode=MI_STEER_GATE_CONST,
+        flags=MI_STEER_FLAG_REPLY_SPAN,
+        alpha=-25,
+        max_abs_w=1024,
+        max_abs_u=1024,
+        indices=sp_idx,
+        values=sp_val,
+    )
+    ok_s, spec_s, err_s = parse_fpls_bytes(raw_sp, num_layers=32, expected_dim=d, expected_T=T)
+    check("fpls_sparse_honest_parse", ok_s and spec_s is not None and spec_s["steer_digest"] != spec_d["steer_digest"], err_s)
+    assert spec_s is not None
+
+    # 3. Bad magic & unsupported versions rejected
+    bad_magic = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, u_dense=u_dense, magic=b"FPLX")
+    bad_v0 = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, u_dense=u_dense, version=0)
+    bad_v2 = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, u_dense=u_dense, version=2)
+    check(
+        "fpls_bad_magic_and_version_rejected",
+        (not parse_fpls_bytes(bad_magic)[0]) and (not parse_fpls_bytes(bad_v0)[0]) and (not parse_fpls_bytes(bad_v2)[0]),
+    )
+
+    # 4. Unknown write_site_id / repr_kind / gate_mode rejected
+    bad_site = build_fpls_bytes(layer=15, write_site_id=2, dim=d, repr_kind=0, gate_mode=0, u_dense=u_dense)
+    bad_repr = bytearray(raw_dense)
+    struct.pack_into("<I", bad_repr, 20, 2)
+    bad_gate = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=5, u_dense=u_dense)
+    check(
+        "fpls_unknown_site_repr_gate_rejected",
+        (not parse_fpls_bytes(bad_site)[0])
+        and (not parse_fpls_bytes(bytes(bad_repr))[0])
+        and (not parse_fpls_bytes(bad_gate)[0]),
+    )
+
+    # 5. Reserved flags & span rules rejected
+    bad_flg = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, flags=2, u_dense=u_dense)
+    bad_rs_ts = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, flags=1, t_start=1, u_dense=u_dense)
+    bad_rs_te = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, flags=1, t_end=4, u_dense=u_dense)
+    bad_span_inv = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, flags=0, t_start=5, t_end=3, u_dense=u_dense)
+    bad_span_oob = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, flags=0, t_start=0, t_end=T + 1, u_dense=u_dense)
+    check(
+        "fpls_flags_and_span_rules_rejected",
+        all(not parse_fpls_bytes(b, expected_T=T)[0] for b in (bad_flg, bad_rs_ts, bad_rs_te, bad_span_inv, bad_span_oob)),
+    )
+
+    # 6. CONST with nonzero src_tap_slot / src_row_idx / threshold / shift rejected
+    c_slot = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, src_tap_slot=1, u_dense=u_dense)
+    c_row = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, src_row_idx=1, u_dense=u_dense)
+    c_thr = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, threshold=1, u_dense=u_dense)
+    c_sh = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, shift=1, u_dense=u_dense)
+    check(
+        "fpls_const_nonzero_fields_rejected",
+        all(not parse_fpls_bytes(b)[0] for b in (c_slot, c_row, c_thr, c_sh)),
+    )
+
+    # 7. Caps: |alpha| > max_abs_w, INT32_MIN alpha, max_abs_w * max_abs_u > 2^28, shift=49, dim=32769
+    a_big = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, alpha=1025, max_abs_w=1024, max_abs_u=1024, u_dense=u_dense)
+    a_i32min = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, alpha=-(1 << 31), max_abs_w=1024, max_abs_u=1024, u_dense=u_dense)
+    prod_ov = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, alpha=1, max_abs_w=65536, max_abs_u=4097, u_dense=u_dense)
+    sh_ov = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=4, alpha=1, shift=49, max_abs_w=1024, max_abs_u=1024, u_dense=u_dense)
+    cap_ok_edge = steer_check_caps(32768, 0, 32768, 4, -65536, 48, 65536, 4096)[0]  # 65536 * 4096 == 2^28 exact!
+    cap_rej_dim = not steer_check_caps(32769, 0, 32769, 0, 1, 0, 1, 1)[0]
+    cap_rej_w = not steer_check_caps(16, 0, 16, 0, 1, 0, 65537, 1)[0]
+    cap_rej_u = not steer_check_caps(16, 0, 16, 0, 1, 0, 1, 32768)[0]
+    check(
+        "fpls_caps_and_alpha_bounds",
+        (not parse_fpls_bytes(a_big)[0])
+        and (not parse_fpls_bytes(a_i32min)[0])
+        and (not parse_fpls_bytes(prod_ov)[0])
+        and (not parse_fpls_bytes(sh_ov)[0])
+        and cap_ok_edge
+        and cap_rej_dim
+        and cap_rej_w
+        and cap_rej_u,
+    )
+
+    # 8. Payload i16 min (-32768) and |u| > max_abs_u rejected
+    u_i16min = list(u_dense)
+    u_i16min[0] = -32768
+    raw_i16min = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, max_abs_w=1024, max_abs_u=32767, u_dense=u_i16min)
+    u_oob = list(u_dense)
+    u_oob[3] = 1025
+    raw_u_oob = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=0, gate_mode=0, max_abs_w=1024, max_abs_u=1024, u_dense=u_oob)
+    raw_sp_val_oob = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=1, gate_mode=0, max_abs_w=1024, max_abs_u=1024, indices=sp_idx, values=[1025, 0, 0, 0])
+    check(
+        "fpls_payload_i16min_and_max_u_rejected",
+        (not parse_fpls_bytes(raw_i16min)[0])
+        and (not parse_fpls_bytes(raw_u_oob)[0])
+        and (not parse_fpls_bytes(raw_sp_val_oob)[0]),
+    )
+
+    # 9. Sparse indices adversarial: duplicate, unsorted, OOB, nnz=0, nnz=1025
+    sp_dup = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=1, gate_mode=0, indices=[1, 4, 4, 9], values=sp_val)
+    sp_uns = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=1, gate_mode=0, indices=[1, 9, 4, 15], values=sp_val)
+    sp_oob = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=1, gate_mode=0, indices=[1, 4, 9, d], values=sp_val)
+    sp_n0 = build_fpls_bytes(layer=15, write_site_id=0, dim=d, repr_kind=1, gate_mode=0, indices=[], values=[])
+    cap_n1025 = not steer_check_caps(2048, 1, 1025, 0, 1, 0, 1, 1)[0]
+    check(
+        "fpls_sparse_indices_adversarial_rejected",
+        all(not parse_fpls_bytes(b)[0] for b in (sp_dup, sp_uns, sp_oob, sp_n0)) and cap_n1025,
+    )
+
+    # 10. Truncated & extra trailing bytes rejected
+    check(
+        "fpls_truncated_and_trailing_rejected",
+        (not parse_fpls_bytes(raw_dense[:75])[0])
+        and (not parse_fpls_bytes(raw_dense[:-1])[0])
+        and (not parse_fpls_bytes(raw_dense + b"\x00")[0])
+        and (not parse_fpls_bytes(raw_sp[:-1])[0])
+        and (not parse_fpls_bytes(raw_sp + b"\x00")[0]),
+    )
+
+    # 11. Exhaustive causality matrix: (tap_L vs steer_L) x (tap_site 0..2) x (write_site 0..1) = 18 pairs
+    causal_ok = True
+    steer_L = 10
+    for rel, tap_L in (("lt", 9), ("eq", 10), ("gt", 11)):
+        for tap_site in (0, 1, 2):
+            for write_site in (0, 1):
+                expected = (
+                    (rel == "lt")
+                    or (rel == "eq" and tap_site in (0, 2))
+                    or (rel == "eq" and tap_site == 1 and write_site == 1)
+                )
+                got = steer_is_causal_pair(tap_L, tap_site, steer_L, write_site)
+                if got != expected:
+                    causal_ok = False
+    # Also verify out-of-range tap slot / row / inactive slot rejected
+    tap_slots_mock = [
+        {"active": True, "layer": 10, "site_id": 1, "rows": 4},
+        {"active": False, "layer": 0, "site_id": 0, "rows": 0},
+    ]
+    spec_noncausal = dict(spec_d, layer=10, write_site_id=0, src_tap_slot=0, src_row_idx=0)  # site 1 -> O (0) non-causal
+    spec_causal = dict(spec_d, layer=10, write_site_id=1, src_tap_slot=0, src_row_idx=3)     # site 1 -> D (1) causal
+    spec_bad_row = dict(spec_d, layer=10, write_site_id=1, src_tap_slot=0, src_row_idx=4)
+    spec_inact = dict(spec_d, layer=10, write_site_id=1, src_tap_slot=1, src_row_idx=0)
+    spec_oob_slot = dict(spec_d, layer=10, write_site_id=1, src_tap_slot=2, src_row_idx=0)
+    check(
+        "causality_matrix_18_pairs_and_refs",
+        causal_ok
+        and (not steer_check_causal(spec_noncausal, tap_slots_mock)[0])
+        and steer_check_causal(spec_causal, tap_slots_mock)[0]
+        and (not steer_check_causal(spec_bad_row, tap_slots_mock)[0])
+        and (not steer_check_causal(spec_inact, tap_slots_mock)[0])
+        and (not steer_check_causal(spec_oob_slot, tap_slots_mock)[0]),
+    )
+
+    # 12. Gate CONST (REPLY_SPAN and explicit span)
+    spec_c_reply = dict(spec_s, gate_mode=MI_STEER_GATE_CONST, flags=MI_STEER_FLAG_REPLY_SPAN, alpha=7)
+    w_cr = steer_eval_gates(spec_c_reply, T, r, e)
+    spec_c_exp = dict(spec_s, gate_mode=MI_STEER_GATE_CONST, flags=0, t_start=1, t_end=4, alpha=-9)
+    w_ce = steer_eval_gates(spec_c_exp, T, r, e)
+    check("gate_const_reply_and_explicit", w_cr == [0, 0, 7, 7, 7, 7, 0, 0] and w_ce == [0, -9, -9, -9, 0, 0, 0, 0])
+
+    # 13. Gate COND_GT strict boundary (C == threshold does NOT fire)
+    C_gt = [500, 500, 99, 100, 101, -100, 500, 500]
+    w_gt = steer_eval_gates(spec_d, T, r, e, C_gt)  # alpha=50, threshold=100, reply=[2,6)
+    check("gate_cond_gt_strict_boundary", w_gt == [0, 0, 0, 0, 50, 0, 0, 0])
+
+    # 14. Gate COND_LT strict boundary (C == threshold does NOT fire)
+    spec_lt = dict(spec_d, gate_mode=MI_STEER_GATE_COND_LT, alpha=-40, threshold=100)
+    w_lt = steer_eval_gates(spec_lt, T, r, e, C_gt)
+    check("gate_cond_lt_strict_boundary", w_lt == [0, 0, -40, 0, 0, -40, 0, 0])
+
+    # 15. INT64_MIN and INT64_MAX thresholds for COND_GT and COND_LT
+    I64_MIN = -(1 << 63)
+    I64_MAX = (1 << 63) - 1
+    C_ext = [0, 0, I64_MIN, I64_MIN + 1, I64_MAX - 1, I64_MAX, 0, 0]
+    w_gt_max = steer_eval_gates(dict(spec_d, gate_mode=MI_STEER_GATE_COND_GT, alpha=11, threshold=I64_MAX), T, r, e, C_ext)
+    w_gt_min = steer_eval_gates(dict(spec_d, gate_mode=MI_STEER_GATE_COND_GT, alpha=11, threshold=I64_MIN), T, r, e, C_ext)
+    w_lt_min = steer_eval_gates(dict(spec_d, gate_mode=MI_STEER_GATE_COND_LT, alpha=11, threshold=I64_MIN), T, r, e, C_ext)
+    w_lt_max = steer_eval_gates(dict(spec_d, gate_mode=MI_STEER_GATE_COND_LT, alpha=11, threshold=I64_MAX), T, r, e, C_ext)
+    check(
+        "gate_int64_min_max_thresholds",
+        (w_gt_max == [0, 0, 0, 0, 0, 0, 0, 0])
+        and (w_gt_min == [0, 0, 0, 11, 11, 11, 0, 0])
+        and (w_lt_min == [0, 0, 0, 0, 0, 0, 0, 0])
+        and (w_lt_max == [0, 0, 11, 11, 11, 0, 0, 0]),
+    )
+
+    # 16. COND_SPAN_MAX causal prefix (trigger at t=4 does NOT leak backwards to t=2,3; prompt trigger at t=1 fires all reply)
+    spec_sm = dict(spec_d, gate_mode=MI_STEER_GATE_COND_SPAN_MAX, alpha=33, threshold=100)
+    C_sm1 = [0, 0, 50, 100, 101, -999, 0, 0]
+    w_sm1 = steer_eval_gates(spec_sm, T, r, e, C_sm1)
+    # Mutate future token t=5 to huge value -> w[0..4] unchanged
+    C_sm1_mut = list(C_sm1)
+    C_sm1_mut[5] = 10**9
+    w_sm1_mut = steer_eval_gates(spec_sm, T, r, e, C_sm1_mut)
+    # Trigger during prompt at t=1 -> fires entire reply [2,6)
+    C_sm2 = [0, 101, 0, 0, 0, 0, 0, 0]
+    w_sm2 = steer_eval_gates(spec_sm, T, r, e, C_sm2)
+    check(
+        "gate_cond_span_max_causal_prefix",
+        (w_sm1 == [0, 0, 0, 0, 33, 33, 0, 0])
+        and (w_sm1[:5] == w_sm1_mut[:5])
+        and (w_sm2 == [0, 0, 33, 33, 33, 33, 0, 0]),
+    )
+
+    # 17. PROPORTIONAL symmetric half-away-from-zero (positive & negative ties)
+    tie_cases = [
+        # (raw, shift, expected)
+        (0, 0, 0),
+        (7, 0, 7),
+        (-7, 0, -7),
+        (1, 1, 1),    # +0.5 -> +1
+        (-1, 1, -1),  # -0.5 -> -1
+        (2, 1, 1),    # +1.0 -> +1
+        (-2, 1, -1),  # -1.0 -> -1
+        (3, 1, 2),    # +1.5 -> +2
+        (-3, 1, -2),  # -1.5 -> -2
+        (3, 3, 0),    # +3/8 -> 0
+        (-3, 3, 0),   # -3/8 -> 0
+        (4, 3, 1),    # +4/8 -> +1
+        (-4, 3, -1),  # -4/8 -> -1
+        (12, 3, 2),   # +1.5 -> +2
+        (-12, 3, -2), # -1.5 -> -2
+        (1 << 47, 48, 1),
+        (-(1 << 47), 48, -1),
+        ((1 << 47) - 1, 48, 0),
+        (-((1 << 47) - 1), 48, 0),
+    ]
+    ties_ok = all(steer_round_half_away_from_zero(raw, sh) == exp for raw, sh, exp in tie_cases)
+    spec_prop = dict(spec_d, gate_mode=MI_STEER_GATE_PROPORTIONAL, flags=0, t_start=0, t_end=T, alpha=1, shift=1, max_abs_w=10, threshold=0)
+    C_prop = [-3, -2, -1, 0, 1, 2, 3, 50]
+    w_prop = steer_eval_gates(spec_prop, T, r, e, C_prop)
+    check("gate_proportional_half_ties_and_clamp", ties_ok and (w_prop == [-2, -1, -1, 0, 1, 1, 2, 10]))
+
+    # 18. PROPORTIONAL huge 128-bit intermediate & negative clamp
+    spec_prop_big = dict(spec_d, gate_mode=MI_STEER_GATE_PROPORTIONAL, flags=0, t_start=0, t_end=T, alpha=-65536, shift=10, max_abs_w=65536, threshold=0)
+    C_big = [1 << 48, -(1 << 48), 0, 16, -16, 1, -1, 5]
+    w_big = steer_eval_gates(spec_prop_big, T, r, e, C_big)
+    check("gate_proportional_i128_and_neg_clamp", w_big == [-65536, 65536, 0, -1024, 1024, -64, 64, -320])
+
+    # 19. Benign zero-intervention (CAST guarantee)
+    zt_msb = [E(17, 29, 43), E(101, 211, 307), E(997, 1009, 1013)]
+    ew = [E((j * 37 + 5) % P, (j * 71 + 11) % P, (j * 113 + 19) % P) for j in range(d)]
+    C_benign = [50, 99, 100, -1000, 0, 100, 50, 99]
+    w_ben_gt = steer_eval_gates(spec_d, T, r, e, C_benign)
+    w_ben_sm = steer_eval_gates(spec_sm, T, r, e, C_benign)
+    de_ben = steer_eval_delta_E(spec_d, w_ben_gt, zt_msb, ew)
+    check(
+        "benign_zero_intervention_cast_guarantee",
+        all(x == 0 for x in w_ben_gt) and all(x == 0 for x in w_ben_sm) and de_ben.is_zero(),
+    )
+
+    # 20. Sparse vs Dense algebraic equivalence in GoldilocksE
+    u_sp_expanded = [0] * d
+    for idx, val in zip(sp_idx, sp_val):
+        u_sp_expanded[idx] = val
+    spec_sp_as_dense = dict(spec_s, repr_kind=MI_STEER_REPR_DENSE, nnz=d, u_dense=u_sp_expanded, indices=[], values=[])
+    w_sp = steer_eval_gates(spec_s, T, r, e)
+    de_sp = steer_eval_delta_E(spec_s, w_sp, zt_msb, ew)
+    de_sp_dense = steer_eval_delta_E(spec_sp_as_dense, w_sp, zt_msb, ew)
+    check("sparse_vs_dense_algebraic_equiv_E", (de_sp == de_sp_dense) and (not de_sp.is_zero()))
+
+    # 21. Honest steered residual identity Sxs_steered - Sxs_old - Delta_eval == Sxs_q (single & stacked 2 steers)
+    old_mat = [[((t * 131 + j * 97) % 2001) - 1000 for j in range(d)] for t in range(T)]
+    q_mat = [[((t * 53 + j * 179) % 1001) - 500 for j in range(d)] for t in range(T)]
+    steered_mat = [
+        [old_mat[t][j] + q_mat[t][j] + w_gt[t] * u_dense[j] for j in range(d)]
+        for t in range(T)
+    ]
+    sxs_old = steer_eval_matrix_E(old_mat, zt_msb, ew)
+    sxs_q = steer_eval_matrix_E(q_mat, zt_msb, ew)
+    sxs_steered = steer_eval_matrix_E(steered_mat, zt_msb, ew)
+    de_gt = steer_eval_delta_E(spec_d, w_gt, zt_msb, ew)
+    ok_single = (sxs_steered - sxs_old - de_gt) == sxs_q
+
+    steered_mat2 = [
+        [steered_mat[t][j] + w_sp[t] * u_sp_expanded[j] for j in range(d)]
+        for t in range(T)
+    ]
+    sxs_steered2 = steer_eval_matrix_E(steered_mat2, zt_msb, ew)
+    ok_stacked = (sxs_steered2 - sxs_old - de_gt - de_sp) == sxs_q
+    check("honest_steered_residual_identity_E", ok_single and ok_stacked)
+
+    # 22. Cheating prover skips steer (Delta_prov = 0) when triggered -> REJECTED
+    skipped_mat = [[old_mat[t][j] + q_mat[t][j] for j in range(d)] for t in range(T)]
+    sxs_skip = steer_eval_matrix_E(skipped_mat, zt_msb, ew)
+    check("cheating_skip_steer_rejected_E", (sxs_skip - sxs_old - de_gt) != sxs_q)
+
+    # 23. Cheating prover falsely steers on benign prompt (w_true = 0, Delta_prov != 0) -> REJECTED
+    false_trig_mat = [[old_mat[t][j] + q_mat[t][j] + (50 * u_dense[j] if t == 4 else 0) for j in range(d)] for t in range(T)]
+    sxs_ft = steer_eval_matrix_E(false_trig_mat, zt_msb, ew)
+    check("cheating_false_trigger_benign_rejected_E", (sxs_ft - sxs_old - de_ben) != sxs_q)
+
+    # 24. Cheating prover perturbs 1 single entry Delta[t*, j*] += 1 -> REJECTED
+    perturb_mat = [list(row) for row in steered_mat]
+    perturb_mat[4][7] += 1
+    sxs_pert = steer_eval_matrix_E(perturb_mat, zt_msb, ew)
+    check("cheating_single_entry_perturb_rejected_E", (sxs_pert - sxs_old - de_gt) != sxs_q)
+
+    # 25. Binding bytes layout & domain separation
+    b_steer_0 = compute_steer_binding_bytes(0, [])
+    b_steer_2 = compute_steer_binding_bytes(
+        2,
+        [
+            {
+                "active": True,
+                "layer": spec_d["layer"],
+                "write_site_id": spec_d["write_site_id"],
+                "gate_mode": spec_d["gate_mode"],
+                "steer_digest": spec_d["steer_digest"],
+            },
+            {"active": False},
+        ],
+    )
+    check(
+        "steer_binding_bytes_and_domain_sep",
+        (b_steer_0 == b"")
+        and (len(b_steer_2) == 13 + 2 * 48)
+        and (b_steer_2[:9] == b"FPMISTEER")
+        and (b_steer_2[-48:] == b"\x00" * 48),
+    )
+
+    return passed, failed
+
+
 def main() -> int:
     self_test_field()
     if len(sys.argv) == 2 and sys.argv[1] == "--jspace-selftest":
@@ -1629,9 +2449,16 @@ def main() -> int:
         tp, tf = self_test_tap()
         print(f"mi_twin_ref.py --tap-selftest: {tp}/{tp + tf} passed ({tf} failed)")
         return 1 if tf else 0
+    if len(sys.argv) == 2 and sys.argv[1] == "--steer-selftest":
+        sp, sf = self_test_steer()
+        print(f"mi_twin_ref.py --steer-selftest: {sp}/{sp + sf} passed ({sf} failed)")
+        return 1 if sf else 0
 
     if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} [--jspace-selftest | --tap-selftest | <mi_vectors.json>]", file=sys.stderr)
+        print(
+            f"Usage: {sys.argv[0]} [--jspace-selftest | --tap-selftest | --steer-selftest | <mi_vectors.json>]",
+            file=sys.stderr,
+        )
         return 2
 
     with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -1642,7 +2469,8 @@ def main() -> int:
 
     jp, jf = self_test_jspace()
     tp, tf = self_test_tap()
-    passed, failed = jp + tp, jf + tf
+    sp, sf = self_test_steer()
+    passed, failed = jp + tp + sp, jf + tf + sf
     for vec in data.get("vectors", []):
         ok, msg = verify_vector(vec)
         if ok:
@@ -1666,6 +2494,15 @@ def main() -> int:
         if ok:
             passed += 1
             print(f"[PASS] {tvec['name']:<46s} ({msg})")
+        else:
+            failed += 1
+            print(f"[FAIL] {msg}")
+
+    for svec in data.get("steer_vectors", []):
+        ok, msg = verify_steer_vector(svec)
+        if ok:
+            passed += 1
+            print(f"[PASS] {svec['name']:<46s} ({msg})")
         else:
             failed += 1
             print(f"[FAIL] {msg}")

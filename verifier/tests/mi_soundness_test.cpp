@@ -656,6 +656,42 @@ struct TapTestVector {
   std::vector<u8> verifier_binding;
 };
 
+struct SteerTestVector {
+  std::string name;
+  bool expect_pass = true;
+  uint32_t num_layers = 32;
+  uint32_t dim = 0;
+  unsigned lt = 0;
+  uint32_t r = 0, e = 0;
+  std::vector<u8> fpls_bytes;
+  Digest cpp_steer_digest{};
+  bool has_C_row = false;
+  std::vector<int64_t> C_row;
+  std::vector<int64_t> cpp_w;
+  std::vector<E> zt_msb;
+  std::vector<E> ew;
+  E cpp_delta_eval = E::zero();
+  std::vector<std::vector<int64_t>> old_mat;
+  std::vector<std::vector<int64_t>> q_mat;
+  std::vector<std::vector<int64_t>> steered_mat;
+  bool cpp_ok = false;
+};
+
+static E eval_steer_matrix_E(const std::vector<std::vector<int64_t>> &mat, const std::vector<E> &zt_msb,
+                             const std::vector<E> &ew) {
+  const std::vector<E> eq_t = mi::mi_eq_table_msb(zt_msb);
+  E acc = E::zero();
+  for (size_t t = 0; t < eq_t.size(); t++) {
+    E row_acc = E::zero();
+    for (size_t j = 0; j < ew.size(); j++) {
+      const int64_t v = mat[t][j];
+      if (v != 0) row_acc = row_acc + ew[j] * blk::from_i64(v);
+    }
+    acc = acc + eq_t[t] * row_acc;
+  }
+  return acc;
+}
+
 static E eval_jspace_lhs(const std::vector<int32_t> &a_td, uint32_t T, uint32_t d, const std::vector<E> &w,
                          const std::vector<E> &zt_msb) {
   const std::vector<E> eq_t = mi::mi_eq_table_msb(zt_msb);
@@ -673,7 +709,8 @@ static E eval_jspace_lhs(const std::vector<int32_t> &a_td, uint32_t T, uint32_t 
 
 static void write_vectors_json(const std::string &path, const std::vector<TestVector> &vecs,
                                const std::vector<JSpaceTestVector> &jvecs,
-                               const std::vector<TapTestVector> &tvecs) {
+                               const std::vector<TapTestVector> &tvecs,
+                               const std::vector<SteerTestVector> &svecs) {
   std::ofstream os(path);
   if (!os) {
     fprintf(stderr, "ERROR: cannot open %s for writing\n", path.c_str());
@@ -962,6 +999,63 @@ static void write_vectors_json(const std::string &path, const std::vector<TestVe
       write_E_json(os, tv.zt_msb[q]);
     }
     os << "]\n    }" << (ti + 1 < tvecs.size() ? "," : "") << "\n";
+  }
+  os << "  ],\n  \"steer_vectors\": [\n";
+  for (size_t si = 0; si < svecs.size(); si++) {
+    const SteerTestVector &sv = svecs[si];
+    os << "    {\n";
+    os << "      \"name\": \"" << sv.name << "\",\n";
+    os << "      \"expect_pass\": " << (sv.expect_pass ? "true" : "false") << ",\n";
+    os << "      \"num_layers\": " << sv.num_layers << ",\n";
+    os << "      \"dim\": " << sv.dim << ",\n";
+    os << "      \"lt\": " << sv.lt << ",\n";
+    os << "      \"r\": " << sv.r << ",\n";
+    os << "      \"e\": " << sv.e << ",\n";
+    os << "      \"fpls_hex\": \"" << to_hex(sv.fpls_bytes) << "\",\n";
+    os << "      \"cpp_steer_digest_hex\": \"" << mi::mi_digest_hex(sv.cpp_steer_digest) << "\",\n";
+    if (sv.has_C_row) {
+      os << "      \"C_row\": [";
+      for (size_t k = 0; k < sv.C_row.size(); k++) {
+        if (k) os << ",";
+        os << sv.C_row[k];
+      }
+      os << "],\n";
+    }
+    os << "      \"cpp_w\": [";
+    for (size_t k = 0; k < sv.cpp_w.size(); k++) {
+      if (k) os << ",";
+      os << sv.cpp_w[k];
+    }
+    os << "],\n      \"zt_msb\": [";
+    for (size_t q = 0; q < sv.zt_msb.size(); q++) {
+      if (q) os << ",";
+      write_E_json(os, sv.zt_msb[q]);
+    }
+    os << "],\n      \"ew\": [";
+    for (size_t j = 0; j < sv.ew.size(); j++) {
+      if (j) os << ",";
+      write_E_json(os, sv.ew[j]);
+    }
+    os << "],\n      \"cpp_delta_eval\": ";
+    write_E_json(os, sv.cpp_delta_eval);
+    os << ",\n      \"cpp_ok\": " << (sv.cpp_ok ? "true" : "false") << ",\n";
+    auto write_mat = [&](const char *key, const std::vector<std::vector<int64_t>> &m, bool comma) {
+      os << "      \"" << key << "\": [";
+      for (size_t t = 0; t < m.size(); t++) {
+        if (t) os << ",";
+        os << "[";
+        for (size_t j = 0; j < m[t].size(); j++) {
+          if (j) os << ",";
+          os << m[t][j];
+        }
+        os << "]";
+      }
+      os << "]" << (comma ? "," : "") << "\n";
+    };
+    write_mat("old_mat", sv.old_mat, true);
+    write_mat("q_mat", sv.q_mat, true);
+    write_mat("steered_mat", sv.steered_mat, false);
+    os << "    }" << (si + 1 < svecs.size() ? "," : "") << "\n";
   }
   os << "  ]\n}\n";
 }
@@ -3117,10 +3211,770 @@ int main(int argc, char **argv) {
     }
   }
 
+  // =========================================================================
+  // Part 13: MI_STEER (FPLS) adversarial parser, causality matrix, 5 gate modes,
+  //          GoldilocksE residual delta soundness & Python twin vector cross-check
+  // =========================================================================
+  std::vector<SteerTestVector> dumped_steer;
+  {
+    auto check_bool = [&](const char *name, bool ok) {
+      if (ok) {
+        passed++;
+        printf("[PASS] %-46s\n", name);
+      } else {
+        failed++;
+        printf("[FAIL] %-46s\n", name);
+      }
+    };
+
+    auto make_dense_steer = [](uint32_t layer, uint32_t write_site_id, uint32_t dim, uint32_t gate_mode,
+                               uint32_t flags, uint32_t src_slot, uint32_t src_row, uint32_t t_start, uint32_t t_end,
+                               int32_t alpha, uint32_t shift, uint32_t max_w, uint32_t max_u, int64_t threshold,
+                               u64 seed) -> mi::MISteerSpec {
+      mi::MISteerSpec s;
+      s.layer = layer;
+      s.write_site_id = write_site_id;
+      s.dim = dim;
+      s.repr_kind = mi::MI_STEER_REPR_DENSE;
+      s.nnz = dim;
+      s.gate_mode = gate_mode;
+      s.flags = flags;
+      s.src_tap_slot = src_slot;
+      s.src_row_idx = src_row;
+      s.t_start = t_start;
+      s.t_end = t_end;
+      s.alpha = alpha;
+      s.shift = shift;
+      s.max_abs_w = max_w;
+      s.max_abs_u = max_u;
+      s.threshold = threshold;
+      Rng r(seed);
+      s.u.resize(dim);
+      for (uint32_t j = 0; j < dim; j++) s.u[j] = (int16_t)r.next_i32_range(-(int32_t)max_u, (int32_t)max_u);
+      if (dim >= 2) {
+        s.u[0] = (int16_t)max_u;
+        s.u[dim - 1] = (int16_t)(-(int32_t)max_u);
+      }
+      s.digest = mi::mi_compute_steer_digest(s);
+      return s;
+    };
+
+    auto make_sparse_steer = [](uint32_t layer, uint32_t write_site_id, uint32_t dim, uint32_t gate_mode,
+                                uint32_t flags, uint32_t src_slot, uint32_t src_row, uint32_t t_start, uint32_t t_end,
+                                int32_t alpha, uint32_t shift, uint32_t max_w, uint32_t max_u, int64_t threshold,
+                                std::vector<uint32_t> indices, std::vector<int16_t> values) -> mi::MISteerSpec {
+      mi::MISteerSpec s;
+      s.layer = layer;
+      s.write_site_id = write_site_id;
+      s.dim = dim;
+      s.repr_kind = mi::MI_STEER_REPR_SPARSE_INDICES;
+      s.nnz = (uint32_t)indices.size();
+      s.gate_mode = gate_mode;
+      s.flags = flags;
+      s.src_tap_slot = src_slot;
+      s.src_row_idx = src_row;
+      s.t_start = t_start;
+      s.t_end = t_end;
+      s.alpha = alpha;
+      s.shift = shift;
+      s.max_abs_w = max_w;
+      s.max_abs_u = max_u;
+      s.threshold = threshold;
+      s.indices = std::move(indices);
+      s.values = std::move(values);
+      s.digest = mi::mi_compute_steer_digest(s);
+      return s;
+    };
+
+    auto make_steer_tap_basis = [](uint32_t layer, uint32_t site_id, uint32_t dim, uint32_t rows, uint32_t max_v,
+                                   uint32_t max_wire, u64 seed) -> mi::MITapBasis {
+      mi::MITapBasis b;
+      b.layer = layer;
+      b.site_id = site_id;
+      b.repr_kind = mi::MI_TAP_REPR_DENSE;
+      b.site_dim = dim;
+      b.rows = rows;
+      b.max_abs_v = max_v;
+      b.max_abs_wire = max_wire;
+      b.row_kinds.assign(rows, mi::MI_TAP_ROW_PROBE);
+      b.row_scales.assign(rows, 1.0f);
+      Rng r(seed);
+      b.V_tilde.resize((size_t)rows * dim);
+      for (size_t i = 0; i < b.V_tilde.size(); i++) b.V_tilde[i] = r.next_i32_range(-(int32_t)max_v, (int32_t)max_v);
+      b.digest = mi::mi_compute_tap_basis_digest(b);
+      return b;
+    };
+
+    auto put_u32 = [](std::vector<u8> &buf, size_t off, uint32_t val) {
+      std::memcpy(buf.data() + off, &val, 4);
+    };
+    auto put_i32 = [](std::vector<u8> &buf, size_t off, int32_t val) {
+      std::memcpy(buf.data() + off, &val, 4);
+    };
+    auto put_i16 = [](std::vector<u8> &buf, size_t off, int16_t val) {
+      std::memcpy(buf.data() + off, &val, 2);
+    };
+    auto put_i64 = [](std::vector<u8> &buf, size_t off, int64_t val) {
+      std::memcpy(buf.data() + off, &val, 8);
+    };
+
+    // (q1) Honest FPLS round-trip (serialize/parse + write/read) for DENSE and SPARSE_INDICES
+    {
+      const uint32_t d = 16u;
+      const mi::MISteerSpec sd = make_dense_steer(15u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_COND_GT,
+                                                  mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 50, 0u, 1024u, 1024u,
+                                                  100, 9101ull);
+      const mi::MISteerSpec ss = make_sparse_steer(15u, mi::MI_STEER_SITE_POST_FFN, d, mi::MI_STEER_GATE_CONST,
+                                                   mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, -25, 0u, 1024u, 1024u,
+                                                   0, {1u, 4u, 9u, 15u}, {300, -500, 1024, -1024});
+      const std::vector<u8> raw_d = mi::mi_steer_spec_serialize(sd);
+      const std::vector<u8> raw_s = mi::mi_steer_spec_serialize(ss);
+      mi::MISteerSpec pd, ps;
+      std::string err;
+      const bool ok_d = (raw_d.size() == 76u + 2u * d) &&
+                        mi::mi_steer_spec_parse(raw_d.data(), raw_d.size(), 32u, d, 8u, pd, err) &&
+                        pd.digest == sd.digest && pd.u == sd.u && pd.threshold == 100;
+      const bool ok_s = (raw_s.size() == 76u + 6u * 4u) &&
+                        mi::mi_steer_spec_parse(raw_s.data(), raw_s.size(), 32u, d, 8u, ps, err) &&
+                        ps.digest == ss.digest && ps.indices == ss.indices && ps.values == ss.values &&
+                        ps.digest != pd.digest;
+
+      const std::string tmp_path = "/tmp/mi_steer_rt_" + std::to_string((long)getpid()) + ".steer";
+      mi::MISteerSpec rd;
+      const bool ok_io = mi::mi_steer_spec_write(tmp_path, sd, err) &&
+                         mi::mi_steer_spec_read(tmp_path, 32u, d, 8u, rd, err) && rd.digest == sd.digest;
+      ::unlink(tmp_path.c_str());
+
+      check_bool("q1_steer_fpls_roundtrip_dense_and_sparse", ok_d && ok_s && ok_io);
+    }
+
+    // (q2) Malformed FPLS headers rejected
+    {
+      const uint32_t d = 16u, T = 8u;
+      const mi::MISteerSpec base = make_dense_steer(15u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_CONST,
+                                                    mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 10, 0u, 1024u, 1024u,
+                                                    0, 9102ull);
+      const std::vector<u8> raw = mi::mi_steer_spec_serialize(base);
+      auto rej = [&](const std::vector<u8> &b) -> bool {
+        mi::MISteerSpec out;
+        std::string err;
+        return !mi::mi_steer_spec_parse(b.data(), b.size(), 32u, d, T, out, err);
+      };
+      bool all_rej = true;
+      // Bad magic
+      { auto b = raw; b[3] = 'X'; all_rej &= rej(b); }
+      // Version 0 and 2
+      { auto b = raw; put_u32(b, 4, 0u); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 4, 2u); all_rej &= rej(b); }
+      // Layer >= num_layers (32)
+      { auto b = raw; put_u32(b, 8, 32u); all_rej &= rej(b); }
+      // Unknown write_site_id (2)
+      { auto b = raw; put_u32(b, 12, 2u); all_rej &= rej(b); }
+      // Dim mismatch (15 != 16)
+      { auto b = raw; put_u32(b, 16, 15u); put_u32(b, 24, 15u); all_rej &= rej(b); }
+      // Unknown repr_kind (2)
+      { auto b = raw; put_u32(b, 20, 2u); all_rej &= rej(b); }
+      // Unknown gate_mode (5)
+      { auto b = raw; put_u32(b, 28, 5u); all_rej &= rej(b); }
+      // Reserved flag bits (bit 1 and bit 31)
+      { auto b = raw; put_u32(b, 32, 2u); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 32, 0x80000001u); all_rej &= rej(b); }
+      // Nonzero t_start / t_end with REPLY_SPAN
+      { auto b = raw; put_u32(b, 44, 1u); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 48, 4u); all_rej &= rej(b); }
+      // Explicit span: t_start > t_end and t_end > T
+      { auto b = raw; put_u32(b, 32, 0u); put_u32(b, 44, 5u); put_u32(b, 48, 3u); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 32, 0u); put_u32(b, 44, 0u); put_u32(b, 48, T + 1u); all_rej &= rej(b); }
+      // CONST with nonzero src_tap_slot / src_row_idx / threshold / shift
+      { auto b = raw; put_u32(b, 36, 1u); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 40, 1u); all_rej &= rej(b); }
+      { auto b = raw; put_i64(b, 68, 1); all_rej &= rej(b); }
+      { auto b = raw; put_u32(b, 56, 1u); all_rej &= rej(b); }
+      // PROPORTIONAL with nonzero threshold
+      { auto b = raw; put_u32(b, 28, mi::MI_STEER_GATE_PROPORTIONAL); put_i64(b, 68, 1); all_rej &= rej(b); }
+
+      check_bool("q2_steer_malformed_headers_rejected", all_rej);
+    }
+
+    // (q3) Caps, alpha bounds, max_abs_w * max_abs_u > 2^28, and payload i16_min / max_abs_u
+    {
+      const uint32_t d = 16u;
+      const mi::MISteerSpec base = make_dense_steer(15u, 0u, d, mi::MI_STEER_GATE_CONST, mi::MI_STEER_FLAG_REPLY_SPAN,
+                                                    0u, 0u, 0u, 0u, 10, 0u, 1024u, 1024u, 0, 9103ull);
+      const std::vector<u8> raw = mi::mi_steer_spec_serialize(base);
+      auto rej = [&](const std::vector<u8> &b) -> bool {
+        mi::MISteerSpec out;
+        std::string err;
+        return !mi::mi_steer_spec_parse(b.data(), b.size(), 32u, d, 8u, out, err);
+      };
+      bool ok = true;
+      // |alpha| > max_abs_w and INT32_MIN alpha
+      { auto b = raw; put_i32(b, 52, 1025); ok &= rej(b); }
+      { auto b = raw; put_i32(b, 52, -1025); ok &= rej(b); }
+      { auto b = raw; put_i32(b, 52, std::numeric_limits<int32_t>::min()); ok &= rej(b); }
+      // max_abs_w * max_abs_u > 2^28 (65536 * 4097 = 2^28 + 65536)
+      { auto b = raw; put_u32(b, 60, 65536u); put_u32(b, 64, 4097u); ok &= rej(b); }
+      // shift == 49 in PROPORTIONAL
+      { auto b = raw; put_u32(b, 28, mi::MI_STEER_GATE_PROPORTIONAL); put_u32(b, 56, 49u); ok &= rej(b); }
+      // DENSE nnz != dim
+      { auto b = raw; put_u32(b, 24, d - 1u); ok &= rej(b); }
+      // Payload u[0] == INT16_MIN (-32768) and u[0] == max_abs_u + 1 (1025)
+      { auto b = raw; put_u32(b, 64, 32767u); put_u32(b, 60, 1u); put_i32(b, 52, 1); put_i16(b, 76, std::numeric_limits<int16_t>::min()); ok &= rej(b); }
+      { auto b = raw; put_i16(b, 76, 1025); ok &= rej(b); }
+      { auto b = raw; put_i16(b, 76, -1025); ok &= rej(b); }
+
+      // Direct cap boundary checks (including exact 65536 * 4096 == 2^28 acceptance)
+      std::string err;
+      ok &= mi::mi_steer_check_caps(32768u, mi::MI_STEER_REPR_DENSE, 32768u, mi::MI_STEER_GATE_PROPORTIONAL, -65536,
+                                    48u, 65536u, 4096u, err);
+      ok &= !mi::mi_steer_check_caps(0u, 0u, 0u, 0u, 0, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(32769u, 0u, 32769u, 0u, 0, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(16u, 0u, 16u, 0u, 0, 0u, 0u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(16u, 0u, 16u, 0u, 0, 0u, 65537u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(16u, 0u, 16u, 0u, 0, 0u, 1u, 0u, err);
+      ok &= !mi::mi_steer_check_caps(16u, 0u, 16u, 0u, 0, 0u, 1u, 32768u, err);
+
+      check_bool("q3_steer_caps_alpha_and_payload_bounds", ok);
+    }
+
+    // (q4) Sparse indices adversarial + truncated/extra bytes + dir/20GB DoS cap
+    {
+      const uint32_t d = 16u;
+      const mi::MISteerSpec ss = make_sparse_steer(15u, 1u, d, mi::MI_STEER_GATE_CONST, mi::MI_STEER_FLAG_REPLY_SPAN,
+                                                   0u, 0u, 0u, 0u, 5, 0u, 1024u, 1024u, 0, {1u, 4u, 9u, 15u},
+                                                   {10, -20, 30, -40});
+      const std::vector<u8> raw = mi::mi_steer_spec_serialize(ss);
+      auto rej = [&](const std::vector<u8> &b) -> bool {
+        mi::MISteerSpec out;
+        std::string err;
+        return !mi::mi_steer_spec_parse(b.data(), b.size(), 32u, d, 8u, out, err);
+      };
+      bool ok = true;
+      // Duplicate index [1, 4, 4, 15]
+      { auto b = raw; put_u32(b, 76 + 8, 4u); ok &= rej(b); }
+      // Unsorted index [1, 9, 4, 15]
+      { auto b = raw; put_u32(b, 76 + 4, 9u); put_u32(b, 76 + 8, 4u); ok &= rej(b); }
+      // OOB index [1, 4, 9, 16]
+      { auto b = raw; put_u32(b, 76 + 12, d); ok &= rej(b); }
+      // Sparse value > max_abs_u and INT16_MIN
+      { auto b = raw; put_i16(b, 76 + 16, 1025); ok &= rej(b); }
+      { auto b = raw; put_i16(b, 76 + 16, std::numeric_limits<int16_t>::min()); ok &= rej(b); }
+      // nnz == 0, nnz == 1025, nnz > dim
+      std::string err;
+      ok &= !mi::mi_steer_check_caps(d, mi::MI_STEER_REPR_SPARSE_INDICES, 0u, 0u, 1, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(2048u, mi::MI_STEER_REPR_SPARSE_INDICES, 1025u, 0u, 1, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(16u, mi::MI_STEER_REPR_SPARSE_INDICES, 17u, 0u, 1, 0u, 1u, 1u, err);
+      // Truncated header, truncated payload, trailing byte
+      { std::vector<u8> b(raw.begin(), raw.begin() + 75); ok &= rej(b); }
+      { std::vector<u8> b(raw.begin(), raw.end() - 1); ok &= rej(b); }
+      { auto b = raw; b.push_back(0); ok &= rej(b); }
+      // Directory & 20GB sparse file DoS cap rejected by mi_steer_spec_read
+      mi::MISteerSpec out_rd;
+      ok &= !mi::mi_steer_spec_read("/tmp", 32u, d, 8u, out_rd, err);
+      std::string dos_path = "/tmp/mi_steer_dos_20gb_" + std::to_string((long)getpid()) + ".steer";
+      const int fd = ::open(dos_path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+      if (fd >= 0) {
+        if (::ftruncate(fd, (off_t)(20ull << 30)) == 0) {
+          ::close(fd);
+          ok &= !mi::mi_steer_spec_read(dos_path, 32u, d, 8u, out_rd, err);
+        } else {
+          ::close(fd);
+          ok = false;
+        }
+        ::unlink(dos_path.c_str());
+      } else {
+        ok = false;
+      }
+
+      check_bool("q4_steer_sparse_indices_size_and_dos_cap", ok);
+    }
+
+    // (q5) Exhaustive causality matrix: (tap_layer vs steer_layer) x (tap_site 0..2) x (write_site 0..1)
+    {
+      bool ok = true;
+      const uint32_t steer_L = 10u;
+      const uint32_t tap_Ls[3] = {9u, 10u, 11u};
+      for (uint32_t tap_L : tap_Ls) {
+        for (uint32_t tap_site = 0; tap_site <= 2; tap_site++) {
+          for (uint32_t ws = 0; ws <= 1; ws++) {
+            const bool expect = (tap_L < steer_L) ||
+                                (tap_L == steer_L && (tap_site == 0u || tap_site == 2u)) ||
+                                (tap_L == steer_L && tap_site == 1u && ws == 1u);
+            if (mi::mi_steer_is_causal_stage(tap_L, tap_site, steer_L, ws) != expect) ok = false;
+          }
+        }
+      }
+      // Invalid tap_site (3, 4, 99) and invalid write_site (2) always non-causal
+      ok &= !mi::mi_steer_is_causal_stage(0u, 3u, 10u, 0u);
+      ok &= !mi::mi_steer_is_causal_stage(0u, 4u, 10u, 1u);
+      ok &= !mi::mi_steer_is_causal_stage(0u, 99u, 10u, 0u);
+      ok &= !mi::mi_steer_is_causal_stage(0u, 0u, 10u, 2u);
+
+      // mi_steer_check_causal with MITapSlot & MITapBasis overloads
+      std::vector<mi::MITapSlot> tap_slots(2);
+      tap_slots[0].active = true;
+      tap_slots[0].basis.layer = 10u;
+      tap_slots[0].basis.site_id = mi::MI_SITE_RESID_MLP_IN;  // site 1
+      tap_slots[0].basis.rows = 4u;
+      tap_slots[1].active = false;
+
+      std::vector<mi::MITapBasis> tap_bases = {tap_slots[0].basis};
+      std::string err;
+      mi::MISteerSpec st = make_dense_steer(10u, mi::MI_STEER_SITE_POST_ATTN, 16u, mi::MI_STEER_GATE_COND_GT,
+                                            mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 10, 0u, 100u, 100u, 0,
+                                            9105ull);
+      // Same layer site 1 (m) -> write_site 0 (O): NON-CAUSAL
+      ok &= !mi::mi_steer_check_causal(st, tap_slots, err);
+      ok &= !mi::mi_steer_check_causal(st, tap_bases, err);
+      // Same layer site 1 (m) -> write_site 1 (D): CAUSAL
+      st.write_site_id = mi::MI_STEER_SITE_POST_FFN;
+      ok &= mi::mi_steer_check_causal(st, tap_slots, err);
+      ok &= mi::mi_steer_check_causal(st, tap_bases, err);
+      // OOB src_row_idx (4 >= 4)
+      st.src_row_idx = 4u;
+      ok &= !mi::mi_steer_check_causal(st, tap_slots, err);
+      ok &= !mi::mi_steer_check_causal(st, tap_bases, err);
+      // Inactive tap slot (1) and OOB tap slot (2)
+      st.src_row_idx = 0u;
+      st.src_tap_slot = 1u;
+      ok &= !mi::mi_steer_check_causal(st, tap_slots, err);
+      ok &= !mi::mi_steer_check_causal(st, tap_bases, err);
+      st.src_tap_slot = 2u;
+      ok &= !mi::mi_steer_check_causal(st, tap_slots, err);
+      // CONST mode is always causal even with empty tap_slots
+      mi::MISteerSpec st_c = make_dense_steer(0u, 0u, 16u, mi::MI_STEER_GATE_CONST, mi::MI_STEER_FLAG_REPLY_SPAN,
+                                              0u, 0u, 0u, 0u, 10, 0u, 100u, 100u, 0, 9106ull);
+      ok &= mi::mi_steer_check_causal(st_c, std::vector<mi::MITapSlot>{}, err);
+
+      check_bool("q5_steer_causality_matrix_exhaustive_18", ok);
+    }
+
+    // (q6) Gate modes CONST, COND_GT, COND_LT: strict boundaries + INT64_MIN/MAX thresholds
+    {
+      const uint32_t T = 8u, r = 2u, e = 6u;
+      const mi::MISteerSpec sp_cr = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_CONST,
+                                                     mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 7, 0u, 100u, 100u,
+                                                     0, 9107ull);
+      const auto w_cr = mi::mi_steer_eval_gates(sp_cr, nullptr, 0u, T, r, e);
+      const mi::MISteerSpec sp_ce = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_CONST, 0u, 0u, 0u, 1u, 4u, -9, 0u,
+                                                     100u, 100u, 0, 9108ull);
+      const auto w_ce = mi::mi_steer_eval_gates(sp_ce, nullptr, 0u, T, r, e);
+
+      const std::vector<int64_t> C_gt = {500, 500, 99, 100, 101, -100, 500, 500};
+      const mi::MISteerSpec sp_gt = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_COND_GT,
+                                                     mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 50, 0u, 100u, 100u,
+                                                     100, 9109ull);
+      const auto w_gt = mi::mi_steer_eval_gates(sp_gt, C_gt.data(), 1u, T, r, e);
+
+      const mi::MISteerSpec sp_lt = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_COND_LT,
+                                                     mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, -40, 0u, 100u, 100u,
+                                                     100, 9110ull);
+      const auto w_lt = mi::mi_steer_eval_gates(sp_lt, C_gt.data(), 1u, T, r, e);
+
+      // INT64_MIN and INT64_MAX thresholds
+      const int64_t i64min = std::numeric_limits<int64_t>::min();
+      const int64_t i64max = std::numeric_limits<int64_t>::max();
+      const std::vector<int64_t> C_ext = {0, 0, i64min, i64min + 1, i64max - 1, i64max, 0, 0};
+      auto sp_ext = sp_gt;
+      sp_ext.alpha = 11;
+      sp_ext.threshold = i64max;
+      const auto w_gt_max = mi::mi_steer_eval_gates(sp_ext, C_ext.data(), 1u, T, r, e);
+      sp_ext.threshold = i64min;
+      const auto w_gt_min = mi::mi_steer_eval_gates(sp_ext, C_ext.data(), 1u, T, r, e);
+      sp_ext.gate_mode = mi::MI_STEER_GATE_COND_LT;
+      sp_ext.threshold = i64min;
+      const auto w_lt_min = mi::mi_steer_eval_gates(sp_ext, C_ext.data(), 1u, T, r, e);
+      sp_ext.threshold = i64max;
+      const auto w_lt_max = mi::mi_steer_eval_gates(sp_ext, C_ext.data(), 1u, T, r, e);
+
+      const bool ok = (w_cr == std::vector<int64_t>{0, 0, 7, 7, 7, 7, 0, 0}) &&
+                      (w_ce == std::vector<int64_t>{0, -9, -9, -9, 0, 0, 0, 0}) &&
+                      (w_gt == std::vector<int64_t>{0, 0, 0, 0, 50, 0, 0, 0}) &&
+                      (w_lt == std::vector<int64_t>{0, 0, -40, 0, 0, -40, 0, 0}) &&
+                      (w_gt_max == std::vector<int64_t>{0, 0, 0, 0, 0, 0, 0, 0}) &&
+                      (w_gt_min == std::vector<int64_t>{0, 0, 0, 11, 11, 11, 0, 0}) &&
+                      (w_lt_min == std::vector<int64_t>{0, 0, 0, 0, 0, 0, 0, 0}) &&
+                      (w_lt_max == std::vector<int64_t>{0, 0, 11, 11, 11, 0, 0, 0});
+      check_bool("q6_steer_gate_const_and_cond_gt_lt_edges", ok);
+    }
+
+    // (q7) COND_SPAN_MAX causal prefix trigger (no backward leakage)
+    {
+      const uint32_t T = 8u, r = 2u, e = 6u;
+      const mi::MISteerSpec sp_sm = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_COND_SPAN_MAX,
+                                                     mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 33, 0u, 100u, 100u,
+                                                     100, 9111ull);
+      const std::vector<int64_t> C1 = {0, 0, 50, 100, 101, -999, 0, 0};
+      const auto w1 = mi::mi_steer_eval_gates(sp_sm, C1.data(), 1u, T, r, e);
+      // Mutate future token t=5 -> w[0..4] must be identically unchanged
+      std::vector<int64_t> C1_mut = C1;
+      C1_mut[5] = 1000000000LL;
+      const auto w1_mut = mi::mi_steer_eval_gates(sp_sm, C1_mut.data(), 1u, T, r, e);
+      // Prompt trigger at t=1 fires all reply tokens [2, 6)
+      const std::vector<int64_t> C2 = {0, 101, 0, 0, 0, 0, 0, 0};
+      const auto w2 = mi::mi_steer_eval_gates(sp_sm, C2.data(), 1u, T, r, e);
+      // Multi-row tap: verify src_row_idx selects the right column
+      std::vector<int64_t> C_2row(T * 2u, 0);
+      C_2row[3u * 2u + 1u] = 101;  // row 1 triggers at t=3
+      auto sp_r1 = sp_sm;
+      sp_r1.src_row_idx = 1u;
+      const auto w_r1 = mi::mi_steer_eval_gates(sp_r1, C_2row.data(), 2u, T, r, e);
+
+      bool prefix_eq = true;
+      for (size_t t = 0; t <= 4; t++) prefix_eq &= (w1[t] == w1_mut[t]);
+      const bool ok = (w1 == std::vector<int64_t>{0, 0, 0, 0, 33, 33, 0, 0}) && prefix_eq &&
+                      (w2 == std::vector<int64_t>{0, 0, 33, 33, 33, 33, 0, 0}) &&
+                      (w_r1 == std::vector<int64_t>{0, 0, 0, 33, 33, 33, 0, 0});
+      check_bool("q7_steer_gate_cond_span_max_causal_prefix", ok);
+    }
+
+    // (q8) PROPORTIONAL symmetric half-away-from-zero rounding (incl. negative ties) + clamp + 128-bit huge C
+    {
+      struct TieCase {
+        __int128 raw;
+        uint32_t shift;
+        int64_t expect;
+      };
+      const TieCase cases[] = {
+          {0, 0, 0},       {7, 0, 7},        {-7, 0, -7},
+          {1, 1, 1},       {-1, 1, -1},      {2, 1, 1},       {-2, 1, -1},
+          {3, 1, 2},       {-3, 1, -2},      {3, 3, 0},       {-3, 3, 0},
+          {4, 3, 1},       {-4, 3, -1},      {12, 3, 2},      {-12, 3, -2},
+          {(__int128)1 << 47, 48, 1},        {-( (__int128)1 << 47 ), 48, -1},
+          {((__int128)1 << 47) - 1, 48, 0},  {-(((__int128)1 << 47) - 1), 48, 0},
+      };
+      bool ok = true;
+      for (const auto &tc : cases) {
+        if (mi::mi_steer_round_half_away_from_zero(tc.raw, tc.shift) != (__int128)tc.expect) ok = false;
+      }
+
+      const uint32_t T = 8u;
+      const mi::MISteerSpec sp_p = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_PROPORTIONAL, 0u, 0u, 0u, 0u, T,
+                                                    1, 1u, 10u, 100u, 0, 9112ull);
+      const std::vector<int64_t> C_p = {-3, -2, -1, 0, 1, 2, 3, 50};
+      const auto w_p = mi::mi_steer_eval_gates(sp_p, C_p.data(), 1u, T, 0u, T);
+      ok &= (w_p == std::vector<int64_t>{-2, -1, -1, 0, 1, 1, 2, 10});
+
+      const mi::MISteerSpec sp_big = make_dense_steer(10u, 0u, 16u, mi::MI_STEER_GATE_PROPORTIONAL, 0u, 0u, 0u, 0u, T,
+                                                      -65536, 10u, 65536u, 4096u, 0, 9113ull);
+      const std::vector<int64_t> C_big = {(int64_t)1 << 48, -((int64_t)1 << 48), 0, 16, -16, 1, -1, 5};
+      const auto w_big = mi::mi_steer_eval_gates(sp_big, C_big.data(), 1u, T, 0u, T);
+      ok &= (w_big == std::vector<int64_t>{-65536, 65536, 0, -1024, 1024, -64, 64, -320});
+
+      check_bool("q8_steer_gate_proportional_ties_and_clamp", ok);
+    }
+
+    // (q9) Benign zero-intervention (CAST guarantee) & SPARSE vs DENSE algebraic equivalence in GoldilocksE
+    {
+      const uint32_t d = 16u, T = 8u, r = 2u, e = 6u;
+      const unsigned lt = 3;
+      Rng rng(9114ull);
+      std::vector<E> zt_msb(lt), ew(d);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = rng.next_E();
+      for (uint32_t j = 0; j < d; j++) ew[j] = rng.next_E();
+
+      const mi::MISteerSpec sp_gt = make_dense_steer(15u, 0u, d, mi::MI_STEER_GATE_COND_GT,
+                                                     mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 50, 0u, 1024u,
+                                                     1024u, 100, 9115ull);
+      const std::vector<int64_t> C_benign = {50, 99, 100, -1000, 0, 100, 50, 99};
+      const auto w_ben = mi::mi_steer_eval_gates(sp_gt, C_benign.data(), 1u, T, r, e);
+      const E de_ben = mi::mi_steer_eval_delta_E(sp_gt, w_ben, zt_msb, ew);
+
+      const std::vector<uint32_t> sp_idx = {1u, 4u, 9u, 15u};
+      const std::vector<int16_t> sp_val = {300, -500, 1024, -1024};
+      const mi::MISteerSpec sp_s = make_sparse_steer(15u, 1u, d, mi::MI_STEER_GATE_CONST, mi::MI_STEER_FLAG_REPLY_SPAN,
+                                                     0u, 0u, 0u, 0u, -25, 0u, 1024u, 1024u, 0, sp_idx, sp_val);
+      mi::MISteerSpec sp_s_dense = sp_s;
+      sp_s_dense.repr_kind = mi::MI_STEER_REPR_DENSE;
+      sp_s_dense.nnz = d;
+      sp_s_dense.indices.clear();
+      sp_s_dense.values.clear();
+      sp_s_dense.u.assign(d, 0);
+      for (size_t i = 0; i < sp_idx.size(); i++) sp_s_dense.u[sp_idx[i]] = sp_val[i];
+      const auto w_sp = mi::mi_steer_eval_gates(sp_s, nullptr, 0u, T, r, e);
+      const E de_sp = mi::mi_steer_eval_delta_E(sp_s, w_sp, zt_msb, ew);
+      const E de_sp_d = mi::mi_steer_eval_delta_E(sp_s_dense, w_sp, zt_msb, ew);
+
+      check_bool("q9_steer_benign_zero_and_sparse_dense_equiv",
+                 (w_ben == std::vector<int64_t>(T, 0)) && blk::is_zero(de_ben) && (de_sp == de_sp_d) &&
+                     !blk::is_zero(de_sp));
+    }
+
+    // (q10) Honest steered residual identity Sxs_steered - Sxs_old - Delta_eval == Sxs_q (single & stacked 2 steers)
+    //       + dump honest vectors for mi_twin_ref.py cross-check
+    {
+      const uint32_t d = 16u, T = 8u, r = 2u, e = 6u;
+      const unsigned lt = 3;
+      Rng rng(9120ull);
+      std::vector<E> zt_msb(lt), ew(d);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = rng.next_E();
+      for (uint32_t j = 0; j < d; j++) ew[j] = rng.next_E();
+
+      std::vector<std::vector<int64_t>> old_mat(T, std::vector<int64_t>(d));
+      std::vector<std::vector<int64_t>> q_mat(T, std::vector<int64_t>(d));
+      for (uint32_t t = 0; t < T; t++) {
+        for (uint32_t j = 0; j < d; j++) {
+          old_mat[t][j] = rng.next_i32_range(-1000, 1000);
+          q_mat[t][j] = rng.next_i32_range(-500, 500);
+        }
+      }
+      const E sxs_old = eval_steer_matrix_E(old_mat, zt_msb, ew);
+      const E sxs_q = eval_steer_matrix_E(q_mat, zt_msb, ew);
+
+      // Build causal tap slot at layer 10 site 0 (a)
+      const mi::MITapBasis tap_b = make_steer_tap_basis(10u, mi::MI_SITE_RESID_ATTN_IN, d, 2u, 1024u, 2047u, 9121ull);
+      const std::vector<int64_t> C_row0 = {10, 20, 99, 100, 150, -50, 200, 0};
+      const std::vector<int64_t> C_row1 = {-3, -2, -1, 0, 1, 2, 3, 50};
+      std::vector<int64_t> tap_C(T * 2u);
+      for (uint32_t t = 0; t < T; t++) {
+        tap_C[t * 2u + 0u] = C_row0[t];
+        tap_C[t * 2u + 1u] = C_row1[t];
+      }
+
+      // Steer 0: DENSE COND_GT at (layer=10, O=0) reading tap 0 row 0
+      const mi::MISteerSpec s0 = make_dense_steer(10u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_COND_GT,
+                                                  mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 45, 0u, 1024u, 1024u,
+                                                  100, 9122ull);
+      // Steer 1: SPARSE PROPORTIONAL at (layer=10, O=0) reading tap 0 row 1 (stacked on same site!)
+      const mi::MISteerSpec s1 = make_sparse_steer(10u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_PROPORTIONAL,
+                                                   0u, 0u, 1u, 0u, T, 3, 1u, 100u, 1024u, 0, {0u, 5u, 11u, 15u},
+                                                   {200, -400, 600, -800});
+
+      mi::MIRequestConfig cfg;
+      cfg.tap_slots_policy = 1;
+      cfg.tap_slots.resize(1);
+      cfg.tap_slots[0].active = true;
+      cfg.tap_slots[0].T = T;
+      cfg.tap_slots[0].t_start = 0;
+      cfg.tap_slots[0].t_end = T;
+      cfg.tap_slots[0].basis = tap_b;
+      cfg.tap_slots[0].C = tap_C;
+      cfg.tap_slots[0].C_digest = mi::mi_compute_tap_coords_digest(tap_C);
+      cfg.steer_slots_policy = 2;
+      cfg.steer_slots.resize(2);
+      cfg.steer_slots[0].active = true;
+      cfg.steer_slots[0].spec = s0;
+      cfg.steer_slots[1].active = true;
+      cfg.steer_slots[1].spec = s1;
+
+      std::string req_h = "steer_q10";
+      const mi::BoundMIRequest bound = mi::bind_mi_request(cfg, req_h);
+
+      const auto w0 = mi::mi_steer_eval_gates(s0, cfg.tap_slots, T, r, e);
+      const auto w1 = mi::mi_steer_eval_gates(s1, cfg.tap_slots, T, r, e);
+      const E de0 = mi::mi_steer_eval_delta_E(s0, w0, zt_msb, ew);
+      const E de1 = mi::mi_steer_eval_delta_E(s1, w1, zt_msb, ew);
+      const E de_site = mi::mi_steer_eval_site_delta_E(bound, 10u, mi::MI_STEER_SITE_POST_ATTN, T, r, e, zt_msb, ew);
+      const E de_other = mi::mi_steer_eval_site_delta_E(bound, 10u, mi::MI_STEER_SITE_POST_FFN, T, r, e, zt_msb, ew);
+
+      std::vector<std::vector<int64_t>> steered0 = old_mat;
+      std::vector<std::vector<int64_t>> steered1 = old_mat;
+      std::vector<std::vector<int64_t>> steered_both = old_mat;
+      for (uint32_t t = 0; t < T; t++) {
+        for (uint32_t j = 0; j < d; j++) {
+          steered0[t][j] = old_mat[t][j] + q_mat[t][j] + w0[t] * (int64_t)s0.u[j];
+          steered1[t][j] = old_mat[t][j] + q_mat[t][j];
+          steered_both[t][j] = steered0[t][j];
+        }
+        for (size_t i = 0; i < s1.indices.size(); i++) {
+          const int64_t dv = w1[t] * (int64_t)s1.values[i];
+          steered1[t][s1.indices[i]] += dv;
+          steered_both[t][s1.indices[i]] += dv;
+        }
+      }
+      const bool ok0 = (eval_steer_matrix_E(steered0, zt_msb, ew) - sxs_old - de0) == sxs_q;
+      const bool ok1 = (eval_steer_matrix_E(steered1, zt_msb, ew) - sxs_old - de1) == sxs_q;
+      const bool ok_both = (de_site == (de0 + de1)) && blk::is_zero(de_other) &&
+                           ((eval_steer_matrix_E(steered_both, zt_msb, ew) - sxs_old - de_site) == sxs_q);
+
+      check_bool("q10_steer_honest_residual_and_stacked_E", ok0 && ok1 && ok_both);
+
+      if (!dump_path.empty()) {
+        SteerTestVector v0;
+        v0.name = "q10_honest_dense_cond_gt";
+        v0.expect_pass = true;
+        v0.dim = d;
+        v0.lt = lt;
+        v0.r = r;
+        v0.e = e;
+        v0.fpls_bytes = mi::mi_steer_spec_serialize(s0);
+        v0.cpp_steer_digest = s0.digest;
+        v0.has_C_row = true;
+        v0.C_row = C_row0;
+        v0.cpp_w = w0;
+        v0.zt_msb = zt_msb;
+        v0.ew = ew;
+        v0.cpp_delta_eval = de0;
+        v0.old_mat = old_mat;
+        v0.q_mat = q_mat;
+        v0.steered_mat = steered0;
+        v0.cpp_ok = ok0;
+        dumped_steer.push_back(std::move(v0));
+
+        SteerTestVector v1;
+        v1.name = "q10_honest_sparse_proportional";
+        v1.expect_pass = true;
+        v1.dim = d;
+        v1.lt = lt;
+        v1.r = r;
+        v1.e = e;
+        v1.fpls_bytes = mi::mi_steer_spec_serialize(s1);
+        v1.cpp_steer_digest = s1.digest;
+        v1.has_C_row = true;
+        v1.C_row = C_row1;
+        v1.cpp_w = w1;
+        v1.zt_msb = zt_msb;
+        v1.ew = ew;
+        v1.cpp_delta_eval = de1;
+        v1.old_mat = old_mat;
+        v1.q_mat = q_mat;
+        v1.steered_mat = steered1;
+        v1.cpp_ok = ok1;
+        dumped_steer.push_back(std::move(v1));
+      }
+    }
+
+    // (q11) Cheating prover caught in GoldilocksE: skip steer, false trigger on benign, 1-entry +1 perturbation
+    {
+      const uint32_t d = 16u, T = 8u, r = 2u, e = 6u;
+      const unsigned lt = 3;
+      Rng rng(9130ull);
+      std::vector<E> zt_msb(lt), ew(d);
+      for (unsigned q = 0; q < lt; q++) zt_msb[q] = rng.next_E();
+      for (uint32_t j = 0; j < d; j++) ew[j] = rng.next_E();
+
+      std::vector<std::vector<int64_t>> old_mat(T, std::vector<int64_t>(d));
+      std::vector<std::vector<int64_t>> q_mat(T, std::vector<int64_t>(d));
+      std::vector<std::vector<int64_t>> unsteered(T, std::vector<int64_t>(d));
+      for (uint32_t t = 0; t < T; t++) {
+        for (uint32_t j = 0; j < d; j++) {
+          old_mat[t][j] = rng.next_i32_range(-1000, 1000);
+          q_mat[t][j] = rng.next_i32_range(-500, 500);
+          unsteered[t][j] = old_mat[t][j] + q_mat[t][j];
+        }
+      }
+      const E sxs_old = eval_steer_matrix_E(old_mat, zt_msb, ew);
+      const E sxs_q = eval_steer_matrix_E(q_mat, zt_msb, ew);
+
+      const mi::MISteerSpec sp = make_dense_steer(15u, mi::MI_STEER_SITE_POST_FFN, d, mi::MI_STEER_GATE_COND_SPAN_MAX,
+                                                  mi::MI_STEER_FLAG_REPLY_SPAN, 0u, 0u, 0u, 0u, 60, 0u, 1024u, 1024u,
+                                                  100, 9131ull);
+      const std::vector<int64_t> C_trig = {0, 0, 50, 100, 101, 0, 0, 0};
+      const std::vector<int64_t> C_ben = {0, 0, 50, 100, 99, 0, 0, 0};
+      const auto w_trig = mi::mi_steer_eval_gates(sp, C_trig.data(), 1u, T, r, e);
+      const auto w_ben = mi::mi_steer_eval_gates(sp, C_ben.data(), 1u, T, r, e);
+      const E de_trig = mi::mi_steer_eval_delta_E(sp, w_trig, zt_msb, ew);
+      const E de_ben = mi::mi_steer_eval_delta_E(sp, w_ben, zt_msb, ew);
+
+      // (a) Skip steer: prover commits unsteered (Delta_prov = 0) when w_trig != 0
+      const bool skip_eq = (eval_steer_matrix_E(unsteered, zt_msb, ew) - sxs_old - de_trig) == sxs_q;
+
+      // (b) False trigger on benign: prover injects Delta on benign prompt where w_ben == 0
+      auto false_trig = unsteered;
+      for (uint32_t j = 0; j < d; j++) false_trig[4][j] += 60 * (int64_t)sp.u[j];
+      const bool false_eq = (eval_steer_matrix_E(false_trig, zt_msb, ew) - sxs_old - de_ben) == sxs_q;
+
+      // (c) Single-entry perturbation: honest steered matrix with Delta[4, 7] += 1
+      auto perturb = unsteered;
+      for (uint32_t t = 0; t < T; t++)
+        for (uint32_t j = 0; j < d; j++) perturb[t][j] += w_trig[t] * (int64_t)sp.u[j];
+      perturb[4][7] += 1;
+      const bool perturb_eq = (eval_steer_matrix_E(perturb, zt_msb, ew) - sxs_old - de_trig) == sxs_q;
+
+      check_bool("q11_steer_cheating_skip_false_perturb_rej", !skip_eq && !false_eq && !perturb_eq);
+
+      if (!dump_path.empty()) {
+        auto push_bad = [&](const char *nm, const std::vector<int64_t> &C_r, const std::vector<int64_t> &w_r,
+                            const E &de_r, const std::vector<std::vector<int64_t>> &st_m, bool eq_v) {
+          SteerTestVector sv;
+          sv.name = nm;
+          sv.expect_pass = false;
+          sv.dim = d;
+          sv.lt = lt;
+          sv.r = r;
+          sv.e = e;
+          sv.fpls_bytes = mi::mi_steer_spec_serialize(sp);
+          sv.cpp_steer_digest = sp.digest;
+          sv.has_C_row = true;
+          sv.C_row = C_r;
+          sv.cpp_w = w_r;
+          sv.zt_msb = zt_msb;
+          sv.ew = ew;
+          sv.cpp_delta_eval = de_r;
+          sv.old_mat = old_mat;
+          sv.q_mat = q_mat;
+          sv.steered_mat = st_m;
+          sv.cpp_ok = eq_v;
+          dumped_steer.push_back(std::move(sv));
+        };
+        push_bad("q11_cheat_skip_steer", C_trig, w_trig, de_trig, unsteered, skip_eq);
+        push_bad("q11_cheat_false_trigger_benign", C_ben, w_ben, de_ben, false_trig, false_eq);
+        push_bad("q11_cheat_single_entry_plus1", C_trig, w_trig, de_trig, perturb, perturb_eq);
+      }
+    }
+
+    // (q12) Binding bytes layout ("FPMISTEER" || u32(W) || W*48B), backward compat, and domain separation
+    {
+      const uint32_t d = 16u, T = 8u;
+      const mi::MITapBasis tap_b = make_steer_tap_basis(10u, 0u, d, 2u, 1024u, 2047u, 9140ull);
+      std::vector<int32_t> wire((size_t)T * d);
+      {
+        Rng wr(9141ull);
+        for (size_t i = 0; i < wire.size(); i++) wire[i] = wr.next_i32_range(-2047, 2047);
+      }
+      const std::vector<int64_t> tap_C = mi::mi_tap_compute_coords(tap_b, wire.data(), T);
+      const mi::MISteerSpec st = make_dense_steer(15u, 1u, d, mi::MI_STEER_GATE_CONST, mi::MI_STEER_FLAG_REPLY_SPAN,
+                                                  0u, 0u, 0u, 0u, 12, 0u, 100u, 100u, 0, 9142ull);
+
+      mi::MIRequestConfig cfg_tap;
+      cfg_tap.tap_slots_policy = 1;
+      cfg_tap.tap_slots.resize(1);
+      cfg_tap.tap_slots[0].active = true;
+      cfg_tap.tap_slots[0].T = T;
+      cfg_tap.tap_slots[0].t_start = 0;
+      cfg_tap.tap_slots[0].t_end = T;
+      cfg_tap.tap_slots[0].basis = tap_b;
+      cfg_tap.tap_slots[0].C = tap_C;
+      cfg_tap.tap_slots[0].C_digest = mi::mi_compute_tap_coords_digest(tap_C);
+      cfg_tap.steer_slots_policy = 0;
+
+      mi::MIRequestConfig cfg_steer;
+      cfg_steer.steer_slots_policy = 2;
+      cfg_steer.steer_slots.resize(2);
+      cfg_steer.steer_slots[0].active = true;
+      cfg_steer.steer_slots[0].spec = st;
+      cfg_steer.steer_slots[1].active = false;
+
+      mi::MIRequestConfig cfg_both = cfg_tap;
+      cfg_both.steer_slots_policy = 2;
+      cfg_both.steer_slots = cfg_steer.steer_slots;
+
+      std::string rt = "steer_dom", rs = "steer_dom", rb = "steer_dom";
+      const auto bt = mi::bind_mi_request(cfg_tap, rt);
+      const auto bs = mi::bind_mi_request(cfg_steer, rs);
+      const auto bb = mi::bind_mi_request(cfg_both, rb);
+
+      const auto &sb = bs.binding_bytes();
+      bool inactive_zero = (sb.size() == 13u + 2u * 48u);
+      for (size_t i = 13u + 48u; inactive_zero && i < sb.size(); i++) {
+        if (sb[i] != 0) inactive_zero = false;
+      }
+      const bool ok = (bt.binding_bytes().size() == 12u + 108u) &&
+                      (sb.size() == 13u + 2u * 48u) &&
+                      (std::memcmp(sb.data(), "FPMISTEER", 9) == 0) &&
+                      inactive_zero &&
+                      (bb.binding_bytes().size() == bt.binding_bytes().size() + sb.size()) &&
+                      (bt.req_digest() != bs.req_digest()) &&
+                      (bt.req_digest() != bb.req_digest()) &&
+                      (bs.req_digest() != bb.req_digest());
+      check_bool("q12_steer_binding_bytes_and_domain_sep", ok);
+    }
+  }
+
   if (!dump_path.empty()) {
-    write_vectors_json(dump_path, dumped, dumped_jspace, dumped_tap);
-    printf("Dumped %zu MI_BANK + %zu MI_JSPACE + %zu MI_LINEAR_TAP test vectors to %s\n",
-           dumped.size(), dumped_jspace.size(), dumped_tap.size(), dump_path.c_str());
+    write_vectors_json(dump_path, dumped, dumped_jspace, dumped_tap, dumped_steer);
+    printf("Dumped %zu MI_BANK + %zu MI_JSPACE + %zu MI_LINEAR_TAP + %zu MI_STEER test vectors to %s\n",
+           dumped.size(), dumped_jspace.size(), dumped_tap.size(), dumped_steer.size(), dump_path.c_str());
   }
 
   printf("mi_soundness_test: %d/%d passed (%d failed)\n", passed, passed + failed, failed);
