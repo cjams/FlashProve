@@ -7,4 +7,5 @@ import MIBank.Completeness
 import MIBank.GoldilocksField
 import MIBank.JSpace
 import MIBank.LinearTap
+import MIBank.LinearSteer
 import MIBank.AxiomAudit

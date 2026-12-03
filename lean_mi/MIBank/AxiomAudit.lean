@@ -7,6 +7,7 @@ import MIBank.Completeness
 import MIBank.GoldilocksField
 import MIBank.JSpace
 import MIBank.LinearTap
+import MIBank.LinearSteer
 
 /-!
 # Axiom Audit & Llama-3-8B Non-Vacuity Witnesses
@@ -585,6 +586,191 @@ example :
       decide⟩)
   exact ⟨by decide, by decide, hsnd.1, hsnd.2⟩
 
+/-! ### Non-Vacuity Examples for `MI_STEER` (`FPLS` Closed-Loop CAST, Benign Zero-Tax & Aeneas Spec) -/
+
+/-- Example 15 (Theorem W1 + W2 — Causality, Benign Zero-Intervention CAST & Triggered Latch):
+    Verifies a Llama-3-8B `config8` closed-loop pair:
+    - Read `residAttnIn` (`a`, site 0) at layer 15 → causally drives `postFfn` (`"D"`, site 1) at layer 15
+      and `postAttn` (`"O"`, site 0) at layer 16 (`isCausal = true`), while rejecting reverse causality
+      (`layer 16 → layer 15` and same-layer `residMlpIn → postAttn` are `false`)!
+    - Benign prompt (`C[t] ≤ 1000` for all tokens): `condSpanMax` and `condGt` yield `w(t) = 0` and
+      `Delta(t, j) = 0` identically (**zero capability tax**).
+    - Triggered prompt (`C[5] = 2000 > 1000`, `alpha = -500`): `condSpanMax` latches `w(t) = -500 ≠ 0`
+      for all active `t ≥ 5`, while earlier tokens `t < 5` remain `0` (strict causal prefix!). -/
+example :
+    isCausal 15 .residAttnIn 15 .postFfn = true ∧
+    isCausal 15 .residAttnIn 16 .postAttn = true ∧
+    isCausal 15 .residMlpIn  15 .postAttn = false ∧
+    isCausal 16 .residAttnIn 15 .postFfn = false ∧
+    isCausal 0  .mlpGateSilu 1  .postAttn = false ∧
+    isCausal 0  .mlpUp       1  .postFfn  = false ∧
+    steerCheckSpec
+      { version := 1, layer := 1, writeSite := .postAttn, dim := 4,
+        reprKind := .sparseIndices, nnz := 8, gateMode := .const,
+        flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
+        alpha := 1, shift := 0, maxAbsW := 10, maxAbsU := 10, threshold := 0 }
+      32 4 4 0 0 .residAttnIn 0 = false ∧
+    (∀ t, t < 256 → ∀ j,
+      steerSlotDelta
+        (steerEvalGate .condSpanMax true (-500) 1000 0 8192 (fun _ => 500) t)
+        (if j = 0 then 100 else 0) = 0) ∧
+    steerEvalGate .condSpanMax true (-500) 1000 0 8192 (fun t => if t = 5 then 2000 else 500) 4 = 0 ∧
+    steerEvalGate .condSpanMax true (-500) 1000 0 8192 (fun t => if t = 5 then 2000 else 500) 5 = -500 ∧
+    steerEvalGate .condSpanMax true (-500) 1000 0 8192 (fun t => if t = 5 then 2000 else 500) 20 = -500 := by
+  have hben := steer_benign_zero_condSpanMax 256 (fun _ => true) (-500) 1000 0 8192
+    (fun _ => 500) (fun j => if j = 0 then 100 else 0) (fun _ _ => by dsimp only; decide)
+  have htrig5 := (steer_triggered_condSpanMax (-500) 1000 0 8192
+    (fun t => if t = 5 then 2000 else 500) 5 ⟨5, Nat.le_refl 5, by decide⟩).1
+  have htrig20 := (steer_triggered_condSpanMax (-500) 1000 0 8192
+    (fun t => if t = 5 then 2000 else 500) 20 ⟨5, by decide, by decide⟩).1
+  exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+         fun t ht j => (hben t ht j).2, by decide, htrig5, htrig20⟩
+
+/-- Example 16 (Theorem W4 — End-to-End Closed-Loop Llama-3-8B `config8` Verifiable CAST):
+    Instantiates `steer_closed_loop_soundness_GoldilocksE` at concrete Llama-3-8B `config8`
+    dimensions (`siteDim = d = 4096, lJ = 12, T = 256, lt = 8, R = 130, W = 4`):
+    - Prover skips steering (`Delta_prov = 0`) when the true activation score triggers
+      `C_true(0, 0) = 32767 * 2047 > 1000000` (`alpha = -4096, u(0) = 1000`).
+    - Total closed-loop cheating triples `(γ, z_tap, z_steer)` passing BOTH `MI_LINEAR_TAP`
+      AND `MI_STEER` are at most `157 * (p^3)^28` out of `(p^3)^29` (`157 * 2^184 < p^3`,
+      >184 bits of closed-loop soundness!). -/
+example :
+    let basis : TapBasisInt 130 4096 := .dense (tapUnitBasis 32767) 32767
+    let wire := tapUnitWire 2047
+    let C_pub : Nat → Nat → Int := fun _ _ => 32767 * 2047
+    let u : Nat → Int := fun j => if j = 0 then 1000 else 0
+    let w_pub : Nat → Int := fun t =>
+      steerEvalGate .condGt true (-4096) 1000000 0 8192 (fun t' => C_pub t' 0) t
+    countClosedLoopPred 8 12 (fun γ z_tap z_steer =>
+      basis.lhsInt 8 wire γ z_tap = tapRhsInt 8 130 C_pub γ z_tap ∧
+      steerDenseEval2DInt 8 4096 (fun _ _ => 0) (vecSplitRight (a := 12) (b := 8) z_steer)
+        (steerEw 12 (vecSplitLeft (a := 12) (b := 8) z_steer)) =
+      steerRank1DenseInt 8 4096 w_pub u (vecSplitRight (a := 12) (b := 8) z_steer)
+        (steerEw 12 (vecSplitLeft (a := 12) (b := 8) z_steer))) ≤
+      157 * (GOLDILOCKS_P ^ 3) ^ 28 ∧
+    157 * 2 ^ 184 < GOLDILOCKS_P ^ 3 := by
+  have hsnd := steer_closed_loop_soundness_GoldilocksE
+    8 12 4096 4096 130 2047 8192 32767 0
+    (by decide)
+    (.dense (tapUnitBasis 32767) 32767)
+    ⟨0, by decide⟩
+    .condGt (fun _ => true) (-4096) 1000000
+    (tapUnitWire 2047) (fun _ _ => 32767 * 2047)
+    (fun j => if j = 0 then 1000 else 0)
+    (fun _ _ => 0)
+    tap_llama3_8b_stacked_L15_params.2.2.1
+    (fun _ j _ => by unfold tapUnitBasis; split <;> decide)
+    (fun _ j _ => by unfold tapUnitWire; split <;> decide)
+    (fun _ _ => by dsimp only; decide)
+    (by decide)
+    (fun j => by dsimp only; split <;> decide)
+    (by decide)
+    (fun _ _ => by dsimp only; decide)
+    ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      dsimp only [TapBasisInt.coordTrue, steerSlotDelta]
+      have hw0 := (steer_triggered_condGt (-4096) 1000000 0 8192
+        (fun t => tapCoordTrueDense 4096 (tapUnitBasis 32767) (tapUnitWire 2047) t 0) 0
+        (by dsimp only; rw [tapCoordTrueDense_unit 4096 (by decide)]; decide)).1
+      rw [hw0]
+      decide⟩
+  exact ⟨hsnd, steer_llama3_8b_config8_params.2.2.2.2.2.2⟩
+
+/-- Example 17 (Aeneas-Ready Pure Executable `steerVerifySlot` Non-Vacuity — Sparse & Dense):
+    Instantiates `steerCheckSpec`, `steerEvalGates`, `steerVerifySlot_complete_sparse`, AND
+    `steerVerifySlot_sound_sparse_GoldilocksE` on a concrete `SPARSE_INDICES` + `COND_SPAN_MAX`
+    steer instance (`dim = 8, lJ = 3, lt = 2, T = 4, nnz = 2, sparseIdx = #[1, 5],
+    sparseVal = #[10, -20]`), confirming the pure verifier executes and catches a skipped steer
+    with cheating count `≤ 5 * (p^3)^4` out of `(p^3)^5`! -/
+example :
+    let p : SteerSpecParams :=
+      { version := 1, layer := 15, writeSite := .postFfn, dim := 8,
+        reprKind := .sparseIndices, nnz := 2, gateMode := .condSpanMax,
+        flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
+        alpha := -100, shift := 0, maxAbsW := 8192, maxAbsU := 32767, threshold := 50 }
+    let C_pub : Array Int := #[10, 80, 20, 10]
+    let sparseIdx : Array Nat := #[1, 5]
+    let sparseVal : Array Int := #[10, -20]
+    steerCheckSpec p 32 8 4 1 15 .residAttnIn 1 = true ∧
+    steerEvalGates p 4 1 4 1 C_pub = #[0, -100, -100, -100] ∧
+    countTuplePred (2 + 3) (fun z : Fin (2 + 3) → GoldilocksE =>
+      let zt := vecSplitRight (a := 3) (b := 2) z
+      let ew := steerEw 3 (vecSplitLeft (a := 3) (b := 2) z)
+      steerVerifySlot p 32 8 2 1 4 1 15 .residAttnIn 1 C_pub #[] sparseIdx sparseVal
+        (steerDenseEval2DInt 2 8 (fun _ _ => 0) zt ew) zt ew = true) ≤
+      5 * (GOLDILOCKS_P ^ 3) ^ 4 := by
+  let p : SteerSpecParams :=
+    { version := 1, layer := 15, writeSite := .postFfn, dim := 8,
+      reprKind := .sparseIndices, nnz := 2, gateMode := .condSpanMax,
+      flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
+      alpha := -100, shift := 0, maxAbsW := 8192, maxAbsU := 32767, threshold := 50 }
+  have hsnd := steerVerifySlot_sound_sparse_GoldilocksE
+    p 32 8 2 3 1 4 1 15 .residAttnIn 1 #[10, 80, 20, 10] #[] #[1, 5] #[10, -20]
+    (fun _ _ => 0)
+    rfl (by decide)
+    (fun _ _ => by dsimp only; decide)
+    (fun hsz hok => ⟨⟨1, by decide⟩, ⟨1, by decide⟩, by
+      dsimp only [steerSlotDelta]
+      have hhit : steerSparseToDense (tapSparseIdxFn #[1, 5] hsz hok)
+          (fun i => (#[10, -20] : Array Int).getD i.val 0) 1 = 10 := by
+        have h := steerSparseToDense_hit (tapSparseIdxFn #[1, 5] hsz hok)
+          (fun i => (#[10, -20] : Array Int).getD i.val 0)
+          (fun i1 i2 heq => by
+            have hval := congrArg Fin.val heq
+            exact Fin.ext ((tapCheckSparseIndices_sound hok).2.2 i1.val i2.val (by omega) (by omega) hval))
+          ⟨0, by decide⟩
+        exact h
+      rw [hhit]
+      decide⟩)
+  exact ⟨by decide, by decide, hsnd⟩
+
+/-- Example 18 (Theorem W4b — Same-Group Shared-`zt` Llama-3-8B `config8` Verifiable CAST):
+    Instantiates `steer_closed_loop_shared_zt_soundness_GoldilocksE` on the exact same-group
+    domain `GoldilocksE × GoldilocksE^8 × GoldilocksE^12` (matching `vf_layers_check.inc`
+    when tap and steer share `ztF` in `G_g`, e.g. L15 `residAttnIn → L15 postFfn`):
+    proves BOTH the tight `137 * (p^3)^20` bound AND the union bound `157 * (p^3)^20`
+    out of `(p^3)^21` total shared-`zt` triples! -/
+example :
+    let basis : TapBasisInt 130 4096 := .dense (tapUnitBasis 32767) 32767
+    let wire := tapUnitWire 2047
+    let C_pub : Nat → Nat → Int := fun _ _ => 32767 * 2047
+    let u : Nat → Int := fun j => if j = 0 then 1000 else 0
+    let w_pub : Nat → Int := fun t =>
+      steerEvalGate .condGt true (-4096) 1000000 0 8192 (fun t' => C_pub t' 0) t
+    countSharedZtPred 8 12 (fun γ zt zj =>
+      basis.lhsInt 8 wire γ zt = tapRhsInt 8 130 C_pub γ zt ∧
+      steerDenseEval2DInt 8 4096 (fun _ _ => 0) zt (steerEw 12 zj) =
+      steerRank1DenseInt 8 4096 w_pub u zt (steerEw 12 zj)) ≤
+      137 * (GOLDILOCKS_P ^ 3) ^ 20 ∧
+    countSharedZtPred 8 12 (fun γ zt zj =>
+      basis.lhsInt 8 wire γ zt = tapRhsInt 8 130 C_pub γ zt ∧
+      steerDenseEval2DInt 8 4096 (fun _ _ => 0) zt (steerEw 12 zj) =
+      steerRank1DenseInt 8 4096 w_pub u zt (steerEw 12 zj)) ≤
+      157 * (GOLDILOCKS_P ^ 3) ^ 20 := by
+  exact steer_closed_loop_shared_zt_soundness_GoldilocksE
+    8 12 4096 4096 130 2047 8192 32767 0
+    (by decide)
+    (.dense (tapUnitBasis 32767) 32767)
+    ⟨0, by decide⟩
+    .condGt (fun _ => true) (-4096) 1000000
+    (tapUnitWire 2047) (fun _ _ => 32767 * 2047)
+    (fun j => if j = 0 then 1000 else 0)
+    (fun _ _ => 0)
+    tap_llama3_8b_stacked_L15_params.2.2.1
+    (fun _ j _ => by unfold tapUnitBasis; split <;> decide)
+    (fun _ j _ => by unfold tapUnitWire; split <;> decide)
+    (fun _ _ => by dsimp only; decide)
+    (by decide)
+    (fun j => by dsimp only; split <;> decide)
+    (by decide)
+    (fun _ _ => by dsimp only; decide)
+    ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
+      dsimp only [TapBasisInt.coordTrue, steerSlotDelta]
+      have hw0 := (steer_triggered_condGt (-4096) 1000000 0 8192
+        (fun t => tapCoordTrueDense 4096 (tapUnitBasis 32767) (tapUnitWire 2047) t 0) 0
+        (by dsimp only; rw [tapCoordTrueDense_unit 4096 (by decide)]; decide)).1
+      rw [hw0]
+      decide⟩
+
 /-! ### Mechanical Axiom Audit (`#print axioms`) on ALL Main Theorems -/
 
 #print axioms MIBank.worst_case_score_bound
@@ -692,5 +878,85 @@ example :
 #print axioms MIBank.tapVerifySlot_sound_sparse_GoldilocksE
 #print axioms MIBank.tapVerifySlot_complete_dense
 #print axioms MIBank.tapVerifySlot_complete_sparse
+#print axioms MIBank.steer_limb_bounds_exact
+#print axioms MIBank.isCausal_iff_stageCausalLt
+#print axioms MIBank.isCausal_unwired_false
+#print axioms MIBank.stageCausalLt_irrefl
+#print axioms MIBank.stageCausalLt_asymm
+#print axioms MIBank.stageCausalLt_trans
+#print axioms MIBank.causalChain_rank_lt
+#print axioms MIBank.no_causal_cycle
+#print axioms MIBank.isCausal_same_layer_matrix
+#print axioms MIBank.isCausal_later_layer_false
+#print axioms MIBank.isCausal_earlier_layer_true
+#print axioms MIBank.steer_slot_delta_abs_le
+#print axioms MIBank.steer_total_delta_abs_le
+#print axioms MIBank.steer_delta_nowrap_iff
+#print axioms MIBank.steer_delta_nowrap_iff_E
+#print axioms MIBank.steer_5limb_nowrap_iff_E
+#print axioms MIBank.steer_residual_diff_nowrap_iff_E
+#print axioms MIBank.steerSymRoundDiv_zero
+#print axioms MIBank.steerSymRoundDiv_neg
+#print axioms MIBank.steerSymRoundDiv_half_pos
+#print axioms MIBank.steerSymRoundDiv_half_neg
+#print axioms MIBank.steerSymRoundDiv_eq_tdiv
+#print axioms MIBank.steerClamp_abs_le
+#print axioms MIBank.steerClamp_zero
+#print axioms MIBank.steerPrefixTriggered_iff
+#print axioms MIBank.steer_gate_abs_le
+#print axioms MIBank.steer_gate_inactive_zero
+#print axioms MIBank.steer_prefixTriggered_causal_prefix
+#print axioms MIBank.steer_condSpanMax_causal_prefix
+#print axioms MIBank.steer_gate_causal_prefix
+#print axioms MIBank.steer_condSpanMax_future_mutation_invariant
+#print axioms MIBank.steer_benign_zero_condGt
+#print axioms MIBank.steer_benign_zero_condSpanMax
+#print axioms MIBank.steer_triggered_condGt
+#print axioms MIBank.steer_triggered_condSpanMax
+#print axioms MIBank.steer_triggered_condLt
+#print axioms MIBank.steer_proportional_zero
+#print axioms MIBank.intToE_steerSparseToDense
+#print axioms MIBank.steerSparseToDense_hit
+#print axioms MIBank.steerSparseToDense_miss
+#print axioms MIBank.steerSparseToDense_abs_le
+#print axioms MIBank.steer_ufeat_sparse_eq_dense
+#print axioms MIBank.steer_rank1_dense_eq_dense2D
+#print axioms MIBank.steer_rank1_sparse_eq_dense2D
+#print axioms MIBank.steer_multislot_sum_eq_dense2D
+#print axioms MIBank.steer_rank1_dense_int_eq_dense2D_int
+#print axioms MIBank.steer_rank1_sparse_int_eq_dense2D_int
+#print axioms MIBank.mle_vecPrepend
+#print axioms MIBank.sumField_eqVec_eq_mle
+#print axioms MIBank.steerDenseEval2D_eq_mle2D
+#print axioms MIBank.steer_residual_check_iff
+#print axioms MIBank.steer_residual_soundness_field
+#print axioms MIBank.steer_residual_soundness_GoldilocksE
+#print axioms MIBank.steer_soundness_skipped_trigger_GoldilocksE
+#print axioms MIBank.steer_soundness_false_benign_steer_GoldilocksE
+#print axioms MIBank.steer_soundness_single_perturb_GoldilocksE
+#print axioms MIBank.steer_residual_honest_completeness_dense
+#print axioms MIBank.steer_residual_honest_completeness_sparse
+#print axioms MIBank.countClosedLoopPred_true
+#print axioms MIBank.countClosedLoopPred_le_of_tap
+#print axioms MIBank.countClosedLoopPred_le_of_steer
+#print axioms MIBank.steer_closed_loop_union_bound
+#print axioms MIBank.steer_closed_loop_soundness_GoldilocksE
+#print axioms MIBank.countSharedZtPred_true
+#print axioms MIBank.sum_allTuples_vecPrepend
+#print axioms MIBank.countSharedZtPred_le_of_tap
+#print axioms MIBank.countSharedZtPred_le_of_steer
+#print axioms MIBank.steer_closed_loop_shared_zt_soundness_GoldilocksE
+#print axioms MIBank.steer_closed_loop_honest_completeness
+#print axioms MIBank.steer_llama3_8b_config8_params
+#print axioms MIBank.steer_70b_class_params
+#print axioms MIBank.steerCheckSpec_sound
+#print axioms MIBank.steerEvalGates_size
+#print axioms MIBank.steerEvalGates_getElem
+#print axioms MIBank.steerEvalDelta_eq_rank1_dense
+#print axioms MIBank.steerEvalDelta_eq_rank1_sparse
+#print axioms MIBank.steerVerifySlot_sound_dense_GoldilocksE
+#print axioms MIBank.steerVerifySlot_sound_sparse_GoldilocksE
+#print axioms MIBank.steerVerifySlot_complete_dense
+#print axioms MIBank.steerVerifySlot_complete_sparse
 
 end MIBank.Audit
