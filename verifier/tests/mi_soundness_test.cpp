@@ -663,7 +663,7 @@ struct SteerTestVector {
   uint32_t dim = 0;
   unsigned lt = 0;
   uint32_t r = 0, e = 0;
-  std::vector<u8> fpls_bytes;
+  std::vector<u8> slst_bytes;
   Digest cpp_steer_digest{};
   bool has_C_row = false;
   std::vector<int64_t> C_row;
@@ -1011,7 +1011,7 @@ static void write_vectors_json(const std::string &path, const std::vector<TestVe
     os << "      \"lt\": " << sv.lt << ",\n";
     os << "      \"r\": " << sv.r << ",\n";
     os << "      \"e\": " << sv.e << ",\n";
-    os << "      \"fpls_hex\": \"" << to_hex(sv.fpls_bytes) << "\",\n";
+    os << "      \"slst_hex\": \"" << to_hex(sv.slst_bytes) << "\",\n";
     os << "      \"cpp_steer_digest_hex\": \"" << mi::mi_digest_hex(sv.cpp_steer_digest) << "\",\n";
     if (sv.has_C_row) {
       os << "      \"C_row\": [";
@@ -2553,7 +2553,7 @@ int main(int argc, char **argv) {
   }
 
   // =========================================================================
-  // (p) MI_LINEAR_TAP soundness, FPLT/FPLC parsing, sparse/dense folding,
+  // (p) MI_TAP soundness, SLTP/SLTC parsing, sparse/dense folding,
   //     site_id checks, INT_MIN/B_max/DoS caps, domain separation & twin vectors
   // =========================================================================
   std::vector<TapTestVector> dumped_tap;
@@ -2600,7 +2600,7 @@ int main(int argc, char **argv) {
       mi::MITapBasis b;
       b.layer = layer;
       b.site_id = site_id;
-      b.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+      b.repr_kind = mi::MI_TAP_REPR_SPARSE;
       b.site_dim = site_dim;
       b.rows = (uint32_t)indices.size();
       b.max_abs_v = 1u;
@@ -2632,9 +2632,9 @@ int main(int argc, char **argv) {
       const std::vector<int64_t> C = mi::mi_tap_compute_coords(basis, wire.data(), T);
 
       std::string err;
-      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(basis);
+      const std::vector<u8> sltp_raw = mi::mi_tap_basis_serialize(basis);
       mi::MITapBasis parsed_b;
-      const bool b_ok = mi::mi_tap_basis_parse(fplt_raw.data(), fplt_raw.size(), 32u, d, parsed_b, err);
+      const bool b_ok = mi::mi_tap_basis_parse(sltp_raw.data(), sltp_raw.size(), 32u, d, parsed_b, err);
 
       std::vector<mi::MITapSlot> slots_in(2);
       slots_in[0].active = true;
@@ -2644,9 +2644,9 @@ int main(int argc, char **argv) {
       slots_in[0].basis = parsed_b;
       slots_in[0].C = C;
       slots_in[0].C_digest = mi::mi_compute_tap_coords_digest(C);
-      const std::vector<u8> fplc_raw = mi::mi_tap_coords_serialize(slots_in);
+      const std::vector<u8> sltc_raw = mi::mi_tap_coords_serialize(slots_in);
       std::vector<mi::MITapCoordsSlot> parsed_c;
-      const bool c_ok = mi::mi_tap_coords_parse(fplc_raw.data(), fplc_raw.size(), 2u, 32u, T, parsed_c, err);
+      const bool c_ok = mi::mi_tap_coords_parse(sltc_raw.data(), sltc_raw.size(), 2u, 32u, T, parsed_c, err);
       std::vector<mi::MITapSlot> attached;
       const bool att_ok = mi::mi_tap_attach_coords({parsed_b}, parsed_c, 2u, T, attached, err);
 
@@ -2696,7 +2696,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    // (p2) Honest SPARSE_INDICES (site=1 m) + algebraic equivalence with dense indicator matrix
+    // (p2) Honest SPARSE (site=1 m) + algebraic equivalence with dense indicator matrix
     {
       const uint32_t d = 32u;
       const unsigned lt = 3;
@@ -2707,9 +2707,9 @@ int main(int argc, char **argv) {
       const std::vector<int64_t> C = mi::mi_tap_compute_coords(sp_basis, wire.data(), T);
 
       std::string err;
-      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(sp_basis);
+      const std::vector<u8> sltp_raw = mi::mi_tap_basis_serialize(sp_basis);
       mi::MITapBasis parsed_b;
-      const bool b_ok = mi::mi_tap_basis_parse(fplt_raw.data(), fplt_raw.size(), 32u, d, parsed_b, err);
+      const bool b_ok = mi::mi_tap_basis_parse(sltp_raw.data(), sltp_raw.size(), 32u, d, parsed_b, err);
 
       std::vector<mi::MITapSlot> slots_in(1);
       slots_in[0].active = true;
@@ -2719,9 +2719,9 @@ int main(int argc, char **argv) {
       slots_in[0].basis = parsed_b;
       slots_in[0].C = C;
       slots_in[0].C_digest = mi::mi_compute_tap_coords_digest(C);
-      const std::vector<u8> fplc_raw = mi::mi_tap_coords_serialize(slots_in);
+      const std::vector<u8> sltc_raw = mi::mi_tap_coords_serialize(slots_in);
       std::vector<mi::MITapCoordsSlot> parsed_c;
-      const bool c_ok = mi::mi_tap_coords_parse(fplc_raw.data(), fplc_raw.size(), 1u, 32u, T, parsed_c, err);
+      const bool c_ok = mi::mi_tap_coords_parse(sltc_raw.data(), sltc_raw.size(), 1u, 32u, T, parsed_c, err);
       std::vector<mi::MITapSlot> attached;
       const bool att_ok = mi::mi_tap_attach_coords({parsed_b}, parsed_c, 1u, T, attached, err);
 
@@ -2757,7 +2757,7 @@ int main(int argc, char **argv) {
         TapTestVector tv;
         tv.name = "p2_tap_sparse_honest";
         tv.expect_pass = true;
-        tv.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+        tv.repr_kind = mi::MI_TAP_REPR_SPARSE;
         tv.site_dim = d;
         tv.lt = lt;
         tv.rows = sp_basis.rows;
@@ -2863,7 +2863,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    // (p4) SPARSE_INDICES adversarial: duplicate, unsorted, out-of-bounds, max_abs_v != 1
+    // (p4) SPARSE adversarial: duplicate, unsorted, out-of-bounds, max_abs_v != 1
     {
       const uint32_t d = 16u;
       const mi::MITapBasis good = make_tap_sparse_basis(15u, 1u, d, {1u, 4u, 9u, 15u}, 2047u);
@@ -2890,7 +2890,7 @@ int main(int argc, char **argv) {
       std::memcpy(oob.data() + idx_off + 12, &d, 4);
       const bool rej_oob = !mi::mi_tap_basis_parse(oob.data(), oob.size(), 32u, d, out_b, err);
 
-      // max_abs_v == 2 (must be 1 for SPARSE_INDICES)
+      // max_abs_v == 2 (must be 1 for SPARSE)
       std::vector<u8> mv2 = raw;
       const uint32_t two = 2u;
       std::memcpy(mv2.data() + 28, &two, 4);
@@ -2915,34 +2915,34 @@ int main(int argc, char **argv) {
                         !info.wired_in_g && info.site_dim == 14336u && info.default_max_abs_wire == 4095u;
       const bool rej_5 = !mi::mi_resolve_site(5u, 4096u, 14336u, true, info, err);
 
-      // Invalid site_id in FPLT binary rejected
+      // Invalid site_id in SLTP binary rejected
       const mi::MITapBasis good = make_tap_dense_basis(10u, 0u, 16u, 2u, 4095u, 2047u, 5005ull);
       std::vector<u8> bad_site = mi::mi_tap_basis_serialize(good);
       const uint32_t s99 = 99u;
       std::memcpy(bad_site.data() + 12, &s99, 4);
       mi::MITapBasis out_b;
-      const bool rej_fplt_site = !mi::mi_tap_basis_parse(bad_site.data(), bad_site.size(), 32u, 16u, out_b, err);
+      const bool rej_sltp_site = !mi::mi_tap_basis_parse(bad_site.data(), bad_site.size(), 32u, 16u, out_b, err);
 
-      check_bool("p5_tap_site_id_resolution_and_reject", ok_a && ok_m && ok_o && ok_s && ok_u && rej_5 && rej_fplt_site);
+      check_bool("p5_tap_site_id_resolution_and_reject", ok_a && ok_m && ok_o && ok_s && ok_u && rej_5 && rej_sltp_site);
     }
 
-    // (p6) Signed INT64_MIN, B_max + 1, -(B_max + 1) in FPLC; INT32_MIN & max_abs_v + 1 in FPLT
+    // (p6) Signed INT64_MIN, B_max + 1, -(B_max + 1) in SLTC; INT32_MIN & max_abs_v + 1 in SLTP
     {
       const uint32_t d = 16u, rows = 2u, T = 8u;
       const mi::MITapBasis b = make_tap_dense_basis(15u, 0u, d, rows, mi::MI_TAP_MAX_ABS_V, 2047u, 5006ull);
-      const std::vector<u8> fplt_raw = mi::mi_tap_basis_serialize(b);
+      const std::vector<u8> sltp_raw = mi::mi_tap_basis_serialize(b);
       mi::MITapBasis out_b;
       std::string err;
 
-      // INT32_MIN in FPLT
-      std::vector<u8> bad_i32 = fplt_raw;
+      // INT32_MIN in SLTP
+      std::vector<u8> bad_i32 = sltp_raw;
       const int32_t i32min = std::numeric_limits<int32_t>::min();
       std::memcpy(bad_i32.data() + 36 + rows + 4 * rows, &i32min, 4);
       const bool rej_i32min = !mi::mi_tap_basis_parse(bad_i32.data(), bad_i32.size(), 32u, d, out_b, err);
 
-      // B_max + 1, -(B_max + 1), INT64_MIN in FPLC
+      // B_max + 1, -(B_max + 1), INT64_MIN in SLTC
       const int64_t b_max = (int64_t)mi::mi_tap_bmax(d, mi::MI_TAP_MAX_ABS_V, 2047u);
-      auto test_fplc_val = [&](int64_t val) -> bool {
+      auto test_sltc_val = [&](int64_t val) -> bool {
         std::vector<mi::MITapSlot> sl(1);
         sl[0].active = true;
         sl[0].T = T;
@@ -2955,9 +2955,9 @@ int main(int argc, char **argv) {
         std::vector<mi::MITapCoordsSlot> out_c;
         return !mi::mi_tap_coords_parse(raw.data(), raw.size(), 1u, 32u, T, out_c, err);
       };
-      const bool rej_pos = test_fplc_val(b_max + 1);
-      const bool rej_neg = test_fplc_val(-(b_max + 1));
-      const bool rej_i64min = test_fplc_val(std::numeric_limits<int64_t>::min());
+      const bool rej_pos = test_sltc_val(b_max + 1);
+      const bool rej_neg = test_sltc_val(-(b_max + 1));
+      const bool rej_i64min = test_sltc_val(std::numeric_limits<int64_t>::min());
 
       check_bool("p6_tap_int_min_and_bmax_plus1_rejected", rej_i32min && rej_pos && rej_neg && rej_i64min);
     }
@@ -3048,7 +3048,7 @@ int main(int argc, char **argv) {
       check_bool("p9_tap_dir_and_20gb_dos_cap_rejected", rej_dir_b && rej_dir_c && rej_20gb_b && rej_20gb_c);
     }
 
-    // (p10) Domain separation (mi_bank vs mi_jspace vs mi_linear_tap vs combined) + gamma domain separation
+    // (p10) Domain separation (mi_bank vs mi_jspace vs mi_tap vs combined) + gamma domain separation
     {
       const uint32_t d = 16u, rows = 4u, T = 8u;
       const unsigned lt = 3;
@@ -3085,8 +3085,8 @@ int main(int argc, char **argv) {
       const mi::BoundMIRequest bc = mi::bind_mi_request(cfg_comb, rc);
 
       const bool lens_ok = (bb.binding_bytes().size() == 56u * 4u) &&
-                           (bt.binding_bytes().size() == 12u + 108u * 2u) &&
-                           (bc.binding_bytes().size() == 56u * 4u + 12u + 108u * 2u);
+                           (bt.binding_bytes().size() == 9u + 108u * 2u) &&
+                           (bc.binding_bytes().size() == 56u * 4u + 9u + 108u * 2u);
       const bool dig_sep = (bb.req_digest() != bt.req_digest()) && (bb.req_digest() != bc.req_digest()) &&
                            (bt.req_digest() != bc.req_digest());
       const E g_tap = mi::mi_derive_tap_gamma(bc.req_digest(), 0u);
@@ -3134,7 +3134,7 @@ int main(int argc, char **argv) {
 
     // (p11) Real packaged .tapbasis files on disk parse cleanly in C++
     {
-      const std::string taps_dir = "/home/cjams/llama3-8b-run/taps";
+      const std::string taps_dir = "/home/cjams/llama3-8b-run/starklens_v1/taps";
       struct ExpectFile {
         const char *name;
         uint32_t layer;
@@ -3148,7 +3148,7 @@ int main(int argc, char **argv) {
           {"tap_L13_srh.tapbasis", 13u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
           {"tap_L15_stacked.tapbasis", 15u, 0u, mi::MI_TAP_REPR_DENSE, 130u},
           {"tap_L20_jpp.tapbasis", 20u, 0u, mi::MI_TAP_REPR_DENSE, 128u},
-          {"tap_L15_sparse_neurons.tapbasis", 15u, 1u, mi::MI_TAP_REPR_SPARSE_INDICES, 32u},
+          {"tap_L15_sparse_neurons.tapbasis", 15u, 1u, mi::MI_TAP_REPR_SPARSE, 32u},
       };
       bool all_ok = true;
       for (const auto &ef : files) {
@@ -3187,7 +3187,7 @@ int main(int argc, char **argv) {
       }
       // Basis with site_dim == dq (2048) round-trips & matches sinfo; basis with site_dim == d (2304) mismatches sinfo.site_dim
       mi::MITapBasis b_dq, b_dq_parsed, b_d, b_d_parsed;
-      b_dq.layer = 0; b_dq.site_id = mi::MI_SITE_ATTN_OUT; b_dq.repr_kind = mi::MI_TAP_REPR_SPARSE_INDICES;
+      b_dq.layer = 0; b_dq.site_id = mi::MI_SITE_ATTN_OUT; b_dq.repr_kind = mi::MI_TAP_REPR_SPARSE;
       b_dq.site_dim = 2048u; b_dq.rows = 2u; b_dq.max_abs_v = 1u; b_dq.max_abs_wire = 2047u;
       b_dq.row_kinds = {mi::MI_TAP_ROW_NEURON, mi::MI_TAP_ROW_NEURON};
       b_dq.row_scales = {1.0f, 1.0f};
@@ -3212,7 +3212,7 @@ int main(int argc, char **argv) {
   }
 
   // =========================================================================
-  // Part 13: MI_STEER (FPLS) adversarial parser, causality matrix, 5 gate modes,
+  // Part 13: MI_STEER (SLST) adversarial parser, causality matrix, 5 gate modes,
   //          GoldilocksE residual delta soundness & Python twin vector cross-check
   // =========================================================================
   std::vector<SteerTestVector> dumped_steer;
@@ -3267,7 +3267,7 @@ int main(int argc, char **argv) {
       s.layer = layer;
       s.write_site_id = write_site_id;
       s.dim = dim;
-      s.repr_kind = mi::MI_STEER_REPR_SPARSE_INDICES;
+      s.repr_kind = mi::MI_STEER_REPR_SPARSE;
       s.nnz = (uint32_t)indices.size();
       s.gate_mode = gate_mode;
       s.flags = flags;
@@ -3318,7 +3318,7 @@ int main(int argc, char **argv) {
       std::memcpy(buf.data() + off, &val, 8);
     };
 
-    // (q1) Honest FPLS round-trip (serialize/parse + write/read) for DENSE and SPARSE_INDICES
+    // (q1) Honest SLST round-trip (serialize/parse + write/read) for DENSE and SPARSE
     {
       const uint32_t d = 16u;
       const mi::MISteerSpec sd = make_dense_steer(15u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_COND_GT,
@@ -3345,10 +3345,10 @@ int main(int argc, char **argv) {
                          mi::mi_steer_spec_read(tmp_path, 32u, d, 8u, rd, err) && rd.digest == sd.digest;
       ::unlink(tmp_path.c_str());
 
-      check_bool("q1_steer_fpls_roundtrip_dense_and_sparse", ok_d && ok_s && ok_io);
+      check_bool("q1_steer_slst_roundtrip_dense_and_sparse", ok_d && ok_s && ok_io);
     }
 
-    // (q2) Malformed FPLS headers rejected
+    // (q2) Malformed SLST headers rejected
     {
       const uint32_t d = 16u, T = 8u;
       const mi::MISteerSpec base = make_dense_steer(15u, mi::MI_STEER_SITE_POST_ATTN, d, mi::MI_STEER_GATE_CONST,
@@ -3461,9 +3461,9 @@ int main(int argc, char **argv) {
       { auto b = raw; put_i16(b, 76 + 16, std::numeric_limits<int16_t>::min()); ok &= rej(b); }
       // nnz == 0, nnz == 1025, nnz > dim
       std::string err;
-      ok &= !mi::mi_steer_check_caps(d, mi::MI_STEER_REPR_SPARSE_INDICES, 0u, 0u, 1, 0u, 1u, 1u, err);
-      ok &= !mi::mi_steer_check_caps(2048u, mi::MI_STEER_REPR_SPARSE_INDICES, 1025u, 0u, 1, 0u, 1u, 1u, err);
-      ok &= !mi::mi_steer_check_caps(16u, mi::MI_STEER_REPR_SPARSE_INDICES, 17u, 0u, 1, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(d, mi::MI_STEER_REPR_SPARSE, 0u, 0u, 1, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(2048u, mi::MI_STEER_REPR_SPARSE, 1025u, 0u, 1, 0u, 1u, 1u, err);
+      ok &= !mi::mi_steer_check_caps(16u, mi::MI_STEER_REPR_SPARSE, 17u, 0u, 1, 0u, 1u, 1u, err);
       // Truncated header, truncated payload, trailing byte
       { std::vector<u8> b(raw.begin(), raw.begin() + 75); ok &= rej(b); }
       { std::vector<u8> b(raw.begin(), raw.end() - 1); ok &= rej(b); }
@@ -3797,7 +3797,7 @@ int main(int argc, char **argv) {
         v0.lt = lt;
         v0.r = r;
         v0.e = e;
-        v0.fpls_bytes = mi::mi_steer_spec_serialize(s0);
+        v0.slst_bytes = mi::mi_steer_spec_serialize(s0);
         v0.cpp_steer_digest = s0.digest;
         v0.has_C_row = true;
         v0.C_row = C_row0;
@@ -3818,7 +3818,7 @@ int main(int argc, char **argv) {
         v1.lt = lt;
         v1.r = r;
         v1.e = e;
-        v1.fpls_bytes = mi::mi_steer_spec_serialize(s1);
+        v1.slst_bytes = mi::mi_steer_spec_serialize(s1);
         v1.cpp_steer_digest = s1.digest;
         v1.has_C_row = true;
         v1.C_row = C_row1;
@@ -3893,7 +3893,7 @@ int main(int argc, char **argv) {
           sv.lt = lt;
           sv.r = r;
           sv.e = e;
-          sv.fpls_bytes = mi::mi_steer_spec_serialize(sp);
+          sv.slst_bytes = mi::mi_steer_spec_serialize(sp);
           sv.cpp_steer_digest = sp.digest;
           sv.has_C_row = true;
           sv.C_row = C_r;
@@ -3913,7 +3913,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    // (q12) Binding bytes layout ("FPMISTEER" || u32(W) || W*48B), backward compat, and domain separation
+    // (q12) Binding bytes layout ("SLSTEER" || u32(W) || W*48B), backward compat, and domain separation
     {
       const uint32_t d = 16u, T = 8u;
       const mi::MITapBasis tap_b = make_steer_tap_basis(10u, 0u, d, 2u, 1024u, 2047u, 9140ull);
@@ -3955,13 +3955,13 @@ int main(int argc, char **argv) {
       const auto bb = mi::bind_mi_request(cfg_both, rb);
 
       const auto &sb = bs.binding_bytes();
-      bool inactive_zero = (sb.size() == 13u + 2u * 48u);
-      for (size_t i = 13u + 48u; inactive_zero && i < sb.size(); i++) {
+      bool inactive_zero = (sb.size() == 11u + 2u * 48u);
+      for (size_t i = 11u + 48u; inactive_zero && i < sb.size(); i++) {
         if (sb[i] != 0) inactive_zero = false;
       }
-      const bool ok = (bt.binding_bytes().size() == 12u + 108u) &&
-                      (sb.size() == 13u + 2u * 48u) &&
-                      (std::memcmp(sb.data(), "FPMISTEER", 9) == 0) &&
+      const bool ok = (bt.binding_bytes().size() == 9u + 108u) &&
+                      (sb.size() == 11u + 2u * 48u) &&
+                      (std::memcmp(sb.data(), "SLSTEER", 7) == 0) &&
                       inactive_zero &&
                       (bb.binding_bytes().size() == bt.binding_bytes().size() + sb.size()) &&
                       (bt.req_digest() != bs.req_digest()) &&
@@ -3984,21 +3984,21 @@ int main(int argc, char **argv) {
       ok &= mi::mi_is_valid_steer_slots(256u);
       ok &= !mi::mi_is_valid_steer_slots(257u);
 
-      // FPLC serialize + parse at 256 slots (valid) and 257 slots (rejected)
+      // SLTC serialize + parse at 256 slots (valid) and 257 slots (rejected)
       std::vector<mi::MITapSlot> slots_256(256u);
-      const std::vector<u8> fplc_256 = mi::mi_tap_coords_serialize(slots_256);
+      const std::vector<u8> sltc_256 = mi::mi_tap_coords_serialize(slots_256);
       std::vector<mi::MITapCoordsSlot> parsed_256;
       std::string err;
-      ok &= mi::mi_tap_coords_parse(fplc_256.data(), fplc_256.size(), 256u, 32u, 8u, parsed_256, err);
+      ok &= mi::mi_tap_coords_parse(sltc_256.data(), sltc_256.size(), 256u, 32u, 8u, parsed_256, err);
       ok &= (parsed_256.size() == 256u);
 
-      std::vector<u8> fplc_257 = fplc_256;
+      std::vector<u8> sltc_257 = sltc_256;
       // Bump n_slots header field from 256 to 257 and append one inactive 76B slot header
-      fplc_257[8] = 1u;
-      fplc_257[9] = 1u;
-      fplc_257.insert(fplc_257.end(), 76u, 0u);
+      sltc_257[8] = 1u;
+      sltc_257[9] = 1u;
+      sltc_257.insert(sltc_257.end(), 76u, 0u);
       std::vector<mi::MITapCoordsSlot> parsed_257;
-      ok &= !mi::mi_tap_coords_parse(fplc_257.data(), fplc_257.size(), 257u, 32u, 8u, parsed_257, err);
+      ok &= !mi::mi_tap_coords_parse(sltc_257.data(), sltc_257.size(), 257u, 32u, 8u, parsed_257, err);
 
       // Binding bytes with 256 tap slots + 256 steer slots
       mi::MIRequestConfig cfg_256;
@@ -4008,7 +4008,7 @@ int main(int argc, char **argv) {
       cfg_256.steer_slots.assign(256u, mi::MISteerSlot{});
       std::string req_256 = "cap_256_test";
       const auto b256 = mi::bind_mi_request(cfg_256, req_256);
-      ok &= (b256.binding_bytes().size() == (12u + 256u * 108u) + (13u + 256u * 48u));
+      ok &= (b256.binding_bytes().size() == (9u + 256u * 108u) + (11u + 256u * 48u));
       ok &= ((uint64_t)mi::MI_STEER_MAX_SLOTS * mi::MI_STEER_MAX_DELTA == (1ull << 36));
       ok &= (2ull * (uint64_t)mi::MI_STEER_MAX_SLOTS * mi::MI_STEER_MAX_DELTA < mi::P);
 
@@ -4018,7 +4018,7 @@ int main(int argc, char **argv) {
 
   if (!dump_path.empty()) {
     write_vectors_json(dump_path, dumped, dumped_jspace, dumped_tap, dumped_steer);
-    printf("Dumped %zu MI_BANK + %zu MI_JSPACE + %zu MI_LINEAR_TAP + %zu MI_STEER test vectors to %s\n",
+    printf("Dumped %zu MI_BANK + %zu MI_JSPACE + %zu MI_TAP + %zu MI_STEER test vectors to %s\n",
            dumped.size(), dumped_jspace.size(), dumped_tap.size(), dumped_steer.size(), dump_path.c_str());
   }
 

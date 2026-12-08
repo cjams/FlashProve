@@ -1250,7 +1250,7 @@ private:
         }
         if (answer.failed != !strcmp(file, "failed")) continue;
         if (!strcmp(file, "jspace") && !is_there(folder, "jspace")) continue; // optional: written only when policy has mi_jspace
-        if (!strcmp(file, "tap") && !is_there(folder, "tap")) continue;       // optional: written only when policy has mi_linear_tap
+        if (!strcmp(file, "tap") && !is_there(folder, "tap")) continue;       // optional: written only when policy has mi_tap
         if (time_ms >= 0 && utimensat(folder, file, both, 0)) {
           good = false;
           break;

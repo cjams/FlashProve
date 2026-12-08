@@ -5,7 +5,7 @@ All constants mirror `/home/cjams/dev/legilimen/FlashProve/prover/mi/plan_rounds
 and `blocks/field/gl64.h` 1-to-1.
 -/
 
-namespace MIBank
+namespace StarkLens
 
 /-- Goldilocks prime `p = 2^64 - 2^32 + 1 = 0xFFFFFFFF00000001` (`blocks/field/gl64.h`). -/
 def GOLDILOCKS_P : Nat := 18446744069414584321
@@ -229,4 +229,4 @@ theorem miFromI64_eq_ofInt (x : Int) : miFromI64 x = Fp.ofInt x := by
         exact Int.emod_eq_of_lt (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hsub_lt)
       rw [hrhs, Int.toNat_natCast]
 
-end MIBank
+end StarkLens

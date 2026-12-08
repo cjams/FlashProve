@@ -310,11 +310,11 @@ inline int Prover::read_inputs() {
              mi::mi_digest_hex(mi_jspace_bases[s].digest).c_str());
     }
   }
-  mi_tap_slots = policy.has("mi_linear_tap") ? (unsigned)policy["mi_linear_tap"] : 0u;
+  mi_tap_slots = policy.has("mi_tap") ? (unsigned)policy["mi_tap"] : 0u;
   mi_tap_corrupt = args.mi_tap_corrupt;
   if (mi_tap_slots == 0) {
     if (!args.mi_tap_paths.empty() || args.mi_tap_corrupt) {
-      printf("policy: MI_LINEAR_TAP CLI flags given, but policy.txt has no mi_linear_tap\n");
+      printf("policy: MI_TAP CLI flags given, but policy.txt has no mi_tap\n");
       return 2;
     }
   } else {
@@ -324,39 +324,39 @@ inline int Prover::read_inputs() {
       return 2;
     }
     if (args.mi_tap_paths.size() > (size_t)mi_tap_slots) {
-      printf("policy: more -mi-tap flags (%zu) than policy mi_linear_tap slots (%u)\n",
+      printf("policy: more -mi-tap flags (%zu) than policy mi_tap slots (%u)\n",
              args.mi_tap_paths.size(), mi_tap_slots);
       return 2;
     }
     mi_cfg.tap_slots_policy = mi_tap_slots;
     mi_cfg.tap_slots.assign(mi_tap_slots, mi::MITapSlot{});
     mi_tap_bases.resize(args.mi_tap_paths.size());
-    printf("# MI_LINEAR_TAP enabled: %u slots across all %d layers (%zu active)%s\n",
+    printf("# MI_TAP enabled: %u slots across all %d layers (%zu active)%s\n",
            mi_tap_slots, Lr, args.mi_tap_paths.size(), mi_tap_corrupt ? " [CORRUPT-TEST]" : "");
     for (size_t s = 0; s < args.mi_tap_paths.size(); s++) {
       std::string perr;
       if (!mi::mi_tap_basis_read(args.mi_tap_paths[s], (uint32_t)Lr, 0u, mi_tap_bases[s], perr)) {
-        printf("policy: invalid MI_LINEAR_TAP basis: %s\n", perr.c_str());
+        printf("policy: invalid MI_TAP basis: %s\n", perr.c_str());
         return 2;
       }
       mi::MITapSiteInfo sinfo;
       const uint32_t model_dq = (uint32_t)((uint64_t)policy["H"] * (uint64_t)policy["dh"]);
       if (!mi::mi_resolve_site(mi_tap_bases[s].site_id, (uint32_t)d, (uint32_t)f, true, sinfo, perr, model_dq)) {
-        printf("policy: invalid MI_LINEAR_TAP site: %s\n", perr.c_str());
+        printf("policy: invalid MI_TAP site: %s\n", perr.c_str());
         return 2;
       }
       if (!sinfo.wired_in_g) {
-        printf("policy: MI_LINEAR_TAP site_id=%u (%s) is not wired at short point zt_g in G_g\n",
+        printf("policy: MI_TAP site_id=%u (%s) is not wired at short point zt_g in G_g\n",
                mi_tap_bases[s].site_id, sinfo.name);
         return 2;
       }
       if (mi_tap_bases[s].site_dim != sinfo.site_dim) {
-        printf("policy: MI_LINEAR_TAP site_dim (%u) != site %s dim (%u)\n",
+        printf("policy: MI_TAP site_dim (%u) != site %s dim (%u)\n",
                mi_tap_bases[s].site_dim, sinfo.name, sinfo.site_dim);
         return 2;
       }
       if (mi_tap_bases[s].max_abs_wire < sinfo.default_max_abs_wire) {
-        printf("policy: MI_LINEAR_TAP max_abs_wire (%u) < circuit wire bound (%u)\n",
+        printf("policy: MI_TAP max_abs_wire (%u) < circuit wire bound (%u)\n",
                mi_tap_bases[s].max_abs_wire, sinfo.default_max_abs_wire);
         return 2;
       }

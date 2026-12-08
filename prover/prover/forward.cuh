@@ -962,7 +962,7 @@ struct ForwardPass {
   // returns a routed tensor (st 10 .. 12) as quantized blocks instead: it is "kept as blocks".
   std::function<void(int st, int l, int e, i8 *w0, i8 *w1, cudaStream_t s)> wplanes;
   std::function<const wb::Blocks *(int st, int l)> wblocks;
-  // Optional MI_LINEAR_TAP / MI_STEER callbacks (null when unused):
+  // Optional MI_TAP / MI_STEER callbacks (null when unused):
   //   on_site_ready(l, lam, site_id, s): called immediately after site 0 (a), 1 (m), or 2 (o) is written.
   //   steer_delta_for(l, write_site_id, s): called immediately before k_epi_residual for write_site 0 ("O") or 1 ("D");
   //     returns device pointer to [d * T] ResidualInt Delta[j * T + t], or nullptr when unsteered / skipped.

@@ -1,6 +1,6 @@
-import MIBank.Constants
-import MIBank.Polynomials
-import MIBank.Booleanity
+import StarkLens.Constants
+import StarkLens.Polynomials
+import StarkLens.Booleanity
 
 /-!
 # Theorem 3: Cross-Link Tie Soundness (`cross_link_tie_soundness`) & Batching Soundness (`batch_soundness`)
@@ -22,7 +22,7 @@ Proves:
    (matching `powers_error(s, 2 + bank_size) = (2 + bank_size - 1) / |E|` in `blocks/numbers/codes.h:290`).
 -/
 
-namespace MIBank
+namespace StarkLens
 
 /-! ### Theorem 3a: Cross-Link Tie Polynomial & Soundness -/
 
@@ -182,4 +182,4 @@ theorem miLinkTotalErrorNum_eq (lt logSlots bankSize : Nat) :
   unfold miLinkTotalErrorNum miBooleanityErrorNum miNv
   omega
 
-end MIBank
+end StarkLens

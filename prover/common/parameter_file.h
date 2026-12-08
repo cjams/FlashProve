@@ -178,7 +178,7 @@ inline std::string parse(const std::string &bytes, Parameters &p) {
   for (size_t i = 1; i < fixed.size(); i++)
     if (!value_line(fixed[i], "policy-name-" + fixed[i])) return why;
   if (!optional_line("lidb") || (p.has("lidb") && !optional_line("nminH"))) return why;
-  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank", "mi_jspace", "mi_linear_tap", "mi_steer"})
+  for (const char *name : {"eg", "smax", "rcl", "gcl", "xl", "mi_layer", "mi_bank", "mi_jspace", "mi_tap", "mi_steer"})
     if (!optional_line(name)) return why;
   if (p.has("mi_layer") && p.has("mi_bank")) return refusal("policy-mi-bank", next, "mi_layer and mi_bank are mutually exclusive");
   // Each of the four public tables' digests takes DW lines: TBLW = 4 DW (prover/common/setting.h).
@@ -323,7 +323,7 @@ inline std::string limit_missed(const Parameters &p) {
       {"mi_layer", 0, (int64_t)v("L") - 1, "policy-mi-layer"},
       {"mi_bank", 1, 16, "policy-mi-bank"},
       {"mi_jspace", 1, 8, "policy-mi-jspace"},
-      {"mi_linear_tap", 1, 256, "policy-mi-linear-tap"},
+      {"mi_tap", 1, 256, "policy-mi-tap"},
       {"mi_steer", 1, 256, "policy-mi-steer"},
       {"MF", 24, 47, "policy-norm-F"},
       {"KF", 17, 32, "policy-norm-F"},

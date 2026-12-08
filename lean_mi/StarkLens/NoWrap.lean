@@ -1,4 +1,4 @@
-import MIBank.Constants
+import StarkLens.Constants
 
 /-!
 # Theorem 1: No-Wrap Exact Integer Extraction (`no_wrap_exact_max` & `no_wrap_exact_mean`)
@@ -14,7 +14,7 @@ EXACT integer threshold inequalities:
 Matches `prover/mi/plan_rounds.h` lines 429–539 and 600–647 1-to-1.
 -/
 
-namespace MIBank
+namespace StarkLens
 
 /-- Sum `f 0 + f 1 + ... + f (n - 1)` over `Int`. -/
 def sumInt (f : Nat → Int) : Nat → Int
@@ -554,4 +554,4 @@ theorem no_wrap_exact_mean_from_activations
     (fun t hrt hte => innerProd_abs_le hd (fun j hj => ha t j hrt hte hj) hv)
     hbits_all hT2 heq_tok_mod heq_mean_mod
 
-end MIBank
+end StarkLens

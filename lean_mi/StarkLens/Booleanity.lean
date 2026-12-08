@@ -1,5 +1,5 @@
-import MIBank.Constants
-import MIBank.Polynomials
+import StarkLens.Constants
+import StarkLens.Polynomials
 
 /-!
 # Theorem 2: Booleanity Zero-Check & ZK PSC Soundness (`booleanity_zero_check_soundness`)
@@ -21,7 +21,7 @@ Proves:
    - Exact combined booleanity PSC numerator `nv + 2 * nv + 2 + 1 = 3 * nv + 3`.
 -/
 
-namespace MIBank
+namespace StarkLens
 
 /-! ### Canonical MSB-first Bijection `(Fin n → Bool) ≃ Fin (2 ^ n)` -/
 
@@ -326,4 +326,4 @@ theorem mi_booleanity_psc_total_soundness {E : Type} [FiniteField E]
       Nat.mul_le_mul_right _ hY
     omega
 
-end MIBank
+end StarkLens

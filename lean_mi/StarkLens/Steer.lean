@@ -1,14 +1,14 @@
-import MIBank.Constants
-import MIBank.NoWrap
-import MIBank.Polynomials
-import MIBank.Booleanity
-import MIBank.CrossLink
-import MIBank.GoldilocksField
-import MIBank.JSpace
-import MIBank.LinearTap
+import StarkLens.Constants
+import StarkLens.NoWrap
+import StarkLens.Polynomials
+import StarkLens.Booleanity
+import StarkLens.CrossLink
+import StarkLens.GoldilocksField
+import StarkLens.JSpace
+import StarkLens.Tap
 
 /-!
-# Formal Verification of `MI_STEER` (`mi_steer <W>`, magic `FPLS`)
+# Formal Verification of `MI_STEER` (`mi_steer <W>`, magic `SLST`)
 
 Proves all four core deliverables for FlashProve's `MI_STEER` verifiable closed-loop
 activation steering protocol in pure Lean 4 core (zero Mathlib, zero `sorry`, zero
@@ -50,7 +50,7 @@ custom `axiom`, zero `native_decide`):
      `≤ (lt + lJ) / p^3` over `(zt, zj) ∈ E^(lt + lJ)`.
 
 4. **Theorem W4 — End-to-End Closed-Loop Read-Modify-Write Composition & Aeneas-Ready Specs:**
-   - Combines `MI_LINEAR_TAP` soundness (`(lt + R - 1) / p^3`) + deterministic gate evaluation
+   - Combines `MI_TAP` soundness (`(lt + R - 1) / p^3`) + deterministic gate evaluation
      (`W2`) + `MI_STEER` residual soundness (`(lt + lJ) / p^3`) for BOTH:
      - **Cross-group** pairs (`tapLayer / Lam ≠ steerLayer / Lam`, independent `(γ, z_tap, z_steer) ∈ E × E^lt × E^(lt + lJ)`):
        cheating fraction `≤ (2*lt + lJ + R - 1) / p^3` (`steer_closed_loop_soundness_GoldilocksE`).
@@ -69,9 +69,9 @@ custom `axiom`, zero `native_decide`):
 ### Verifier Composition Assumptions (Discharged Outside `plan_rounds.h` / `steerVerifySlot`)
 The theorems in this module assume the following runtime checks enforced by `cp_verify.cpp`,
 `vf_layers_check.inc`, `BoundMIRequest::is_bound_in`, and `G_g`:
-- **(a) Non-adaptive commitment & Fiat–Shamir binding:** `"FPLINTAP"` (tap basis + public `C_pub`
-  digests) and `"FPMISTEER"` (steer spec digests + metadata) are absorbed into `requestH` prior to
-  deriving `γ` (`"FPLTGAMMA"`) and `G_g` challenges (`ztF`, `zj` / `ew`).
+- **(a) Non-adaptive commitment & Fiat–Shamir binding:** `"SLTAP"` (tap basis + public `C_pub`
+  digests) and `"SLSTEER"` (steer spec digests + metadata) are absorbed into `requestH` prior to
+  deriving `γ` (`"SLTGAMMA"`) and `G_g` challenges (`ztF`, `zj` / `ew`).
 - **(b) `G_g` sumcheck & balanced base-256 limb range soundness:** `G_g`'s residual lookup/limb
   constraints enforce `|x_steered|, |x_old|, |q| ≤ MI_STEER_5LIMB_BOUND` (hence any adversarial
   injected residual `Delta_prov = x_steered - x_old - q` satisfies
@@ -90,9 +90,9 @@ The theorems in this module assume the following runtime checks enforced by `cp_
   bound over up to `S` tap slots and `W` steer slots scales the error numerator linearly.
 -/
 
-namespace MIBank
+namespace StarkLens
 
-/-! ### `MI_STEER` (`FPLS`) Protocol Constants & Enums -/
+/-! ### `MI_STEER` (`SLST`) Protocol Constants & Enums -/
 
 /-- Maximum number of `MI_STEER` slots (`mi_steer <W>`). -/
 def MI_STEER_MAX_SLOTS : Nat := 256
@@ -100,7 +100,7 @@ def MI_STEER_MAX_SLOTS : Nat := 256
 /-- Maximum hidden dimension `dim ≤ 32768` (covers 70B-class models). -/
 def MI_STEER_MAX_DIM : Nat := 32768
 
-/-- Maximum sparse non-zeros `nnz ≤ 1024` for `SPARSE_INDICES` steer vectors. -/
+/-- Maximum sparse non-zeros `nnz ≤ 1024` for `SPARSE` steer vectors. -/
 def MI_STEER_MAX_SPARSE : Nat := 1024
 
 /-- Maximum gate magnitude `max_abs_w ≤ 65536`. -/
@@ -149,7 +149,7 @@ theorem steer_limb_bounds_exact :
     2 * MI_STEER_RESIDUAL_DIFF_BOUND < GOLDILOCKS_P := by
   decide
 
-/-- Residual write site mirroring `FPLS` `write_site_id` (`0 = post_attn / "O"`, `1 = post_ffn / "D"`). -/
+/-- Residual write site mirroring `SLST` `write_site_id` (`0 = post_attn / "O"`, `1 = post_ffn / "D"`). -/
 inductive SteerWriteSite where
   | postAttn  -- 0: `"O"`, residual addition immediately after attention
   | postFfn   -- 1: `"D"`, residual addition immediately after FFN
@@ -159,17 +159,17 @@ def SteerWriteSite.toNat : SteerWriteSite → Nat
   | .postAttn => 0
   | .postFfn  => 1
 
-/-- Steering vector representation mirroring `FPLS` `repr_kind` (`0 = DENSE`, `1 = SPARSE_INDICES`). -/
+/-- Steering vector representation mirroring `SLST` `repr_kind` (`0 = DENSE`, `1 = SPARSE`). -/
 inductive SteerReprKind where
   | dense
-  | sparseIndices
+  | sparse
   deriving DecidableEq, Repr
 
 def SteerReprKind.toNat : SteerReprKind → Nat
   | .dense         => 0
-  | .sparseIndices => 1
+  | .sparse => 1
 
-/-- Gate mode mirroring `FPLS` `gate_mode` (`0..4`). -/
+/-- Gate mode mirroring `SLST` `gate_mode` (`0..4`). -/
 inductive SteerGateMode where
   | const        -- 0: constant `alpha` on active tokens
   | condGt       -- 1: `alpha` iff `C[t] > threshold`
@@ -185,7 +185,7 @@ def SteerGateMode.toNat : SteerGateMode → Nat
   | .condSpanMax  => 3
   | .proportional => 4
 
-/-- Whether a gate mode reads from a source `MI_LINEAR_TAP` slot (`gate_mode ∈ {1, 2, 3, 4}`). -/
+/-- Whether a gate mode reads from a source `MI_TAP` slot (`gate_mode ∈ {1, 2, 3, 4}`). -/
 def SteerGateMode.usesTap : SteerGateMode → Bool
   | .const        => false
   | .condGt       => true
@@ -569,7 +569,7 @@ theorem steerPrefixTriggered_iff (C : Nat → Int) (threshold : Int) :
       · subst heq; exact Or.inr hgt
       · exact Or.inl ⟨t', by omega, hgt⟩
 
-/-- Exact active-token predicate matching `FPLS` (`flags & 1` → reply span `[reqR, reqE)`,
+/-- Exact active-token predicate matching `SLST` (`flags & 1` → reply span `[reqR, reqE)`,
     else explicit span `[tStart, tEnd)`). -/
 def steerTokenActive (replySpan : Bool) (reqR reqE tStart tEnd t : Nat) : Bool :=
   if replySpan then
@@ -756,12 +756,12 @@ theorem steer_proportional_zero (active : Bool) (alpha threshold : Int)
 
 /-! ### Theorem W3 — Dense/Sparse Algebraic Equivalence & `GoldilocksE` Schwartz–Zippel Soundness -/
 
-/-- Exact integer dense expansion of a `SPARSE_INDICES` steer vector `(idx, val)`:
+/-- Exact integer dense expansion of a `SPARSE` steer vector `(idx, val)`:
     `u_dense(j) = ∑_{i < nnz, (idx i).val = j} val i`. -/
 def steerSparseToDense {nnz d : Nat} (idx : Fin nnz → Fin d) (val : Fin nnz → Int) (j : Nat) : Int :=
   sumInt (fun i => if hi : i < nnz then (if (idx ⟨i, hi⟩).val = j then val ⟨i, hi⟩ else 0) else 0) nnz
 
-/-- Generic field dense expansion of a `SPARSE_INDICES` steer vector `(idx, val)`. -/
+/-- Generic field dense expansion of a `SPARSE` steer vector `(idx, val)`. -/
 def steerSparseToDenseField {F : Type} [Field F] {nnz d : Nat}
     (idx : Fin nnz → Fin d) (val : Fin nnz → F) (j : Nat) : F :=
   sumField (fun i => if hi : i < nnz then (if (idx ⟨i, hi⟩).val = j then val ⟨i, hi⟩ else 0) else 0) nnz
@@ -1736,7 +1736,7 @@ theorem countClosedLoopPred_true {E : Type} [FiniteField E] (lt lJ : Nat) :
     _   = (fieldCard E) ^ (1 + (lt + (lt + lJ))) := (Nat.pow_add _ _ _).symm
     _   = (fieldCard E) ^ (2 * lt + lJ + 1) := congrArg ((fieldCard E) ^ ·) hexp
 
-/-- Projection bound onto the `MI_LINEAR_TAP` challenge space `(γ, z_tap)`:
+/-- Projection bound onto the `MI_TAP` challenge space `(γ, z_tap)`:
     if `p γ zt zs → p_tap γ zt`, then `countClosedLoopPred lt lJ p ≤ countPairPredGammaFirst lt p_tap * |E|^(lt + lJ)`. -/
 theorem countClosedLoopPred_le_of_tap {E : Type} [FiniteField E] (lt lJ : Nat)
     (p : E → (Fin lt → E) → (Fin (lt + lJ) → E) → Prop)
@@ -1881,7 +1881,7 @@ private theorem steer_pow_combine (lt lJ c : Nat) :
 
 /-- **Theorem W4a (`steer_closed_loop_soundness_GoldilocksE`) — Closed-Loop Verifiable CAST Soundness**:
     End-to-end Read-Modify-Write composition over FlashProve's concrete `GoldilocksE` (`|E| = p^3`):
-    - **Read (`MI_LINEAR_TAP`, `LinearTap.lean`):** Unified `DENSE` or `SPARSE_INDICES` tap with `R` rows,
+    - **Read (`MI_TAP`, `Tap.lean`):** Unified `DENSE` or `SPARSE` tap with `R` rows,
       proving `C_pub` against true model wire activations `wire` over `(γ, z_tap) ∈ E × E^lt`.
     - **Compute (Theorem W2):** Deterministic gate evaluation `w(t) = steerEvalGate(..., C[·, srcRow])`
       across ALL 5 modes (`const`, `condGt`, `condLt`, `condSpanMax`, `proportional`).
@@ -2041,9 +2041,9 @@ theorem steer_closed_loop_soundness_GoldilocksE
 
 /-! #### Theorem W4b — Same-Group Shared-`zt` Closed-Loop Composition (`E × E^lt × E^lJ`)
 
-When the source `MI_LINEAR_TAP` slot and the target `MI_STEER` slot live in the SAME layer group
+When the source `MI_TAP` slot and the target `MI_STEER` slot live in the SAME layer group
 `G_g` (`tapLayer / Lam = steerLayer / Lam`, such as Llama-3-8B `config8` L15 `residAttnIn → postFfn`),
-`vf_layers_check.inc` evaluates BOTH `MI_LINEAR_TAP` and `LINE("O"/"D")` at the SAME time challenge
+`vf_layers_check.inc` evaluates BOTH `MI_TAP` and `LINE("O"/"D")` at the SAME time challenge
 `ztF ∈ E^lt`, together with `γ ∈ E` and `zj ∈ E^lJ` — total domain `E × E^lt × E^lJ` of size
 `|E|^(lt + lJ + 1)`. Because the tap-vs-steer dichotomy is deterministic on `C_pub = C_true`, the
 exact cheating count is at most `max(lt + R - 1, lt + lJ) * (p^3)^(lt + lJ) ≤ (2*lt + lJ + R - 1) * (p^3)^(lt + lJ)`!
@@ -2151,7 +2151,7 @@ theorem sum_allTuples_vecPrepend {E : Type} [FiniteField E] :
     rw [hlhs, hrhs]
     exact sum_allTuples_vecPrepend k lt g
 
-/-- Projection bound for same-group shared-`zt` domain onto the `MI_LINEAR_TAP` check. -/
+/-- Projection bound for same-group shared-`zt` domain onto the `MI_TAP` check. -/
 theorem countSharedZtPred_le_of_tap {E : Type} [FiniteField E] (lt lJ : Nat)
     (p : E → (Fin lt → E) → (Fin lJ → E) → Prop)
     [∀ γ zt, DecidablePred (p γ zt)]
@@ -2407,7 +2407,7 @@ theorem steer_closed_loop_shared_zt_soundness_GoldilocksE
 
 /-- **Closed-Loop Honest Completeness (`steer_closed_loop_honest_completeness`)**:
     When the prover honestly computes `C_pub = C_true`, evaluates `w_true`, and injects
-    `Delta_true(t, j) = w_true(t) * u(j)`, BOTH the `MI_LINEAR_TAP` check AND the `MI_STEER`
+    `Delta_true(t, j) = w_true(t) * u(j)`, BOTH the `MI_TAP` check AND the `MI_STEER`
     residual check pass identically for ALL `(γ, z_tap, z_steer)`! -/
 theorem steer_closed_loop_honest_completeness
     (lt lJ siteDim d R maxAbsWire maxAbsW maxAbsU shift : Nat)
@@ -2522,11 +2522,11 @@ theorem steer_70b_class_256_slots_params :
 /-! ### Aeneas-Ready Pure Functional Verifier Specs & Refinement Theorems
 
 Pure total definitions (`steerCheckSpec`, `steerEvalGates`, `steerEvalDelta`, `steerVerifySlot`)
-mirroring the locked `FPLS` binary spec and `prover/mi/plan_rounds.h` 1-to-1, with machine-checked
+mirroring the locked `SLST` binary spec and `prover/mi/plan_rounds.h` 1-to-1, with machine-checked
 refinement, soundness, and completeness theorems over concrete `GoldilocksE`.
 -/
 
-/-- Pure `FPLS` header parameter bundle mirroring the locked 76-byte header. -/
+/-- Pure `SLST` header parameter bundle mirroring the locked 76-byte header. -/
 structure SteerSpecParams where
   version : Nat
   layer : Nat
@@ -2548,7 +2548,7 @@ structure SteerSpecParams where
   deriving DecidableEq, Repr
 
 /-- **Aeneas Spec 1 (`steerCheckSpec`)**:
-    Pure header & causality validator mirroring every locked `FPLS` check in `plan_rounds.h`! -/
+    Pure header & causality validator mirroring every locked `SLST` check in `plan_rounds.h`! -/
 def steerCheckSpec (p : SteerSpecParams) (numLayers modelDim seqLen : Nat)
     (activeTaps srcTapLayer : Nat) (srcTapSite : TapSiteId) (srcTapRows : Nat) : Bool :=
   decide (p.version = 1) &&
@@ -2556,7 +2556,7 @@ def steerCheckSpec (p : SteerSpecParams) (numLayers modelDim seqLen : Nat)
   decide (1 ≤ p.dim) && decide (p.dim ≤ MI_STEER_MAX_DIM) && decide (p.dim = modelDim) &&
   (match p.reprKind with
    | .dense         => decide (p.nnz = p.dim)
-   | .sparseIndices => decide (1 ≤ p.nnz) && decide (p.nnz ≤ MI_STEER_MAX_SPARSE) && decide (p.nnz ≤ p.dim)) &&
+   | .sparse => decide (1 ≤ p.nnz) && decide (p.nnz ≤ MI_STEER_MAX_SPARSE) && decide (p.nnz ≤ p.dim)) &&
   decide (p.flags ≤ MI_STEER_FLAG_REPLY_SPAN) &&
   (if p.flags == MI_STEER_FLAG_REPLY_SPAN then
      decide (p.tStart = 0) && decide (p.tEnd = 0)
@@ -2589,7 +2589,7 @@ theorem steerCheckSpec_sound {p : SteerSpecParams}
     1 ≤ p.maxAbsU ∧ p.maxAbsU ≤ MI_STEER_MAX_ABS_U ∧
     p.maxAbsW * p.maxAbsU ≤ MI_STEER_MAX_DELTA ∧
     (-(p.maxAbsW : Int) ≤ p.alpha ∧ p.alpha ≤ (p.maxAbsW : Int)) ∧
-    (p.reprKind = .sparseIndices → 1 ≤ p.nnz ∧ p.nnz ≤ MI_STEER_MAX_SPARSE ∧ p.nnz ≤ p.dim) ∧
+    (p.reprKind = .sparse → 1 ≤ p.nnz ∧ p.nnz ≤ MI_STEER_MAX_SPARSE ∧ p.nnz ≤ p.dim) ∧
     (p.gateMode.usesTap = true →
       p.srcTapSlot < activeTaps ∧ p.srcRowIdx < srcTapRows ∧
       isCausal srcTapLayer srcTapSite p.layer p.writeSite = true) := by
@@ -2733,7 +2733,7 @@ theorem steerEvalGates_getElem (p : SteerSpecParams) (seqLen reqR reqE tapRows :
 
 /-- **Aeneas Spec 3 (`steerEvalDelta`)**:
     Pure `GoldilocksE` rank-1 delta evaluation `W_time(zt) * U_feat(ew)` over finite arrays
-    for BOTH `DENSE` and `SPARSE_INDICES` steer vectors! -/
+    for BOTH `DENSE` and `SPARSE` steer vectors! -/
 def steerEvalDelta (p : SteerSpecParams) (lt : Nat)
     (w : Array Int) (uDense : Array Int)
     (sparseIdx : Array Nat) (sparseVal : Array Int)
@@ -2743,7 +2743,7 @@ def steerEvalDelta (p : SteerSpecParams) (lt : Nat)
     match p.reprKind with
     | .dense =>
       sumField (fun j => ew j * intToE (uDense.getD j 0)) p.dim
-    | .sparseIndices =>
+    | .sparse =>
       sumField (fun i => ew (sparseIdx.getD i 0) * intToE (sparseVal.getD i 0)) p.nnz
   wTime * uFeat
 
@@ -2757,10 +2757,10 @@ theorem steerEvalDelta_eq_rank1_dense (p : SteerSpecParams) (lt : Nat)
   unfold steerEvalDelta steerRank1DenseInt steerWTime steerUFeatDense
   rw [hrepr]
 
-/-- Exact refinement of `steerEvalDelta` on `SPARSE_INDICES` slots. -/
+/-- Exact refinement of `steerEvalDelta` on `SPARSE` slots. -/
 theorem steerEvalDelta_eq_rank1_sparse (p : SteerSpecParams) (lt : Nat)
     (w uDense : Array Int) (sparseIdx : Array Nat) (sparseVal : Array Int)
-    (hrepr : p.reprKind = .sparseIndices)
+    (hrepr : p.reprKind = .sparse)
     (hidx_sz : sparseIdx.size = p.nnz)
     (hidx_ok : tapCheckSparseIndices p.dim sparseIdx = true)
     (zt : Fin lt → GoldilocksE) (ew : Nat → GoldilocksE) :
@@ -2779,7 +2779,7 @@ theorem steerEvalDelta_eq_rank1_sparse (p : SteerSpecParams) (lt : Nat)
 
 /-- **Aeneas Spec 4 (`steerVerifySlot`)**:
     Pure end-to-end single-slot `MI_STEER` verifier combining:
-    1. `steerCheckSpec` (all 76-byte `FPLS` header checks + strict causality)
+    1. `steerCheckSpec` (all 76-byte `SLST` header checks + strict causality)
     2. Payload validation (`uDense` range check OR `sparseIdx` strictly-increasing `< dim` + `sparseVal` range check)
     3. Deterministic gate computation `steerEvalGates`
     4. Exact rank-1 multilinear residual check `deltaClaimAtZ == steerEvalDelta ...`. -/
@@ -2797,7 +2797,7 @@ def steerVerifySlot (p : SteerSpecParams)
       match p.reprKind with
       | .dense =>
         (uDense.size == p.dim) && tapCheckCoordsRange p.maxAbsU uDense
-      | .sparseIndices =>
+      | .sparse =>
         (sparseIdx.size == p.nnz) && (sparseVal.size == p.nnz) &&
         tapCheckSparseIndices p.dim sparseIdx && tapCheckCoordsRange p.maxAbsU sparseVal
     if !payloadOk then false
@@ -2956,14 +2956,14 @@ theorem steerVerifySlot_sound_dense_GoldilocksE
     exact Nat.zero_le _
 
 /-- **End-to-End Aeneas Refinement Soundness (`steerVerifySlot_sound_sparse_GoldilocksE`)**:
-    Same exact soundness guarantee for `SPARSE_INDICES` steer slots! -/
+    Same exact soundness guarantee for `SPARSE` steer slots! -/
 theorem steerVerifySlot_sound_sparse_GoldilocksE
     (p : SteerSpecParams)
     (numLayers modelDim lt lJ reqR reqE activeTaps srcTapLayer : Nat)
     (srcTapSite : TapSiteId) (srcTapRows : Nat)
     (C_pub uDense : Array Int) (sparseIdx : Array Nat) (sparseVal : Array Int)
     (Delta_prov : Nat → Nat → Int)
-    (hrepr : p.reprKind = .sparseIndices)
+    (hrepr : p.reprKind = .sparse)
     (hd : p.dim ≤ 2 ^ lJ)
     (hprov : ∀ (t : Fin (2 ^ lt)) (j : Fin p.dim),
       -(MI_STEER_RESIDUAL_DIFF_BOUND : Int) ≤ Delta_prov t.val j.val ∧
@@ -3156,14 +3156,14 @@ theorem steerVerifySlot_complete_dense
   rw [hget, steerEvalGates_getElem p (2 ^ lt) reqR reqE srcTapRows C_pub (boolVecToFin x).val (boolVecToFin x).isLt]
 
 /-- **End-to-End Aeneas Refinement Completeness (`steerVerifySlot_complete_sparse`)**:
-    For an honest `SPARSE_INDICES` steer slot, `steerVerifySlot` returns `true` for ALL `(zt, ew)`. -/
+    For an honest `SPARSE` steer slot, `steerVerifySlot` returns `true` for ALL `(zt, ew)`. -/
 theorem steerVerifySlot_complete_sparse
     (p : SteerSpecParams)
     (numLayers modelDim lt reqR reqE activeTaps srcTapLayer : Nat)
     (srcTapSite : TapSiteId) (srcTapRows : Nat)
     (C_pub uDense : Array Int) (sparseIdx : Array Nat) (sparseVal : Array Int)
     (hspec : steerCheckSpec p numLayers modelDim (2 ^ lt) activeTaps srcTapLayer srcTapSite srcTapRows = true)
-    (hrepr : p.reprKind = .sparseIndices)
+    (hrepr : p.reprKind = .sparse)
     (hcsz : p.gateMode.usesTap = true → C_pub.size = 2 ^ lt * srcTapRows)
     (hisz : sparseIdx.size = p.nnz)
     (hvsz : sparseVal.size = p.nnz)
@@ -3202,4 +3202,4 @@ theorem steerVerifySlot_complete_sparse
     simp [Array.getD, ht]
   rw [hget, steerEvalGates_getElem p (2 ^ lt) reqR reqE srcTapRows C_pub (boolVecToFin x).val (boolVecToFin x).isLt]
 
-end MIBank
+end StarkLens

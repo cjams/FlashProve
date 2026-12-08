@@ -152,7 +152,7 @@ inline const ResidualInt *Prover::mi_build_steer_delta_dev(Slot &s, int layer, u
 
 // Pre-passes the wave through groups 0 .. max_active_g using the real weight_stream so every
 // request in the wave has exact integer MI_BANK scores s_t = <a_t^(ell), v> and/or MI_JSPACE
-// coordinates C = a^(ell) V_tilde^T and/or MI_LINEAR_TAP coordinates ready before
+// coordinates C = a^(ell) V_tilde^T and/or MI_TAP coordinates ready before
 // chain_begin_request() / Link 0 (MI_BANK). When MI_STEER is active, tap coordinates are
 // computed on the fly right after each site (a/o/m) and causal steer deltas are applied inside
 // ForwardPass::forward(0) so downstream taps and scores observe the exact steered trajectory.
@@ -366,8 +366,8 @@ inline void Prover::mi_prepare_jspace_request(Slot &s) {
   s.mi_jspace_bytes = mi::mi_jspace_coords_serialize(s.mi_jspace_slots);
 }
 
-// Finalizes per-request MI_LINEAR_TAP slots, applies optional -mi-tap-corrupt test shift,
-// computes C_digest for each active slot, and serializes FPLC bytes before chain_begin_request().
+// Finalizes per-request MI_TAP slots, applies optional -mi-tap-corrupt test shift,
+// computes C_digest for each active slot, and serializes SLTC bytes before chain_begin_request().
 inline void Prover::mi_prepare_tap_request(Slot &s) {
   s.mi_tap_slots.assign(mi_tap_slots, mi::MITapSlot{});
   const u64 r = s.tokens[(size_t)NT];
@@ -385,11 +385,11 @@ inline void Prover::mi_prepare_tap_request(Slot &s) {
       const uint64_t B_max = mi::mi_tap_bmax(ts.basis.site_dim, ts.basis.max_abs_v, ts.basis.max_abs_wire);
       const int64_t delta = (ts.C[pos] < (int64_t)B_max) ? 1 : -1;
       ts.C[pos] += delta;
-      printf("# MI_LINEAR_TAP [CORRUPT]: slot=%u layer=%u site=%u shifted C[r=%llu, 0] by %+lld\n",
+      printf("# MI_TAP [CORRUPT]: slot=%u layer=%u site=%u shifted C[r=%llu, 0] by %+lld\n",
              idx, ts.basis.layer, ts.basis.site_id, (unsigned long long)r, (long long)delta);
     }
     ts.C_digest = mi::mi_compute_tap_coords_digest(ts.C);
-    printf("# MI_LINEAR_TAP slot=%u (layer=%u, site=%u, repr=%u, dim=%u, rows=%u, T=%u): basis=%s coords=%s\n",
+    printf("# MI_TAP slot=%u (layer=%u, site=%u, repr=%u, dim=%u, rows=%u, T=%u): basis=%s coords=%s\n",
            idx, ts.basis.layer, ts.basis.site_id, ts.basis.repr_kind, ts.basis.site_dim, ts.basis.rows, ts.T,
            mi::mi_digest_hex(ts.basis.digest).c_str(), mi::mi_digest_hex(ts.C_digest).c_str());
   }

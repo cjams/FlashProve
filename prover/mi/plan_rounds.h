@@ -23,19 +23,19 @@
 //        canonical FPJS/FPJC digests, derives Fiat-Shamir gamma_s in E per slot from finalized
 //        requestH digest, and appends J fixed linear-claim slots to every layer group G_g (0 extra
 //        bytes and 0 foreign array terms in G_g's proof).
-//   4. Model-agnostic unified linear tap (`mi_linear_tap <S>` in policy.txt, S in 1..256):
+//   4. Model-agnostic unified linear tap (`mi_tap <S>` in policy.txt, S in 1..256):
 //        Composable with any of the above or standalone. Supports DENSE (stacked probes + J++ SVD +
-//        custom linear projections) and SPARSE_INDICES (Goodfire-style sparse neuron taps) across
+//        custom linear projections) and SPARSE (Goodfire-style sparse neuron taps) across
 //        logical activation sites (0: a in UD|z, 1: m in UD|z, 2: o in Uq|z; 3/4: s/u reserved for
-//        future short-table MLP sites). Commits canonical FPLT/FPLC digests into requestH via
-//        "FPLINTAP" || u32(S) || S * 108B, derives gamma_s via "FPLTGAMMA", and appends S fixed
+//        future short-table MLP sites). Commits canonical SLTP/SLTC digests into requestH via
+//        "SLTAP" || u32(S) || S * 108B, derives gamma_s via "SLTGAMMA", and appends S fixed
 //        linear-claim slots to every layer group G_g (0 extra bytes and 0 foreign array terms).
 //   5. Verifiable closed-loop activation steering (`mi_steer <W>` in policy.txt, W in 1..256,
 //        requires `non_zk 1`):
-//        Supports DENSE and SPARSE_INDICES rank-1 residual writes at post_attn ("O", write_site 0)
+//        Supports DENSE and SPARSE rank-1 residual writes at post_attn ("O", write_site 0)
 //        and post_ffn ("D", write_site 1), gated by CONST, COND_GT, COND_LT, COND_SPAN_MAX, or
-//        PROPORTIONAL functions of strictly causal MI_LINEAR_TAP coordinates. Commits canonical
-//        FPLS digests into requestH via "FPMISTEER" || u32(W) || W * 48B and subtracts the exact
+//        PROPORTIONAL functions of strictly causal MI_TAP coordinates. Commits canonical
+//        SLST digests into requestH via "SLSTEER" || u32(W) || W * 48B and subtracts the exact
 //        public rank-1 evaluation W_time(zt) * U_feat(ew) from SQ in G_g's LINE("O"/"D") check.
 #pragma once
 
@@ -117,11 +117,11 @@ static constexpr uint64_t MI_JSPACE_MAX_FPJC_BYTES =
 // Domain-separated BLAKE2b hash indices under blk::Domain::STATEMENT (all < 2^63):
 static constexpr u64 MI_JSPACE_BASIS_HASH_IDX = 0x46504a530001ull;   // "FPJS\0\1"
 static constexpr u64 MI_JSPACE_COORDS_HASH_IDX = 0x46504a430001ull;  // "FPJC\0\1"
-static constexpr u64 MI_JSPACE_REQ_HASH_IDX = 0x46504a520001ull;     // "FPJR\0\1"
+static constexpr u64 MI_REQ_HASH_IDX = 0x534c52510001ull;            // "SLRQ\0\1"
 static constexpr u64 MI_JSPACE_GAMMA_HASH_IDX = 0x46504a470001ull;   // "FPJG\0\1"
 
-// MI_LINEAR_TAP (model-agnostic unified linear tap: dense stacked probes+J++ & sparse neuron taps):
-static constexpr unsigned MI_TAP_MAX_SLOTS = 256;                    // max slots S in mi_linear_tap <S>
+// MI_TAP (model-agnostic unified linear tap: dense stacked probes+J++ & sparse neuron taps):
+static constexpr unsigned MI_TAP_MAX_SLOTS = 256;                    // max slots S in mi_tap <S>
 static constexpr uint32_t MI_TAP_MAX_ROWS = 1024;                    // max rows R per slot
 static constexpr unsigned MI_TAP_MAX_LT = 12;                        // max log2(T) -> T <= 4096
 static constexpr uint32_t MI_TAP_MAX_T = 4096;                       // max sequence length T
@@ -129,29 +129,29 @@ static constexpr uint32_t MI_TAP_MAX_DIM = 32768;                    // max site
 static constexpr uint32_t MI_TAP_MAX_ABS_V = 32767;                  // max |V_tilde_{m,j}| (16-bit signed)
 static constexpr uint32_t MI_TAP_MAX_ABS_WIRE = 32767;               // max |wire_{t,j}|
 static constexpr uint64_t MI_TAP_MAX_BMAX = (1ull << 48);            // max B_max = site_dim * max_abs_v * max_abs_wire
-static constexpr uint64_t MI_TAP_MAX_FPLT_BYTES =
+static constexpr uint64_t MI_TAP_MAX_SLTP_BYTES =
     36ull + 5ull * (uint64_t)MI_TAP_MAX_ROWS + 4ull * (uint64_t)MI_TAP_MAX_ROWS * (uint64_t)MI_TAP_MAX_DIM;
-static constexpr uint64_t MI_TAP_MAX_FPLC_BYTES =
+static constexpr uint64_t MI_TAP_MAX_SLTC_BYTES =
     12ull + (uint64_t)MI_TAP_MAX_SLOTS * (76ull + 8ull * (uint64_t)MI_TAP_MAX_T * (uint64_t)MI_TAP_MAX_ROWS);
 
-// Domain-separated BLAKE2b hash indices for MI_LINEAR_TAP under blk::Domain::STATEMENT (all < 2^63):
-static constexpr u64 MI_TAP_BASIS_HASH_IDX = 0x46504c540001ull;      // "FPLT\0\1"
-static constexpr u64 MI_TAP_COORDS_HASH_IDX = 0x46504c430001ull;     // "FPLC\0\1"
-static constexpr u64 MI_TAP_GAMMA_HASH_IDX = 0x46504c470001ull;      // "FPLG\0\1"
+// Domain-separated BLAKE2b hash indices for MI_TAP under blk::Domain::STATEMENT (all < 2^63):
+static constexpr u64 MI_TAP_BASIS_HASH_IDX = 0x534c54500001ull;      // "SLTP\0\1"
+static constexpr u64 MI_TAP_COORDS_HASH_IDX = 0x534c54430001ull;     // "SLTC\0\1"
+static constexpr u64 MI_TAP_GAMMA_HASH_IDX = 0x534c54470001ull;      // "SLTG\0\1"
 
-// MI_STEER (verifiable closed-loop activation steering: FPLS, non_zk 1 only):
+// MI_STEER (verifiable closed-loop activation steering: SLST, non_zk 1 only):
 static constexpr unsigned MI_STEER_MAX_SLOTS = 256;                  // max slots W in mi_steer <W>
 static constexpr uint32_t MI_STEER_MAX_DIM = 32768;                  // max model dimension d
-static constexpr uint32_t MI_STEER_MAX_SPARSE = 1024;                // max nnz for SPARSE_INDICES
+static constexpr uint32_t MI_STEER_MAX_SPARSE = 1024;                // max nnz for SPARSE
 static constexpr uint32_t MI_STEER_MAX_ABS_W = 65536;                // max |w_t| and |alpha|
 static constexpr uint32_t MI_STEER_MAX_ABS_U = 32767;                // max |u_j| (16-bit signed)
 static constexpr uint64_t MI_STEER_MAX_DELTA = (1ull << 28);         // max |w_t * u_j| = 268435456
 static constexpr uint32_t MI_STEER_MAX_SHIFT = 48;                   // max right-shift for PROPORTIONAL
 static constexpr uint32_t MI_STEER_FLAG_REPLY_SPAN = 1u;             // bit 0: active on [req_r, req_e)
-static constexpr size_t MI_STEER_HEADER_BYTES = 76;                  // fixed FPLS little-endian header size
-static constexpr uint64_t MI_STEER_MAX_FPLS_BYTES =
+static constexpr size_t MI_STEER_HEADER_BYTES = 76;                  // fixed SLST little-endian header size
+static constexpr uint64_t MI_STEER_MAX_SLST_BYTES =
     (uint64_t)MI_STEER_HEADER_BYTES + 2ull * (uint64_t)MI_STEER_MAX_DIM;
-static constexpr u64 MI_STEER_HASH_SPEC = 0x5354455200000001ull;     // "STER\0\0\0\1" (< 2^63)
+static constexpr u64 MI_STEER_HASH_SPEC = 0x534c53540001ull;         // "SLST\0\1" (< 2^63)
 
 enum MISteerWriteSite : uint32_t {
   MI_STEER_SITE_POST_ATTN = 0,  // post_attn ("O"): x_mid = x_in + rq(Wo * o, ko) + Delta_O
@@ -161,7 +161,7 @@ static constexpr uint32_t MI_STEER_SITE_COUNT = 2;
 
 enum MISteerRepr : uint32_t {
   MI_STEER_REPR_DENSE = 0,
-  MI_STEER_REPR_SPARSE_INDICES = 1,
+  MI_STEER_REPR_SPARSE = 1,
 };
 
 enum MISteerGateMode : uint32_t {
@@ -184,7 +184,7 @@ static constexpr uint32_t MI_SITE_COUNT = 5;
 
 enum MITapRepr : uint32_t {
   MI_TAP_REPR_DENSE = 0,
-  MI_TAP_REPR_SPARSE_INDICES = 1,
+  MI_TAP_REPR_SPARSE = 1,
 };
 
 enum MITapRowKind : uint8_t {
@@ -228,7 +228,7 @@ inline bool mi_resolve_site(uint32_t site_id, uint32_t model_d, uint32_t model_f
       out = {MI_SITE_MLP_UP, "u", model_f, 4095u, false};
       return true;
     default:
-      err = "MI_LINEAR_TAP: unknown site_id (" + std::to_string(site_id) + ", valid range 0..4)";
+      err = "MI_TAP: unknown site_id (" + std::to_string(site_id) + ", valid range 0..4)";
       return false;
   }
 }
@@ -262,38 +262,38 @@ static_assert((uint64_t)MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA <= (1ull << 36),
 static_assert(2ull * (uint64_t)MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA < P,
               "2 * MI_STEER total worst-case delta must be strictly less than blk::P");
 
-// Overflow-safe runtime no-wrap guard for MI_LINEAR_TAP.
+// Overflow-safe runtime no-wrap guard for MI_TAP.
 inline bool mi_tap_check_no_overflow(uint32_t site_dim, uint32_t T, uint32_t rows, uint32_t max_abs_v,
                                      uint32_t max_abs_wire, std::string &err) {
   if (site_dim < 1 || site_dim > MI_TAP_MAX_DIM) {
-    err = "MI_LINEAR_TAP overflow guard: site_dim = " + std::to_string(site_dim) + " out of supported range [1, " +
+    err = "MI_TAP overflow guard: site_dim = " + std::to_string(site_dim) + " out of supported range [1, " +
           std::to_string(MI_TAP_MAX_DIM) + "]";
     return false;
   }
   if (T < 2 || T > MI_TAP_MAX_T) {
-    err = "MI_LINEAR_TAP overflow guard: sequence length T = " + std::to_string(T) + " out of supported range [2, " +
+    err = "MI_TAP overflow guard: sequence length T = " + std::to_string(T) + " out of supported range [2, " +
           std::to_string(MI_TAP_MAX_T) + "]";
     return false;
   }
   if (rows < 1 || rows > MI_TAP_MAX_ROWS) {
-    err = "MI_LINEAR_TAP overflow guard: rows = " + std::to_string(rows) + " out of supported range [1, " +
+    err = "MI_TAP overflow guard: rows = " + std::to_string(rows) + " out of supported range [1, " +
           std::to_string(MI_TAP_MAX_ROWS) + "]";
     return false;
   }
   if (max_abs_v < 1 || max_abs_v > MI_TAP_MAX_ABS_V) {
-    err = "MI_LINEAR_TAP overflow guard: max_abs_v = " + std::to_string(max_abs_v) + " out of supported range [1, " +
+    err = "MI_TAP overflow guard: max_abs_v = " + std::to_string(max_abs_v) + " out of supported range [1, " +
           std::to_string(MI_TAP_MAX_ABS_V) + "]";
     return false;
   }
   if (max_abs_wire < 1 || max_abs_wire > MI_TAP_MAX_ABS_WIRE) {
-    err = "MI_LINEAR_TAP overflow guard: max_abs_wire = " + std::to_string(max_abs_wire) +
+    err = "MI_TAP overflow guard: max_abs_wire = " + std::to_string(max_abs_wire) +
           " out of supported range [1, " + std::to_string(MI_TAP_MAX_ABS_WIRE) + "]";
     return false;
   }
   const unsigned __int128 bmax =
       (unsigned __int128)site_dim * (unsigned __int128)max_abs_v * (unsigned __int128)max_abs_wire;
   if (bmax > (unsigned __int128)MI_TAP_MAX_BMAX) {
-    err = "MI_LINEAR_TAP overflow guard: B_max = site_dim * max_abs_v * max_abs_wire exceeds MI_TAP_MAX_BMAX (" +
+    err = "MI_TAP overflow guard: B_max = site_dim * max_abs_v * max_abs_wire exceeds MI_TAP_MAX_BMAX (" +
           std::to_string(MI_TAP_MAX_BMAX) + ")";
     return false;
   }
@@ -456,16 +456,16 @@ struct MIJSpaceSlot {
 struct MITapBasis {
   uint32_t layer = 0;
   uint32_t site_id = 0;        // MITapSite (0..4)
-  uint32_t repr_kind = 0;      // MITapRepr (0 = DENSE, 1 = SPARSE_INDICES)
+  uint32_t repr_kind = 0;      // MITapRepr (0 = DENSE, 1 = SPARSE)
   uint32_t site_dim = 0;       // D (1..32768)
   uint32_t rows = 0;           // R (1..1024)
-  uint32_t max_abs_v = 0;      // 1..32767 (== 1 for SPARSE_INDICES)
+  uint32_t max_abs_v = 0;      // 1..32767 (== 1 for SPARSE)
   uint32_t max_abs_wire = 0;   // 1..32767
   std::vector<uint8_t> row_kinds;   // length R, each in 0..3 (MITapRowKind)
   std::vector<float> row_scales;    // length R
-  std::vector<int32_t> V_tilde;     // length R * site_dim when DENSE, empty when SPARSE_INDICES
-  std::vector<uint32_t> indices;    // length R strictly increasing (< site_dim) when SPARSE_INDICES, empty when DENSE
-  Digest digest{};                  // Hasher(Domain::STATEMENT, MI_TAP_BASIS_HASH_IDX) over exact canonical FPLT bytes
+  std::vector<int32_t> V_tilde;     // length R * site_dim when DENSE, empty when SPARSE
+  std::vector<uint32_t> indices;    // length R strictly increasing (< site_dim) when SPARSE, empty when DENSE
+  Digest digest{};                  // Hasher(Domain::STATEMENT, MI_TAP_BASIS_HASH_IDX) over exact canonical SLTP bytes
 };
 
 struct MITapCoordsSlot {
@@ -499,8 +499,8 @@ struct MISteerSpec {
   uint32_t layer = 0;
   uint32_t write_site_id = 0;     // MISteerWriteSite (0 = post_attn/"O", 1 = post_ffn/"D")
   uint32_t dim = 0;               // model d (1..32768)
-  uint32_t repr_kind = 0;         // MISteerRepr (0 = DENSE, 1 = SPARSE_INDICES)
-  uint32_t nnz = 0;               // == dim for DENSE; 1..1024 (and <= dim) for SPARSE_INDICES
+  uint32_t repr_kind = 0;         // MISteerRepr (0 = DENSE, 1 = SPARSE)
+  uint32_t nnz = 0;               // == dim for DENSE; 1..1024 (and <= dim) for SPARSE
   uint32_t gate_mode = 0;         // MISteerGateMode (0..4)
   uint32_t flags = 0;             // bit 0 = MI_STEER_FLAG_REPLY_SPAN, bits 1..31 must be 0
   uint32_t src_tap_slot = 0;      // must be 0 if gate_mode == CONST
@@ -512,10 +512,10 @@ struct MISteerSpec {
   uint32_t max_abs_w = 0;         // 1..65536
   uint32_t max_abs_u = 0;         // 1..32767, max_abs_w * max_abs_u <= 2^28
   int64_t threshold = 0;          // 0 unless COND_GT / COND_LT / COND_SPAN_MAX
-  std::vector<int16_t> u;         // length dim when DENSE, empty when SPARSE_INDICES
-  std::vector<uint32_t> indices;  // length nnz strictly increasing (< dim) when SPARSE_INDICES
-  std::vector<int16_t> values;    // length nnz when SPARSE_INDICES
-  Digest digest{};                // Hasher(Domain::STATEMENT, MI_STEER_HASH_SPEC) over canonical FPLS bytes
+  std::vector<int16_t> u;         // length dim when DENSE, empty when SPARSE
+  std::vector<uint32_t> indices;  // length nnz strictly increasing (< dim) when SPARSE
+  std::vector<int16_t> values;    // length nnz when SPARSE
+  Digest digest{};                // Hasher(Domain::STATEMENT, MI_STEER_HASH_SPEC) over canonical SLST bytes
 };
 
 struct MISteerSlot {
@@ -533,7 +533,7 @@ struct MIRequestConfig {
   std::vector<MISlot> slots;
   unsigned jspace_slots_policy = 0;        // 0..MI_JSPACE_MAX_SLOTS from policy.txt mi_jspace <J>
   std::vector<MIJSpaceSlot> jspace_slots;  // length jspace_slots_policy
-  unsigned tap_slots_policy = 0;           // 0..MI_TAP_MAX_SLOTS from policy.txt mi_linear_tap <S>
+  unsigned tap_slots_policy = 0;           // 0..MI_TAP_MAX_SLOTS from policy.txt mi_tap <S>
   std::vector<MITapSlot> tap_slots;        // length tap_slots_policy
   unsigned steer_slots_policy = 0;         // 0..MI_STEER_MAX_SLOTS from policy.txt mi_steer <W>
   std::vector<MISteerSlot> steer_slots;    // length steer_slots_policy
@@ -742,7 +742,7 @@ inline Digest mi_compute_jspace_coords_digest(const std::vector<int64_t> &C) {
 }
 
 inline Digest mi_compute_request_digest(const u8 *request_bytes, size_t len) {
-  Hasher h(Tag(Domain::STATEMENT), MI_JSPACE_REQ_HASH_IDX);
+  Hasher h(Tag(Domain::STATEMENT), MI_REQ_HASH_IDX);
   if (len > 0) h.push(request_bytes, len);
   return h.finish();
 }
@@ -1118,7 +1118,7 @@ inline bool mi_jspace_attach_coords(const std::vector<MIJSpaceBasis> &bases,
   return true;
 }
 
-// ---- MI_LINEAR_TAP digests, FPLT/FPLC binary I/O, and Fiat-Shamir gamma derivation ----
+// ---- MI_TAP digests, SLTP/SLTC binary I/O, and Fiat-Shamir gamma derivation ----
 
 inline Digest mi_compute_tap_basis_digest(const u8 *raw, size_t len) {
   Hasher h(Tag(Domain::STATEMENT), MI_TAP_BASIS_HASH_IDX);
@@ -1127,33 +1127,33 @@ inline Digest mi_compute_tap_basis_digest(const u8 *raw, size_t len) {
 }
 
 inline std::vector<u8> mi_tap_basis_serialize(const MITapBasis &b) {
-  BLK_REQUIRE(b.site_id < MI_SITE_COUNT, "MI_LINEAR_TAP: invalid site_id");
-  BLK_REQUIRE(b.repr_kind == MI_TAP_REPR_DENSE || b.repr_kind == MI_TAP_REPR_SPARSE_INDICES,
-              "MI_LINEAR_TAP: invalid repr_kind");
-  BLK_REQUIRE(b.repr_kind != MI_TAP_REPR_SPARSE_INDICES || b.max_abs_v == 1u,
-              "MI_LINEAR_TAP: SPARSE_INDICES requires max_abs_v == 1");
+  BLK_REQUIRE(b.site_id < MI_SITE_COUNT, "MI_TAP: invalid site_id");
+  BLK_REQUIRE(b.repr_kind == MI_TAP_REPR_DENSE || b.repr_kind == MI_TAP_REPR_SPARSE,
+              "MI_TAP: invalid repr_kind");
+  BLK_REQUIRE(b.repr_kind != MI_TAP_REPR_SPARSE || b.max_abs_v == 1u,
+              "MI_TAP: SPARSE requires max_abs_v == 1");
   std::string ov_err;
   BLK_REQUIRE(mi_tap_check_no_overflow(b.site_dim, 2u, b.rows, b.max_abs_v, b.max_abs_wire, ov_err),
-              "MI_LINEAR_TAP: invalid basis bounds");
-  BLK_REQUIRE(b.row_kinds.size() == (size_t)b.rows, "MI_LINEAR_TAP: row_kinds size mismatch");
-  BLK_REQUIRE(b.row_scales.size() == (size_t)b.rows, "MI_LINEAR_TAP: row_scales size mismatch");
-  for (uint8_t rk : b.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_LINEAR_TAP: invalid row_kind");
+              "MI_TAP: invalid basis bounds");
+  BLK_REQUIRE(b.row_kinds.size() == (size_t)b.rows, "MI_TAP: row_kinds size mismatch");
+  BLK_REQUIRE(b.row_scales.size() == (size_t)b.rows, "MI_TAP: row_scales size mismatch");
+  for (uint8_t rk : b.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_TAP: invalid row_kind");
   const size_t payload_bytes =
       b.repr_kind == MI_TAP_REPR_DENSE ? 4 * (size_t)b.rows * (size_t)b.site_dim : 4 * (size_t)b.rows;
   if (b.repr_kind == MI_TAP_REPR_DENSE) {
-    BLK_REQUIRE(b.V_tilde.size() == (size_t)b.rows * (size_t)b.site_dim, "MI_LINEAR_TAP: V_tilde size mismatch");
+    BLK_REQUIRE(b.V_tilde.size() == (size_t)b.rows * (size_t)b.site_dim, "MI_TAP: V_tilde size mismatch");
   } else {
-    BLK_REQUIRE(b.indices.size() == (size_t)b.rows, "MI_LINEAR_TAP: indices size mismatch");
+    BLK_REQUIRE(b.indices.size() == (size_t)b.rows, "MI_TAP: indices size mismatch");
   }
   const size_t total = 36 + 5 * (size_t)b.rows + payload_bytes;
   std::vector<u8> out(total, 0);
   auto put32 = [&](size_t off, uint32_t x) {
     for (int i = 0; i < 4; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
   };
-  out[0] = 'F';
-  out[1] = 'P';
-  out[2] = 'L';
-  out[3] = 'T';
+  out[0] = 'S';
+  out[1] = 'L';
+  out[2] = 'T';
+  out[3] = 'P';
   put32(4, 1u);
   put32(8, b.layer);
   put32(12, b.site_id);
@@ -1174,15 +1174,15 @@ inline std::vector<u8> mi_tap_basis_serialize(const MITapBasis &b) {
     for (size_t k = 0; k < b.V_tilde.size(); k++) {
       const int64_t v = (int64_t)b.V_tilde[k];
       BLK_REQUIRE(v >= -(int64_t)b.max_abs_v && v <= (int64_t)b.max_abs_v,
-                  "MI_LINEAR_TAP: V_tilde entry exceeds max_abs_v");
+                  "MI_TAP: V_tilde entry exceeds max_abs_v");
       put32(pos, (uint32_t)b.V_tilde[k]);
       pos += 4;
     }
   } else {
     for (uint32_t m = 0; m < b.rows; m++) {
-      BLK_REQUIRE(b.indices[m] < b.site_dim, "MI_LINEAR_TAP: sparse index >= site_dim");
+      BLK_REQUIRE(b.indices[m] < b.site_dim, "MI_TAP: sparse index >= site_dim");
       BLK_REQUIRE(m == 0 || b.indices[m] > b.indices[m - 1],
-                  "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+                  "MI_TAP: sparse indices must be strictly increasing");
       put32(pos, b.indices[m]);
       pos += 4;
     }
@@ -1202,20 +1202,20 @@ inline Digest mi_compute_tap_coords_digest(const std::vector<int64_t> &C) {
   return h.finish();
 }
 
-// Parses FPLT (.tapbasis):
-//   "FPLT" (4B) | u32 ver==1 | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim |
+// Parses SLTP (.tapbasis):
+//   "SLTP" (4B) | u32 ver==1 | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim |
 //   u32 rows R | u32 max_abs_v | u32 max_abs_wire | u8 row_kinds[R] | f32 row_scales[R] |
-//   payload (i32[R * site_dim] if DENSE, u32[R] strictly increasing if SPARSE_INDICES).
+//   payload (i32[R * site_dim] if DENSE, u32[R] strictly increasing if SPARSE).
 // If expected_site_dim > 0, enforces site_dim == expected_site_dim.
 // If num_layers > 0, enforces layer < num_layers.
 inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, uint32_t expected_site_dim,
                                MITapBasis &out, std::string &err) {
   if (len < 36) {
-    err = "truncated FPLT tap basis header";
+    err = "truncated SLTP tap basis header";
     return false;
   }
-  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'L' || raw[3] != 'T') {
-    err = "invalid FPLT magic (expected 'FPLT')";
+  if (raw[0] != 'S' || raw[1] != 'L' || raw[2] != 'T' || raw[3] != 'P') {
+    err = "invalid SLTP magic (expected 'SLTP')";
     return false;
   }
   auto rd32 = [&](size_t off) -> uint32_t {
@@ -1231,27 +1231,27 @@ inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, u
   const uint32_t max_abs_v = rd32(28);
   const uint32_t max_abs_wire = rd32(32);
   if (ver != 1) {
-    err = "unsupported FPLT version: " + std::to_string(ver);
+    err = "unsupported SLTP version: " + std::to_string(ver);
     return false;
   }
   if (num_layers > 0 && layer >= num_layers) {
-    err = "FPLT layer (" + std::to_string(layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
+    err = "SLTP layer (" + std::to_string(layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
     return false;
   }
   if (site_id >= MI_SITE_COUNT) {
-    err = "FPLT invalid site_id (" + std::to_string(site_id) + ", valid range 0..4)";
+    err = "SLTP invalid site_id (" + std::to_string(site_id) + ", valid range 0..4)";
     return false;
   }
-  if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE_INDICES) {
-    err = "FPLT invalid repr_kind (" + std::to_string(repr_kind) + ")";
+  if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE) {
+    err = "SLTP invalid repr_kind (" + std::to_string(repr_kind) + ")";
     return false;
   }
-  if (repr_kind == MI_TAP_REPR_SPARSE_INDICES && max_abs_v != 1u) {
-    err = "FPLT SPARSE_INDICES requires max_abs_v == 1 (got " + std::to_string(max_abs_v) + ")";
+  if (repr_kind == MI_TAP_REPR_SPARSE && max_abs_v != 1u) {
+    err = "SLTP SPARSE requires max_abs_v == 1 (got " + std::to_string(max_abs_v) + ")";
     return false;
   }
   if (expected_site_dim > 0 && site_dim != expected_site_dim) {
-    err = "FPLT site_dim (" + std::to_string(site_dim) + ") != expected (" + std::to_string(expected_site_dim) + ")";
+    err = "SLTP site_dim (" + std::to_string(site_dim) + ") != expected (" + std::to_string(expected_site_dim) + ")";
     return false;
   }
   if (!mi_tap_check_no_overflow(site_dim, 2u, rows, max_abs_v, max_abs_wire, err)) return false;
@@ -1259,7 +1259,7 @@ inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, u
       repr_kind == MI_TAP_REPR_DENSE ? 4ull * (uint64_t)rows * (uint64_t)site_dim : 4ull * (uint64_t)rows;
   const uint64_t expected_bytes = 36ull + 5ull * (uint64_t)rows + payload_bytes;
   if ((uint64_t)len != expected_bytes) {
-    err = "FPLT file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
+    err = "SLTP file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
     return false;
   }
   out = MITapBasis{};
@@ -1275,7 +1275,7 @@ inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, u
   for (uint32_t m = 0; m < rows; m++) {
     const uint8_t rk = raw[pos++];
     if (rk > MI_TAP_ROW_CUSTOM) {
-      err = "FPLT invalid row_kind (" + std::to_string(rk) + ") at row " + std::to_string(m);
+      err = "SLTP invalid row_kind (" + std::to_string(rk) + ") at row " + std::to_string(m);
       return false;
     }
     out.row_kinds[m] = rk;
@@ -1293,7 +1293,7 @@ inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, u
       const int32_t x = (int32_t)rd32(pos);
       const int64_t x64 = (int64_t)x;
       if (x64 < -(int64_t)max_abs_v || x64 > (int64_t)max_abs_v) {
-        err = "FPLT V_tilde entry (" + std::to_string(x64) + ") exceeds max_abs_v (" + std::to_string(max_abs_v) + ")";
+        err = "SLTP V_tilde entry (" + std::to_string(x64) + ") exceeds max_abs_v (" + std::to_string(max_abs_v) + ")";
         return false;
       }
       out.V_tilde[k] = x;
@@ -1304,11 +1304,11 @@ inline bool mi_tap_basis_parse(const u8 *raw, size_t len, uint32_t num_layers, u
     for (uint32_t m = 0; m < rows; m++) {
       const uint32_t idx = rd32(pos);
       if (idx >= site_dim) {
-        err = "FPLT sparse index (" + std::to_string(idx) + ") >= site_dim (" + std::to_string(site_dim) + ")";
+        err = "SLTP sparse index (" + std::to_string(idx) + ") >= site_dim (" + std::to_string(site_dim) + ")";
         return false;
       }
       if (m > 0 && idx <= out.indices[m - 1]) {
-        err = "FPLT sparse indices must be strictly increasing (at row " + std::to_string(m) + ")";
+        err = "SLTP sparse indices must be strictly increasing (at row " + std::to_string(m) + ")";
         return false;
       }
       out.indices[m] = idx;
@@ -1365,14 +1365,14 @@ inline bool mi_read_regular_file_capped(const std::string &path, uint64_t max_by
 
 inline bool mi_tap_basis_read(const std::string &path, uint32_t num_layers, uint32_t expected_site_dim,
                               MITapBasis &out, std::string &err) {
-  uint64_t max_bytes = MI_TAP_MAX_FPLT_BYTES;
+  uint64_t max_bytes = MI_TAP_MAX_SLTP_BYTES;
   if (expected_site_dim > 0 && expected_site_dim <= MI_TAP_MAX_DIM) {
     const uint64_t for_dim = 36ull + 5ull * (uint64_t)MI_TAP_MAX_ROWS +
                              4ull * (uint64_t)MI_TAP_MAX_ROWS * (uint64_t)expected_site_dim;
     if (for_dim < max_bytes) max_bytes = for_dim;
   }
   std::vector<u8> raw;
-  if (!mi_read_regular_file_capped(path, max_bytes, "FPLT tap basis file", raw, err)) return false;
+  if (!mi_read_regular_file_capped(path, max_bytes, "SLTP tap basis file", raw, err)) return false;
   return mi_tap_basis_parse(raw.data(), raw.size(), num_layers, expected_site_dim, out, err);
 }
 
@@ -1380,25 +1380,25 @@ inline bool mi_tap_basis_write(const std::string &path, const MITapBasis &b, std
   const std::vector<u8> raw = mi_tap_basis_serialize(b);
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f) {
-    err = "cannot open FPLT tap basis file for writing: " + path;
+    err = "cannot open SLTP tap basis file for writing: " + path;
     return false;
   }
   f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
   if (!f) {
-    err = "failed writing FPLT tap basis file: " + path;
+    err = "failed writing SLTP tap basis file: " + path;
     return false;
   }
   return true;
 }
 
-// Serializes FPLC (<req>.tap):
-//   "FPLC" (4B) | u32 ver==1 | u32 n_slots
+// Serializes SLTC (<req>.tap):
+//   "SLTC" (4B) | u32 ver==1 | u32 n_slots
 //   Per slot s = 0..n_slots-1 (76B header):
 //     u32 active | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim | u32 rows R |
 //     u32 T | u32 t_start (==0) | u32 t_end (==T) | u32 max_abs_v | u32 max_abs_wire |
 //     u8 basis_digest[32] | (if active==1: i64 C[T * R] LE row-major t*R+m; else 0B and all header 0).
 inline std::vector<u8> mi_tap_coords_serialize(const std::vector<MITapSlot> &slots) {
-  BLK_REQUIRE(mi_is_valid_tap_slots((unsigned)slots.size()), "MI_LINEAR_TAP: invalid FPLC slot count");
+  BLK_REQUIRE(mi_is_valid_tap_slots((unsigned)slots.size()), "MI_TAP: invalid SLTC slot count");
   size_t total = 12;
   for (const MITapSlot &s : slots) {
     total += 76;
@@ -1406,9 +1406,9 @@ inline std::vector<u8> mi_tap_coords_serialize(const std::vector<MITapSlot> &slo
       std::string ov_err;
       BLK_REQUIRE(mi_tap_check_no_overflow(s.basis.site_dim, s.T, s.basis.rows, s.basis.max_abs_v,
                                            s.basis.max_abs_wire, ov_err),
-                  "MI_LINEAR_TAP: invalid FPLC slot bounds");
-      BLK_REQUIRE(s.t_start == 0 && s.t_end == s.T, "MI_LINEAR_TAP: FPLC requires t_start==0 && t_end==T");
-      BLK_REQUIRE(s.C.size() == (size_t)s.T * (size_t)s.basis.rows, "MI_LINEAR_TAP: FPLC slot C size mismatch");
+                  "MI_TAP: invalid SLTC slot bounds");
+      BLK_REQUIRE(s.t_start == 0 && s.t_end == s.T, "MI_TAP: SLTC requires t_start==0 && t_end==T");
+      BLK_REQUIRE(s.C.size() == (size_t)s.T * (size_t)s.basis.rows, "MI_TAP: SLTC slot C size mismatch");
       total += 8 * s.C.size();
     }
   }
@@ -1419,9 +1419,9 @@ inline std::vector<u8> mi_tap_coords_serialize(const std::vector<MITapSlot> &slo
   auto put64 = [&](size_t off, uint64_t x) {
     for (int i = 0; i < 8; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
   };
-  out[0] = 'F';
-  out[1] = 'P';
-  out[2] = 'L';
+  out[0] = 'S';
+  out[1] = 'L';
+  out[2] = 'T';
   out[3] = 'C';
   put32(4, 1u);
   put32(8, (uint32_t)slots.size());
@@ -1455,15 +1455,15 @@ inline std::vector<u8> mi_tap_coords_serialize(const std::vector<MITapSlot> &slo
 inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_slots, uint32_t num_layers,
                                 uint32_t expected_T, std::vector<MITapCoordsSlot> &out, std::string &err) {
   if (!mi_is_valid_tap_slots(expected_n_slots)) {
-    err = "invalid expected FPLC slot count: " + std::to_string(expected_n_slots);
+    err = "invalid expected SLTC slot count: " + std::to_string(expected_n_slots);
     return false;
   }
   if (len < 12) {
-    err = "truncated FPLC header";
+    err = "truncated SLTC header";
     return false;
   }
-  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'L' || raw[3] != 'C') {
-    err = "invalid FPLC magic (expected 'FPLC')";
+  if (raw[0] != 'S' || raw[1] != 'L' || raw[2] != 'T' || raw[3] != 'C') {
+    err = "invalid SLTC magic (expected 'SLTC')";
     return false;
   }
   auto rd32 = [&](size_t off) -> uint32_t {
@@ -1478,11 +1478,11 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
   const uint32_t ver = rd32(4);
   const uint32_t n_slots = rd32(8);
   if (ver != 1) {
-    err = "unsupported FPLC version: " + std::to_string(ver);
+    err = "unsupported SLTC version: " + std::to_string(ver);
     return false;
   }
   if (n_slots != expected_n_slots) {
-    err = "FPLC n_slots (" + std::to_string(n_slots) + ") != policy mi_linear_tap (" +
+    err = "SLTC n_slots (" + std::to_string(n_slots) + ") != policy mi_tap (" +
           std::to_string(expected_n_slots) + ")";
     return false;
   }
@@ -1490,7 +1490,7 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
   size_t pos = 12;
   for (uint32_t s = 0; s < n_slots; s++) {
     if (pos + 76 > len) {
-      err = "truncated FPLC slot " + std::to_string(s) + " header";
+      err = "truncated SLTC slot " + std::to_string(s) + " header";
       return false;
     }
     const uint32_t active_u = rd32(pos + 0);
@@ -1510,47 +1510,47 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
     if (active_u == 0) {
       if (layer != 0 || site_id != 0 || repr_kind != 0 || site_dim != 0 || rows != 0 || T != 0 || t_start != 0 ||
           t_end != 0 || max_abs_v != 0 || max_abs_wire != 0 || bdig != Digest{}) {
-        err = "dirty inactive FPLC slot " + std::to_string(s) + " (all header fields must be 0)";
+        err = "dirty inactive SLTC slot " + std::to_string(s) + " (all header fields must be 0)";
         return false;
       }
       out[s] = MITapCoordsSlot{};
       continue;
     }
     if (active_u != 1) {
-      err = "invalid FPLC active flag (" + std::to_string(active_u) + ") in slot " + std::to_string(s);
+      err = "invalid SLTC active flag (" + std::to_string(active_u) + ") in slot " + std::to_string(s);
       return false;
     }
     if (num_layers > 0 && layer >= num_layers) {
-      err = "FPLC slot " + std::to_string(s) + " layer (" + std::to_string(layer) + ") >= model layers (" +
+      err = "SLTC slot " + std::to_string(s) + " layer (" + std::to_string(layer) + ") >= model layers (" +
             std::to_string(num_layers) + ")";
       return false;
     }
     if (site_id >= MI_SITE_COUNT) {
-      err = "FPLC slot " + std::to_string(s) + " invalid site_id (" + std::to_string(site_id) + ")";
+      err = "SLTC slot " + std::to_string(s) + " invalid site_id (" + std::to_string(site_id) + ")";
       return false;
     }
-    if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE_INDICES) {
-      err = "FPLC slot " + std::to_string(s) + " invalid repr_kind (" + std::to_string(repr_kind) + ")";
+    if (repr_kind != MI_TAP_REPR_DENSE && repr_kind != MI_TAP_REPR_SPARSE) {
+      err = "SLTC slot " + std::to_string(s) + " invalid repr_kind (" + std::to_string(repr_kind) + ")";
       return false;
     }
-    if (repr_kind == MI_TAP_REPR_SPARSE_INDICES && max_abs_v != 1u) {
-      err = "FPLC slot " + std::to_string(s) + " SPARSE_INDICES requires max_abs_v == 1";
+    if (repr_kind == MI_TAP_REPR_SPARSE && max_abs_v != 1u) {
+      err = "SLTC slot " + std::to_string(s) + " SPARSE requires max_abs_v == 1";
       return false;
     }
     if (T != expected_T) {
-      err = "FPLC slot " + std::to_string(s) + " T (" + std::to_string(T) + ") != model T (" +
+      err = "SLTC slot " + std::to_string(s) + " T (" + std::to_string(T) + ") != model T (" +
             std::to_string(expected_T) + ")";
       return false;
     }
     if (t_start != 0 || t_end != T) {
-      err = "FPLC slot " + std::to_string(s) + " requires t_start == 0 and t_end == T";
+      err = "SLTC slot " + std::to_string(s) + " requires t_start == 0 and t_end == T";
       return false;
     }
     if (!mi_tap_check_no_overflow(site_dim, T, rows, max_abs_v, max_abs_wire, err)) return false;
     const size_t n_elems = (size_t)T * (size_t)rows;
     const size_t payload_bytes = 8 * n_elems;
     if (payload_bytes > len - pos) {
-      err = "truncated FPLC slot " + std::to_string(s) + " coordinate payload";
+      err = "truncated SLTC slot " + std::to_string(s) + " coordinate payload";
       return false;
     }
     const uint64_t B_max = mi_tap_bmax(site_dim, max_abs_v, max_abs_wire);
@@ -1571,7 +1571,7 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
     for (size_t k = 0; k < n_elems; k++) {
       const int64_t c = (int64_t)rd64(pos + 8 * k);
       if (c < -(int64_t)B_max || c > (int64_t)B_max) {
-        err = "FPLC slot " + std::to_string(s) + " coordinate " + std::to_string(c) + " exceeds B_max (" +
+        err = "SLTC slot " + std::to_string(s) + " coordinate " + std::to_string(c) + " exceeds B_max (" +
               std::to_string(B_max) + ")";
         return false;
       }
@@ -1581,7 +1581,7 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
     cs.C_digest = mi_compute_tap_coords_digest(cs.C);
   }
   if (pos != len) {
-    err = "FPLC file has unexpected trailing bytes (" + std::to_string(len - pos) + " extra bytes)";
+    err = "SLTC file has unexpected trailing bytes (" + std::to_string(len - pos) + " extra bytes)";
     return false;
   }
   return true;
@@ -1589,14 +1589,14 @@ inline bool mi_tap_coords_parse(const u8 *raw, size_t len, uint32_t expected_n_s
 
 inline bool mi_tap_coords_read(const std::string &path, uint32_t expected_n_slots, uint32_t num_layers,
                                uint32_t expected_T, std::vector<MITapCoordsSlot> &out, std::string &err) {
-  uint64_t max_bytes = MI_TAP_MAX_FPLC_BYTES;
+  uint64_t max_bytes = MI_TAP_MAX_SLTC_BYTES;
   if (mi_is_valid_tap_slots(expected_n_slots) && expected_T >= 2 && expected_T <= MI_TAP_MAX_T) {
     const uint64_t tightened =
         12ull + (uint64_t)expected_n_slots * (76ull + 8ull * (uint64_t)expected_T * (uint64_t)MI_TAP_MAX_ROWS);
     if (tightened < max_bytes) max_bytes = tightened;
   }
   std::vector<u8> raw;
-  if (!mi_read_regular_file_capped(path, max_bytes, "FPLC tap coordinates file", raw, err)) return false;
+  if (!mi_read_regular_file_capped(path, max_bytes, "SLTC tap coordinates file", raw, err)) return false;
   return mi_tap_coords_parse(raw.data(), raw.size(), expected_n_slots, num_layers, expected_T, out, err);
 }
 
@@ -1604,32 +1604,32 @@ inline bool mi_tap_coords_write(const std::string &path, const std::vector<MITap
   const std::vector<u8> raw = mi_tap_coords_serialize(slots);
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f) {
-    err = "cannot open FPLC tap coordinates file for writing: " + path;
+    err = "cannot open SLTC tap coordinates file for writing: " + path;
     return false;
   }
   f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
   if (!f) {
-    err = "failed writing FPLC tap coordinates file: " + path;
+    err = "failed writing SLTC tap coordinates file: " + path;
     return false;
   }
   return true;
 }
 
-// Cross-checks loaded FPLT bases against parsed FPLC coordinate slots and builds MITapSlot vector.
+// Cross-checks loaded SLTP bases against parsed SLTC coordinate slots and builds MITapSlot vector.
 inline bool mi_tap_attach_coords(const std::vector<MITapBasis> &bases, const std::vector<MITapCoordsSlot> &coords,
                                  uint32_t policy_slots, uint32_t expected_T, std::vector<MITapSlot> &out_slots,
                                  std::string &err) {
   if (!mi_is_valid_tap_slots(policy_slots)) {
-    err = "invalid policy mi_linear_tap slot count";
+    err = "invalid policy mi_tap slot count";
     return false;
   }
   if (bases.size() > (size_t)policy_slots) {
-    err = "more -mi-tap bases (" + std::to_string(bases.size()) + ") than policy mi_linear_tap slots (" +
+    err = "more -mi-tap bases (" + std::to_string(bases.size()) + ") than policy mi_tap slots (" +
           std::to_string(policy_slots) + ")";
     return false;
   }
   if (coords.size() != (size_t)policy_slots) {
-    err = "FPLC slot count (" + std::to_string(coords.size()) + ") != policy mi_linear_tap (" +
+    err = "SLTC slot count (" + std::to_string(coords.size()) + ") != policy mi_tap (" +
           std::to_string(policy_slots) + ")";
     return false;
   }
@@ -1639,14 +1639,14 @@ inline bool mi_tap_attach_coords(const std::vector<MITapBasis> &bases, const std
     if (s < bases.size()) {
       const MITapBasis &b = bases[s];
       if (!cs.active) {
-        err = "FPLC slot " + std::to_string(s) + " is inactive, but -mi-tap basis was provided";
+        err = "SLTC slot " + std::to_string(s) + " is inactive, but -mi-tap basis was provided";
         return false;
       }
       if (cs.layer != b.layer || cs.site_id != b.site_id || cs.repr_kind != b.repr_kind ||
           cs.site_dim != b.site_dim || cs.rows != b.rows || cs.T != expected_T || cs.t_start != 0 ||
           cs.t_end != expected_T || cs.max_abs_v != b.max_abs_v || cs.max_abs_wire != b.max_abs_wire ||
           cs.basis_digest != b.digest) {
-        err = "FPLC slot " + std::to_string(s) + " header/digest does not match -mi-tap basis";
+        err = "SLTC slot " + std::to_string(s) + " header/digest does not match -mi-tap basis";
         return false;
       }
       MITapSlot &dst = out_slots[s];
@@ -1659,7 +1659,7 @@ inline bool mi_tap_attach_coords(const std::vector<MITapBasis> &bases, const std
       dst.C_digest = cs.C_digest;
     } else {
       if (cs.active) {
-        err = "FPLC slot " + std::to_string(s) + " is active, but no matching -mi-tap basis was provided";
+        err = "SLTC slot " + std::to_string(s) + " is active, but no matching -mi-tap basis was provided";
         return false;
       }
       out_slots[s] = MITapSlot{};
@@ -1668,61 +1668,61 @@ inline bool mi_tap_attach_coords(const std::vector<MITapBasis> &bases, const std
   return true;
 }
 
-// ---- MI_STEER (FPLS) digests, binary I/O, causality, deterministic gates, and GoldilocksE eval ----
+// ---- MI_STEER (SLST) digests, binary I/O, causality, deterministic gates, and GoldilocksE eval ----
 
 inline bool mi_steer_check_caps(uint32_t dim, uint32_t repr_kind, uint32_t nnz, uint32_t gate_mode, int32_t alpha,
                                 uint32_t shift, uint32_t max_abs_w, uint32_t max_abs_u, std::string &err) {
   if (dim < 1 || dim > MI_STEER_MAX_DIM) {
-    err = "FPLS dim (" + std::to_string(dim) + ") out of range [1, " + std::to_string(MI_STEER_MAX_DIM) + "]";
+    err = "SLST dim (" + std::to_string(dim) + ") out of range [1, " + std::to_string(MI_STEER_MAX_DIM) + "]";
     return false;
   }
-  if (repr_kind != MI_STEER_REPR_DENSE && repr_kind != MI_STEER_REPR_SPARSE_INDICES) {
-    err = "FPLS invalid repr_kind (" + std::to_string(repr_kind) + ")";
+  if (repr_kind != MI_STEER_REPR_DENSE && repr_kind != MI_STEER_REPR_SPARSE) {
+    err = "SLST invalid repr_kind (" + std::to_string(repr_kind) + ")";
     return false;
   }
   if (repr_kind == MI_STEER_REPR_DENSE) {
     if (nnz != dim) {
-      err = "FPLS DENSE requires nnz (" + std::to_string(nnz) + ") == dim (" + std::to_string(dim) + ")";
+      err = "SLST DENSE requires nnz (" + std::to_string(nnz) + ") == dim (" + std::to_string(dim) + ")";
       return false;
     }
   } else {
     if (nnz < 1 || nnz > MI_STEER_MAX_SPARSE || nnz > dim) {
-      err = "FPLS SPARSE_INDICES nnz (" + std::to_string(nnz) + ") out of range [1, min(" +
+      err = "SLST SPARSE nnz (" + std::to_string(nnz) + ") out of range [1, min(" +
             std::to_string(MI_STEER_MAX_SPARSE) + ", dim)]";
       return false;
     }
   }
   if (gate_mode >= MI_STEER_GATE_COUNT) {
-    err = "FPLS invalid gate_mode (" + std::to_string(gate_mode) + ", valid range 0..4)";
+    err = "SLST invalid gate_mode (" + std::to_string(gate_mode) + ", valid range 0..4)";
     return false;
   }
   if (max_abs_w < 1 || max_abs_w > MI_STEER_MAX_ABS_W) {
-    err = "FPLS max_abs_w (" + std::to_string(max_abs_w) + ") out of range [1, " +
+    err = "SLST max_abs_w (" + std::to_string(max_abs_w) + ") out of range [1, " +
           std::to_string(MI_STEER_MAX_ABS_W) + "]";
     return false;
   }
   if (max_abs_u < 1 || max_abs_u > MI_STEER_MAX_ABS_U) {
-    err = "FPLS max_abs_u (" + std::to_string(max_abs_u) + ") out of range [1, " +
+    err = "SLST max_abs_u (" + std::to_string(max_abs_u) + ") out of range [1, " +
           std::to_string(MI_STEER_MAX_ABS_U) + "]";
     return false;
   }
   if ((uint64_t)max_abs_w * (uint64_t)max_abs_u > MI_STEER_MAX_DELTA) {
-    err = "FPLS max_abs_w * max_abs_u exceeds MI_STEER_MAX_DELTA (" + std::to_string(MI_STEER_MAX_DELTA) + ")";
+    err = "SLST max_abs_w * max_abs_u exceeds MI_STEER_MAX_DELTA (" + std::to_string(MI_STEER_MAX_DELTA) + ")";
     return false;
   }
   const int64_t alpha64 = (int64_t)alpha;
   if (alpha64 < -(int64_t)max_abs_w || alpha64 > (int64_t)max_abs_w) {
-    err = "FPLS |alpha| (" + std::to_string(alpha64) + ") exceeds max_abs_w (" + std::to_string(max_abs_w) + ")";
+    err = "SLST |alpha| (" + std::to_string(alpha64) + ") exceeds max_abs_w (" + std::to_string(max_abs_w) + ")";
     return false;
   }
   if (gate_mode == MI_STEER_GATE_PROPORTIONAL) {
     if (shift > MI_STEER_MAX_SHIFT) {
-      err = "FPLS PROPORTIONAL shift (" + std::to_string(shift) + ") exceeds " + std::to_string(MI_STEER_MAX_SHIFT);
+      err = "SLST PROPORTIONAL shift (" + std::to_string(shift) + ") exceeds " + std::to_string(MI_STEER_MAX_SHIFT);
       return false;
     }
   } else {
     if (shift != 0) {
-      err = "FPLS shift must be 0 unless gate_mode == PROPORTIONAL (got " + std::to_string(shift) + ")";
+      err = "SLST shift must be 0 unless gate_mode == PROPORTIONAL (got " + std::to_string(shift) + ")";
       return false;
     }
   }
@@ -1732,47 +1732,47 @@ inline bool mi_steer_check_caps(uint32_t dim, uint32_t repr_kind, uint32_t nnz, 
 inline bool mi_steer_check_header(const MISteerSpec &s, uint32_t num_layers, uint32_t expected_dim,
                                   uint32_t expected_T, std::string &err) {
   if (num_layers > 0 && s.layer >= num_layers) {
-    err = "FPLS layer (" + std::to_string(s.layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
+    err = "SLST layer (" + std::to_string(s.layer) + ") >= model layers (" + std::to_string(num_layers) + ")";
     return false;
   }
   if (s.write_site_id >= MI_STEER_SITE_COUNT) {
-    err = "FPLS invalid write_site_id (" + std::to_string(s.write_site_id) + ", valid range 0..1)";
+    err = "SLST invalid write_site_id (" + std::to_string(s.write_site_id) + ", valid range 0..1)";
     return false;
   }
   if (expected_dim > 0 && s.dim != expected_dim) {
-    err = "FPLS dim (" + std::to_string(s.dim) + ") != expected (" + std::to_string(expected_dim) + ")";
+    err = "SLST dim (" + std::to_string(s.dim) + ") != expected (" + std::to_string(expected_dim) + ")";
     return false;
   }
   if ((s.flags & ~MI_STEER_FLAG_REPLY_SPAN) != 0) {
-    err = "FPLS reserved flag bits set (" + std::to_string(s.flags) + ")";
+    err = "SLST reserved flag bits set (" + std::to_string(s.flags) + ")";
     return false;
   }
   if (!mi_steer_check_caps(s.dim, s.repr_kind, s.nnz, s.gate_mode, s.alpha, s.shift, s.max_abs_w, s.max_abs_u, err))
     return false;
   if (s.gate_mode == MI_STEER_GATE_CONST) {
     if (s.src_tap_slot != 0 || s.src_row_idx != 0) {
-      err = "FPLS CONST gate requires src_tap_slot == 0 and src_row_idx == 0";
+      err = "SLST CONST gate requires src_tap_slot == 0 and src_row_idx == 0";
       return false;
     }
   }
   const bool uses_threshold = (s.gate_mode == MI_STEER_GATE_COND_GT || s.gate_mode == MI_STEER_GATE_COND_LT ||
                                s.gate_mode == MI_STEER_GATE_COND_SPAN_MAX);
   if (!uses_threshold && s.threshold != 0) {
-    err = "FPLS threshold must be 0 unless gate_mode in {COND_GT, COND_LT, COND_SPAN_MAX}";
+    err = "SLST threshold must be 0 unless gate_mode in {COND_GT, COND_LT, COND_SPAN_MAX}";
     return false;
   }
   if ((s.flags & MI_STEER_FLAG_REPLY_SPAN) != 0) {
     if (s.t_start != 0 || s.t_end != 0) {
-      err = "FPLS REPLY_SPAN requires t_start == 0 and t_end == 0";
+      err = "SLST REPLY_SPAN requires t_start == 0 and t_end == 0";
       return false;
     }
   } else {
     if (s.t_start > s.t_end) {
-      err = "FPLS t_start (" + std::to_string(s.t_start) + ") > t_end (" + std::to_string(s.t_end) + ")";
+      err = "SLST t_start (" + std::to_string(s.t_start) + ") > t_end (" + std::to_string(s.t_end) + ")";
       return false;
     }
     if (expected_T > 0 && s.t_end > expected_T) {
-      err = "FPLS t_end (" + std::to_string(s.t_end) + ") > T (" + std::to_string(expected_T) + ")";
+      err = "SLST t_end (" + std::to_string(s.t_end) + ") > T (" + std::to_string(expected_T) + ")";
       return false;
     }
   }
@@ -1787,16 +1787,16 @@ inline Digest mi_compute_steer_digest(const u8 *raw, size_t len) {
 
 inline std::vector<u8> mi_steer_spec_serialize(const MISteerSpec &s) {
   std::string err;
-  BLK_REQUIRE(mi_steer_check_header(s, 0u, 0u, 0u, err), "MI_STEER: invalid FPLS header");
+  BLK_REQUIRE(mi_steer_check_header(s, 0u, 0u, 0u, err), "MI_STEER: invalid SLST header");
   const size_t payload_bytes =
       s.repr_kind == MI_STEER_REPR_DENSE ? 2 * (size_t)s.dim : 6 * (size_t)s.nnz;
   if (s.repr_kind == MI_STEER_REPR_DENSE) {
     BLK_REQUIRE(s.u.size() == (size_t)s.dim, "MI_STEER: DENSE u size mismatch");
     BLK_REQUIRE(s.indices.empty() && s.values.empty(), "MI_STEER: DENSE must not carry sparse payload");
   } else {
-    BLK_REQUIRE(s.u.empty(), "MI_STEER: SPARSE_INDICES must not carry dense payload");
+    BLK_REQUIRE(s.u.empty(), "MI_STEER: SPARSE must not carry dense payload");
     BLK_REQUIRE(s.indices.size() == (size_t)s.nnz && s.values.size() == (size_t)s.nnz,
-                "MI_STEER: SPARSE_INDICES payload size mismatch");
+                "MI_STEER: SPARSE payload size mismatch");
   }
   std::vector<u8> out(MI_STEER_HEADER_BYTES + payload_bytes, 0);
   auto put16 = [&](size_t off, uint16_t x) {
@@ -1809,10 +1809,10 @@ inline std::vector<u8> mi_steer_spec_serialize(const MISteerSpec &s) {
   auto put64 = [&](size_t off, uint64_t x) {
     for (int i = 0; i < 8; i++) out[off + (size_t)i] = (u8)((x >> (8 * i)) & 0xffu);
   };
-  out[0] = 'F';
-  out[1] = 'P';
-  out[2] = 'L';
-  out[3] = 'S';
+  out[0] = 'S';
+  out[1] = 'L';
+  out[2] = 'S';
+  out[3] = 'T';
   put32(4, 1u);
   put32(8, s.layer);
   put32(12, s.write_site_id);
@@ -1860,18 +1860,18 @@ inline Digest mi_compute_steer_digest(const MISteerSpec &s) {
   return mi_compute_steer_digest(raw.data(), raw.size());
 }
 
-// Parses FPLS (.steer): 76-byte LE header + dense i16[dim] or sparse (u32[nnz] + i16[nnz]).
+// Parses SLST (.steer): 76-byte LE header + dense i16[dim] or sparse (u32[nnz] + i16[nnz]).
 // If num_layers > 0, enforces layer < num_layers.
 // If expected_dim > 0, enforces dim == expected_dim.
 // If expected_T > 0, enforces t_end <= expected_T when REPLY_SPAN is clear.
 inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, uint32_t expected_dim,
                                 uint32_t expected_T, MISteerSpec &out, std::string &err) {
   if (len < MI_STEER_HEADER_BYTES) {
-    err = "truncated FPLS steer spec header";
+    err = "truncated SLST steer spec header";
     return false;
   }
-  if (raw[0] != 'F' || raw[1] != 'P' || raw[2] != 'L' || raw[3] != 'S') {
-    err = "invalid FPLS magic (expected 'FPLS')";
+  if (raw[0] != 'S' || raw[1] != 'L' || raw[2] != 'S' || raw[3] != 'T') {
+    err = "invalid SLST magic (expected 'SLST')";
     return false;
   }
   auto rd16 = [&](size_t off) -> uint16_t {
@@ -1888,7 +1888,7 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
   };
   const uint32_t ver = rd32(4);
   if (ver != 1u) {
-    err = "unsupported FPLS version: " + std::to_string(ver);
+    err = "unsupported SLST version: " + std::to_string(ver);
     return false;
   }
   MISteerSpec s;
@@ -1913,7 +1913,7 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
       s.repr_kind == MI_STEER_REPR_DENSE ? 2ull * (uint64_t)s.dim : 6ull * (uint64_t)s.nnz;
   const uint64_t expected_bytes = (uint64_t)MI_STEER_HEADER_BYTES + payload_bytes;
   if ((uint64_t)len != expected_bytes) {
-    err = "FPLS file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
+    err = "SLST file size mismatch: got " + std::to_string(len) + ", expected " + std::to_string(expected_bytes);
     return false;
   }
   size_t pos = MI_STEER_HEADER_BYTES;
@@ -1923,7 +1923,7 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
       const int16_t v = (int16_t)rd16(pos);
       const int32_t v32 = (int32_t)v;
       if (v32 < -(int32_t)s.max_abs_u || v32 > (int32_t)s.max_abs_u) {
-        err = "FPLS dense u[" + std::to_string(j) + "] (" + std::to_string(v32) + ") exceeds max_abs_u (" +
+        err = "SLST dense u[" + std::to_string(j) + "] (" + std::to_string(v32) + ") exceeds max_abs_u (" +
               std::to_string(s.max_abs_u) + ")";
         return false;
       }
@@ -1935,11 +1935,11 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
     for (uint32_t i = 0; i < s.nnz; i++) {
       const uint32_t idx = rd32(pos);
       if (idx >= s.dim) {
-        err = "FPLS sparse index (" + std::to_string(idx) + ") >= dim (" + std::to_string(s.dim) + ")";
+        err = "SLST sparse index (" + std::to_string(idx) + ") >= dim (" + std::to_string(s.dim) + ")";
         return false;
       }
       if (i > 0 && idx <= s.indices[i - 1]) {
-        err = "FPLS sparse indices must be strictly increasing (at entry " + std::to_string(i) + ")";
+        err = "SLST sparse indices must be strictly increasing (at entry " + std::to_string(i) + ")";
         return false;
       }
       s.indices[i] = idx;
@@ -1950,7 +1950,7 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
       const int16_t v = (int16_t)rd16(pos);
       const int32_t v32 = (int32_t)v;
       if (v32 < -(int32_t)s.max_abs_u || v32 > (int32_t)s.max_abs_u) {
-        err = "FPLS sparse value[" + std::to_string(i) + "] (" + std::to_string(v32) + ") exceeds max_abs_u (" +
+        err = "SLST sparse value[" + std::to_string(i) + "] (" + std::to_string(v32) + ") exceeds max_abs_u (" +
               std::to_string(s.max_abs_u) + ")";
         return false;
       }
@@ -1966,7 +1966,7 @@ inline bool mi_steer_spec_parse(const u8 *raw, size_t len, uint32_t num_layers, 
 inline bool mi_steer_spec_read(const std::string &path, uint32_t num_layers, uint32_t expected_dim,
                                uint32_t expected_T, MISteerSpec &out, std::string &err) {
   std::vector<u8> raw;
-  if (!mi_read_regular_file_capped(path, MI_STEER_MAX_FPLS_BYTES, "FPLS steer spec file", raw, err)) return false;
+  if (!mi_read_regular_file_capped(path, MI_STEER_MAX_SLST_BYTES, "SLST steer spec file", raw, err)) return false;
   return mi_steer_spec_parse(raw.data(), raw.size(), num_layers, expected_dim, expected_T, out, err);
 }
 
@@ -1974,18 +1974,18 @@ inline bool mi_steer_spec_write(const std::string &path, const MISteerSpec &s, s
   const std::vector<u8> raw = mi_steer_spec_serialize(s);
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f) {
-    err = "cannot open FPLS steer spec file for writing: " + path;
+    err = "cannot open SLST steer spec file for writing: " + path;
     return false;
   }
   f.write(reinterpret_cast<const char *>(raw.data()), (std::streamsize)raw.size());
   if (!f) {
-    err = "failed writing FPLS steer spec file: " + path;
+    err = "failed writing SLST steer spec file: " + path;
     return false;
   }
   return true;
 }
 
-// Strict causal partial order between a wired MI_LINEAR_TAP site (0=a, 1=m, 2=o)
+// Strict causal partial order between a wired MI_TAP site (0=a, 1=m, 2=o)
 // and an MI_STEER write site (0=post_attn/"O", 1=post_ffn/"D").
 inline bool mi_steer_is_causal_stage(uint32_t tap_layer, uint32_t tap_site_id, uint32_t steer_layer,
                                      uint32_t write_site_id) {
@@ -2190,15 +2190,15 @@ inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
   }
   if (cfg.tap_slots_policy > 0) {
     const size_t tap_off = out.size();
-    const size_t tap_bytes = 12 + 108 * (size_t)cfg.tap_slots_policy;
+    const size_t tap_bytes = 9 + 108 * (size_t)cfg.tap_slots_policy;
     out.resize(tap_off + tap_bytes, 0);
-    static constexpr char TAG8[8] = {'F', 'P', 'L', 'I', 'N', 'T', 'A', 'P'};
-    std::memcpy(out.data() + tap_off, TAG8, 8);
-    put32(out, tap_off + 8, (uint32_t)cfg.tap_slots_policy);
+    static constexpr char TAG5[5] = {'S', 'L', 'T', 'A', 'P'};
+    std::memcpy(out.data() + tap_off, TAG5, 5);
+    put32(out, tap_off + 5, (uint32_t)cfg.tap_slots_policy);
     for (unsigned s = 0; s < cfg.tap_slots_policy; s++) {
       if (s >= cfg.tap_slots.size() || !cfg.tap_slots[s].active) continue;
       const MITapSlot &ts = cfg.tap_slots[s];
-      const size_t base = tap_off + 12 + 108 * (size_t)s;
+      const size_t base = tap_off + 9 + 108 * (size_t)s;
       put32(out, base + 0, 1u);
       put32(out, base + 4, ts.basis.layer);
       put32(out, base + 8, ts.basis.site_id);
@@ -2216,15 +2216,15 @@ inline std::vector<u8> mi_binding_bytes(const MIRequestConfig &cfg) {
   }
   if (cfg.steer_slots_policy > 0) {
     const size_t st_off = out.size();
-    const size_t st_bytes = 13 + 48 * (size_t)cfg.steer_slots_policy;
+    const size_t st_bytes = 11 + 48 * (size_t)cfg.steer_slots_policy;
     out.resize(st_off + st_bytes, 0);
-    static constexpr char TAG9[9] = {'F', 'P', 'M', 'I', 'S', 'T', 'E', 'E', 'R'};
-    std::memcpy(out.data() + st_off, TAG9, 9);
-    put32(out, st_off + 9, (uint32_t)cfg.steer_slots_policy);
+    static constexpr char TAG7[7] = {'S', 'L', 'S', 'T', 'E', 'E', 'R'};
+    std::memcpy(out.data() + st_off, TAG7, 7);
+    put32(out, st_off + 7, (uint32_t)cfg.steer_slots_policy);
     for (unsigned s = 0; s < cfg.steer_slots_policy; s++) {
       if (s >= cfg.steer_slots.size() || !cfg.steer_slots[s].active) continue;
       const MISteerSpec &sp = cfg.steer_slots[s].spec;
-      const size_t base = st_off + 13 + 48 * (size_t)s;
+      const size_t base = st_off + 11 + 48 * (size_t)s;
       put32(out, base + 0, 1u);
       put32(out, base + 4, sp.layer);
       put32(out, base + 8, sp.write_site_id);
@@ -2275,7 +2275,7 @@ private:
 // requestH, and returns a BoundMIRequest proving that first-query Fiat-Shamir binding has occurred.
 inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH) {
   BLK_REQUIRE(cfg.enabled || cfg.jspace_slots_policy > 0 || cfg.tap_slots_policy > 0 || cfg.steer_slots_policy > 0,
-              "MI: bind_mi_request requires enabled MI, MI_JSPACE, MI_LINEAR_TAP, or MI_STEER config");
+              "MI: bind_mi_request requires enabled MI, MI_JSPACE, MI_TAP, or MI_STEER config");
   if (cfg.enabled) {
     BLK_REQUIRE(mi_is_valid_bank_size(cfg.bank_size), "MI: invalid bank_size");
     BLK_REQUIRE(cfg.log_slots == mi_log2_pow2(cfg.bank_size), "MI: log_slots mismatch");
@@ -2344,49 +2344,49 @@ inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH
     cfg.jspace_slots.clear();
   }
   if (cfg.tap_slots_policy > 0) {
-    BLK_REQUIRE(mi_is_valid_tap_slots(cfg.tap_slots_policy), "MI_LINEAR_TAP: invalid tap_slots_policy");
-    BLK_REQUIRE(cfg.tap_slots.size() == (size_t)cfg.tap_slots_policy, "MI_LINEAR_TAP: tap_slots size mismatch");
+    BLK_REQUIRE(mi_is_valid_tap_slots(cfg.tap_slots_policy), "MI_TAP: invalid tap_slots_policy");
+    BLK_REQUIRE(cfg.tap_slots.size() == (size_t)cfg.tap_slots_policy, "MI_TAP: tap_slots size mismatch");
     for (unsigned s = 0; s < cfg.tap_slots_policy; s++) {
       MITapSlot &ts = cfg.tap_slots[s];
       if (!ts.active) {
         ts = MITapSlot{};
         continue;
       }
-      BLK_REQUIRE(ts.basis.site_id < MI_SITE_COUNT, "MI_LINEAR_TAP: invalid site_id");
-      BLK_REQUIRE(ts.basis.repr_kind == MI_TAP_REPR_DENSE || ts.basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES,
-                  "MI_LINEAR_TAP: invalid repr_kind");
-      BLK_REQUIRE(ts.basis.repr_kind != MI_TAP_REPR_SPARSE_INDICES || ts.basis.max_abs_v == 1u,
-                  "MI_LINEAR_TAP: SPARSE_INDICES requires max_abs_v == 1");
-      BLK_REQUIRE(ts.t_start == 0 && ts.t_end == ts.T, "MI_LINEAR_TAP: requires t_start == 0 && t_end == T");
+      BLK_REQUIRE(ts.basis.site_id < MI_SITE_COUNT, "MI_TAP: invalid site_id");
+      BLK_REQUIRE(ts.basis.repr_kind == MI_TAP_REPR_DENSE || ts.basis.repr_kind == MI_TAP_REPR_SPARSE,
+                  "MI_TAP: invalid repr_kind");
+      BLK_REQUIRE(ts.basis.repr_kind != MI_TAP_REPR_SPARSE || ts.basis.max_abs_v == 1u,
+                  "MI_TAP: SPARSE requires max_abs_v == 1");
+      BLK_REQUIRE(ts.t_start == 0 && ts.t_end == ts.T, "MI_TAP: requires t_start == 0 && t_end == T");
       std::string ov_err;
       BLK_REQUIRE(mi_tap_check_no_overflow(ts.basis.site_dim, ts.T, ts.basis.rows, ts.basis.max_abs_v,
                                            ts.basis.max_abs_wire, ov_err),
-                  "MI_LINEAR_TAP: overflow guard failed");
-      BLK_REQUIRE(ts.basis.row_kinds.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: row_kinds size mismatch");
-      BLK_REQUIRE(ts.basis.row_scales.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: row_scales size mismatch");
-      for (uint8_t rk : ts.basis.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_LINEAR_TAP: invalid row_kind");
+                  "MI_TAP: overflow guard failed");
+      BLK_REQUIRE(ts.basis.row_kinds.size() == (size_t)ts.basis.rows, "MI_TAP: row_kinds size mismatch");
+      BLK_REQUIRE(ts.basis.row_scales.size() == (size_t)ts.basis.rows, "MI_TAP: row_scales size mismatch");
+      for (uint8_t rk : ts.basis.row_kinds) BLK_REQUIRE(rk <= MI_TAP_ROW_CUSTOM, "MI_TAP: invalid row_kind");
       if (ts.basis.repr_kind == MI_TAP_REPR_DENSE) {
         BLK_REQUIRE(ts.basis.V_tilde.size() == (size_t)ts.basis.rows * (size_t)ts.basis.site_dim,
-                    "MI_LINEAR_TAP: V_tilde size mismatch");
+                    "MI_TAP: V_tilde size mismatch");
         for (int32_t x : ts.basis.V_tilde) {
           const int64_t x64 = (int64_t)x;
           BLK_REQUIRE(x64 >= -(int64_t)ts.basis.max_abs_v && x64 <= (int64_t)ts.basis.max_abs_v,
-                      "MI_LINEAR_TAP: V_tilde entry exceeds max_abs_v");
+                      "MI_TAP: V_tilde entry exceeds max_abs_v");
         }
       } else {
-        BLK_REQUIRE(ts.basis.indices.size() == (size_t)ts.basis.rows, "MI_LINEAR_TAP: indices size mismatch");
+        BLK_REQUIRE(ts.basis.indices.size() == (size_t)ts.basis.rows, "MI_TAP: indices size mismatch");
         for (uint32_t m = 0; m < ts.basis.rows; m++) {
-          BLK_REQUIRE(ts.basis.indices[m] < ts.basis.site_dim, "MI_LINEAR_TAP: sparse index >= site_dim");
+          BLK_REQUIRE(ts.basis.indices[m] < ts.basis.site_dim, "MI_TAP: sparse index >= site_dim");
           BLK_REQUIRE(m == 0 || ts.basis.indices[m] > ts.basis.indices[m - 1],
-                      "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+                      "MI_TAP: sparse indices must be strictly increasing");
         }
       }
-      BLK_REQUIRE(ts.basis.digest == mi_compute_tap_basis_digest(ts.basis), "MI_LINEAR_TAP: basis digest mismatch");
-      BLK_REQUIRE(ts.C.size() == (size_t)ts.T * (size_t)ts.basis.rows, "MI_LINEAR_TAP: C size mismatch");
+      BLK_REQUIRE(ts.basis.digest == mi_compute_tap_basis_digest(ts.basis), "MI_TAP: basis digest mismatch");
+      BLK_REQUIRE(ts.C.size() == (size_t)ts.T * (size_t)ts.basis.rows, "MI_TAP: C size mismatch");
       const uint64_t B_max = mi_tap_bmax(ts.basis.site_dim, ts.basis.max_abs_v, ts.basis.max_abs_wire);
       for (int64_t c : ts.C)
-        BLK_REQUIRE(c >= -(int64_t)B_max && c <= (int64_t)B_max, "MI_LINEAR_TAP: coordinate exceeds B_max");
-      BLK_REQUIRE(ts.C_digest == mi_compute_tap_coords_digest(ts.C), "MI_LINEAR_TAP: C_digest mismatch");
+        BLK_REQUIRE(c >= -(int64_t)B_max && c <= (int64_t)B_max, "MI_TAP: coordinate exceeds B_max");
+      BLK_REQUIRE(ts.C_digest == mi_compute_tap_coords_digest(ts.C), "MI_TAP: C_digest mismatch");
     }
   } else {
     cfg.tap_slots.clear();
@@ -2401,7 +2401,7 @@ inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH
         continue;
       }
       std::string st_err;
-      BLK_REQUIRE(mi_steer_check_header(st.spec, 0u, 0u, 0u, st_err), "MI_STEER: invalid FPLS header");
+      BLK_REQUIRE(mi_steer_check_header(st.spec, 0u, 0u, 0u, st_err), "MI_STEER: invalid SLST header");
       if (st.spec.repr_kind == MI_STEER_REPR_DENSE) {
         BLK_REQUIRE(st.spec.u.size() == (size_t)st.spec.dim, "MI_STEER: DENSE u size mismatch");
         for (int16_t v : st.spec.u)
@@ -2409,7 +2409,7 @@ inline BoundMIRequest bind_mi_request(MIRequestConfig cfg, std::string &requestH
                       "MI_STEER: u entry exceeds max_abs_u");
       } else {
         BLK_REQUIRE(st.spec.indices.size() == (size_t)st.spec.nnz && st.spec.values.size() == (size_t)st.spec.nnz,
-                    "MI_STEER: SPARSE_INDICES payload size mismatch");
+                    "MI_STEER: SPARSE payload size mismatch");
         for (uint32_t i = 0; i < st.spec.nnz; i++) {
           BLK_REQUIRE(st.spec.indices[i] < st.spec.dim, "MI_STEER: sparse index >= dim");
           BLK_REQUIRE(i == 0 || st.spec.indices[i] > st.spec.indices[i - 1],
@@ -2593,14 +2593,14 @@ inline void mi_jspace_build_slot_claim(const BoundMIRequest &bound, uint32_t slo
   out_y_pub = mi_jspace_fold_rhs(slot, out_gamma, zt_msb);
 }
 
-// ---- MI_LINEAR_TAP Fiat-Shamir gamma derivation, folding, coordinates, and claim builder ----
+// ---- MI_TAP Fiat-Shamir gamma derivation, folding, coordinates, and claim builder ----
 
 // Fiat-Shamir challenge gamma_s in E derived from finalized requestH digest and slot index slot_s.
-// Domain tag: "FPLTGAMMA" (9B) || req_digest[32] || u32(slot_s) || u32(ctr) under
-// Hasher(Tag(Domain::STATEMENT), MI_TAP_GAMMA_HASH_IDX = 0x46504c470001ull), with canonical
+// Domain tag: "SLTGAMMA" (8B) || req_digest[32] || u32(slot_s) || u32(ctr) under
+// Hasher(Tag(Domain::STATEMENT), MI_TAP_GAMMA_HASH_IDX = 0x534c54470001ull), with canonical
 // rejection sampling (< blk::P) over 4 little-endian u64 words per 32-byte BLAKE2b digest.
 inline E mi_derive_tap_gamma(const Digest &req_digest, uint32_t slot_s) {
-  static constexpr u8 DOMAIN_TAG[9] = {'F', 'P', 'L', 'T', 'G', 'A', 'M', 'M', 'A'};
+  static constexpr u8 DOMAIN_TAG[8] = {'S', 'L', 'T', 'G', 'A', 'M', 'M', 'A'};
   u8 req_bytes[DIGEST_BYTES];
   digest_to_bytes(req_digest, req_bytes);
   u64 limbs[3] = {0, 0, 0};
@@ -2622,16 +2622,16 @@ inline E mi_derive_tap_gamma(const Digest &req_digest, uint32_t slot_s) {
 
 // Computes folded weight vector w[0..site_dim-1] in E:
 //   - DENSE:          w[j] = sum_{m=0}^{rows-1} gamma^m * V_tilde[m * site_dim + j]
-//   - SPARSE_INDICES: w[indices[m]] = gamma^m (0 elsewhere; indices are strictly increasing)
+//   - SPARSE: w[indices[m]] = gamma^m (0 elsewhere; indices are strictly increasing)
 inline std::vector<E> mi_tap_fold_weights(const MITapBasis &basis, const E &gamma) {
   const uint32_t D = basis.site_dim;
   const uint32_t R = basis.rows;
-  BLK_REQUIRE(D >= 1 && D <= MI_TAP_MAX_DIM && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_LINEAR_TAP: invalid basis shape");
+  BLK_REQUIRE(D >= 1 && D <= MI_TAP_MAX_DIM && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_TAP: invalid basis shape");
   std::vector<E> gamma_pow(R, E::one());
   for (uint32_t m = 1; m < R; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
   std::vector<E> w(D, E::zero());
   if (basis.repr_kind == MI_TAP_REPR_DENSE) {
-    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_LINEAR_TAP: V_tilde size mismatch");
+    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_TAP: V_tilde size mismatch");
     for (uint32_t m = 0; m < R; m++) {
       const E &gm = gamma_pow[m];
       const int32_t *row = basis.V_tilde.data() + (size_t)m * (size_t)D;
@@ -2641,12 +2641,12 @@ inline std::vector<E> mi_tap_fold_weights(const MITapBasis &basis, const E &gamm
       }
     }
   } else {
-    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES, "MI_LINEAR_TAP: invalid repr_kind");
-    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_LINEAR_TAP: indices size mismatch");
+    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE, "MI_TAP: invalid repr_kind");
+    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_TAP: indices size mismatch");
     for (uint32_t m = 0; m < R; m++) {
       const uint32_t idx = basis.indices[m];
-      BLK_REQUIRE(idx < D, "MI_LINEAR_TAP: sparse index >= site_dim");
-      BLK_REQUIRE(m == 0 || idx > basis.indices[m - 1], "MI_LINEAR_TAP: sparse indices must be strictly increasing");
+      BLK_REQUIRE(idx < D, "MI_TAP: sparse index >= site_dim");
+      BLK_REQUIRE(m == 0 || idx > basis.indices[m - 1], "MI_TAP: sparse indices must be strictly increasing");
       w[idx] = gamma_pow[m];
     }
   }
@@ -2655,15 +2655,15 @@ inline std::vector<E> mi_tap_fold_weights(const MITapBasis &basis, const E &gamm
 
 // Computes exact integer coordinates C[t * rows + m] from wire_td[t * site_dim + j]:
 //   - DENSE:          C[t * R + m] = sum_{j=0}^{D-1} V_tilde[m * D + j] * wire_td[t * D + j]
-//   - SPARSE_INDICES: C[t * R + m] = wire_td[t * D + indices[m]]
+//   - SPARSE: C[t * R + m] = wire_td[t * D + indices[m]]
 inline std::vector<int64_t> mi_tap_compute_coords(const MITapBasis &basis, const int32_t *wire_td, uint32_t T) {
   const uint32_t D = basis.site_dim;
   const uint32_t R = basis.rows;
   BLK_REQUIRE(D >= 1 && D <= MI_TAP_MAX_DIM && T >= 2 && T <= MI_TAP_MAX_T && R >= 1 && R <= MI_TAP_MAX_ROWS,
-              "MI_LINEAR_TAP: invalid compute_coords shape");
+              "MI_TAP: invalid compute_coords shape");
   std::vector<int64_t> C((size_t)T * (size_t)R, 0);
   if (basis.repr_kind == MI_TAP_REPR_DENSE) {
-    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_LINEAR_TAP: V_tilde size mismatch");
+    BLK_REQUIRE(basis.V_tilde.size() == (size_t)R * (size_t)D, "MI_TAP: V_tilde size mismatch");
     for (uint32_t t = 0; t < T; t++) {
       const int32_t *wt = wire_td + (size_t)t * (size_t)D;
       int64_t *ct = C.data() + (size_t)t * (size_t)R;
@@ -2675,14 +2675,14 @@ inline std::vector<int64_t> mi_tap_compute_coords(const MITapBasis &basis, const
       }
     }
   } else {
-    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE_INDICES, "MI_LINEAR_TAP: invalid repr_kind");
-    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_LINEAR_TAP: indices size mismatch");
+    BLK_REQUIRE(basis.repr_kind == MI_TAP_REPR_SPARSE, "MI_TAP: invalid repr_kind");
+    BLK_REQUIRE(basis.indices.size() == (size_t)R, "MI_TAP: indices size mismatch");
     for (uint32_t t = 0; t < T; t++) {
       const int32_t *wt = wire_td + (size_t)t * (size_t)D;
       int64_t *ct = C.data() + (size_t)t * (size_t)R;
       for (uint32_t m = 0; m < R; m++) {
         const uint32_t idx = basis.indices[m];
-        BLK_REQUIRE(idx < D, "MI_LINEAR_TAP: sparse index >= site_dim");
+        BLK_REQUIRE(idx < D, "MI_TAP: sparse index >= site_dim");
         ct[m] = (int64_t)wt[idx];
       }
     }
@@ -2693,13 +2693,13 @@ inline std::vector<int64_t> mi_tap_compute_coords(const MITapBasis &basis, const
 // Computes folded public RHS y_pub in E at random token challenge point zt_msb:
 //   y_pub = sum_{m=0}^{rows-1} gamma^m * sum_{t=0}^{T-1} eq(zt_msb, t) * blk::from_i64(C[t * rows + m]).
 inline E mi_tap_fold_rhs(const MITapSlot &slot, const E &gamma, const std::vector<E> &zt_msb) {
-  BLK_REQUIRE(slot.active, "MI_LINEAR_TAP: fold_rhs requires active slot");
+  BLK_REQUIRE(slot.active, "MI_TAP: fold_rhs requires active slot");
   const uint32_t T = slot.T;
   const uint32_t R = slot.basis.rows;
-  BLK_REQUIRE(T >= 2 && T <= MI_TAP_MAX_T && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_LINEAR_TAP: invalid fold_rhs shape");
-  BLK_REQUIRE(slot.C.size() == (size_t)T * (size_t)R, "MI_LINEAR_TAP: slot C size mismatch");
+  BLK_REQUIRE(T >= 2 && T <= MI_TAP_MAX_T && R >= 1 && R <= MI_TAP_MAX_ROWS, "MI_TAP: invalid fold_rhs shape");
+  BLK_REQUIRE(slot.C.size() == (size_t)T * (size_t)R, "MI_TAP: slot C size mismatch");
   const std::vector<E> eq_t = mi_eq_table_msb(zt_msb);
-  BLK_REQUIRE(eq_t.size() == (size_t)T, "MI_LINEAR_TAP: eq_t size != slot T");
+  BLK_REQUIRE(eq_t.size() == (size_t)T, "MI_TAP: eq_t size != slot T");
   std::vector<E> gamma_pow(R, E::one());
   for (uint32_t m = 1; m < R; m++) gamma_pow[m] = gamma_pow[m - 1] * gamma;
   E y_pub = E::zero();
@@ -2714,16 +2714,16 @@ inline E mi_tap_fold_rhs(const MITapSlot &slot, const E &gamma, const std::vecto
   return y_pub;
 }
 
-// Verifier-safe MI_LINEAR_TAP claim builder: requires BoundMIRequest so the verifier cannot derive
-// gamma_s, folded weights w, or folded RHS y_pub without having bound the MI_LINEAR_TAP config
+// Verifier-safe MI_TAP claim builder: requires BoundMIRequest so the verifier cannot derive
+// gamma_s, folded weights w, or folded RHS y_pub without having bound the MI_TAP config
 // and coordinates into requestH first.
 inline void mi_tap_build_slot_claim(const BoundMIRequest &bound, uint32_t slot_s, const std::vector<E> &zt_msb,
                                     E &out_gamma, std::vector<E> &out_w, E &out_y_pub) {
   const MIRequestConfig &cfg = bound.cfg();
   BLK_REQUIRE(slot_s < cfg.tap_slots_policy && slot_s < cfg.tap_slots.size(),
-              "MI_LINEAR_TAP: slot index out of range");
+              "MI_TAP: slot index out of range");
   const MITapSlot &slot = cfg.tap_slots[slot_s];
-  BLK_REQUIRE(slot.active, "MI_LINEAR_TAP: build_slot_claim requested for inactive slot");
+  BLK_REQUIRE(slot.active, "MI_TAP: build_slot_claim requested for inactive slot");
   out_gamma = mi_derive_tap_gamma(bound.req_digest(), slot_s);
   out_w = mi_tap_fold_weights(slot.basis, out_gamma);
   out_y_pub = mi_tap_fold_rhs(slot, out_gamma, zt_msb);
@@ -2750,9 +2750,9 @@ inline E mi_steer_eval_delta_E(const MISteerSpec &spec, const std::vector<int64_
       if (spec.u[j] != 0) u_feat = u_feat + ew[j] * blk::from_i64((int64_t)spec.u[j]);
     }
   } else {
-    BLK_REQUIRE(spec.repr_kind == MI_STEER_REPR_SPARSE_INDICES, "MI_STEER: invalid repr_kind");
+    BLK_REQUIRE(spec.repr_kind == MI_STEER_REPR_SPARSE, "MI_STEER: invalid repr_kind");
     BLK_REQUIRE(spec.indices.size() == (size_t)spec.nnz && spec.values.size() == (size_t)spec.nnz,
-                "MI_STEER: SPARSE_INDICES payload size mismatch");
+                "MI_STEER: SPARSE payload size mismatch");
     for (uint32_t i = 0; i < spec.nnz; i++) {
       const uint32_t idx = spec.indices[i];
       BLK_REQUIRE(idx < spec.dim, "MI_STEER: sparse index >= dim");

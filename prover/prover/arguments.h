@@ -65,7 +65,7 @@ struct Arguments {
   // MI_JSPACE low-rank projection options (mi_jspace):
   std::vector<std::string> mi_jspace_paths;
   bool mi_jspace_corrupt = false;
-  // MI_LINEAR_TAP unified linear tap options (mi_linear_tap):
+  // MI_TAP unified linear tap options (mi_tap):
   std::vector<std::string> mi_tap_paths;
   bool mi_tap_corrupt = false;
   // MI_STEER verifiable closed-loop activation steering options (mi_steer, non_zk 1 only):

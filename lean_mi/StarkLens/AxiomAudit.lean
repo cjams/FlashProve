@@ -1,13 +1,13 @@
-import MIBank.Constants
-import MIBank.NoWrap
-import MIBank.Polynomials
-import MIBank.Booleanity
-import MIBank.CrossLink
-import MIBank.Completeness
-import MIBank.GoldilocksField
-import MIBank.JSpace
-import MIBank.LinearTap
-import MIBank.LinearSteer
+import StarkLens.Constants
+import StarkLens.NoWrap
+import StarkLens.Polynomials
+import StarkLens.Booleanity
+import StarkLens.CrossLink
+import StarkLens.Completeness
+import StarkLens.GoldilocksField
+import StarkLens.JSpace
+import StarkLens.Tap
+import StarkLens.Steer
 
 /-!
 # Axiom Audit & Llama-3-8B Non-Vacuity Witnesses
@@ -21,7 +21,7 @@ import MIBank.LinearSteer
    ZERO custom axioms.
 -/
 
-namespace MIBank.Audit
+namespace StarkLens.Audit
 
 /-! ### Non-Vacuity Examples for Llama-3-8B (`d = 4096, T = 256, lt = 8, P = 4`) -/
 
@@ -343,7 +343,7 @@ example :
   exact ⟨rfl, rfl, rfl, rfl,
     Nat.le_trans (Nat.le_of_eq (countFieldPred_congr_dec _ _ _)) hbat⟩
 
-/-! ### Non-Vacuity Examples for `MI_LINEAR_TAP` (Multi-Model, Stacked Mixed-Row & Aeneas Spec) -/
+/-! ### Non-Vacuity Examples for `MI_TAP` (Multi-Model, Stacked Mixed-Row & Aeneas Spec) -/
 
 /-- Helper wire tensor bounded by `wMax`: `wire(t, 0) = wMax` and `0` elsewhere. -/
 def tapUnitWire (wMax : Int) : Nat → Nat → Int := fun _ j => if j = 0 then wMax else 0
@@ -442,12 +442,12 @@ def goodfireSparseIdx : Fin 64 → Fin 14336 :=
     `site_dim = 14336, R = 64, S_v = 1, max_abs_wire = 4095, lt = 8, T = 256`):
     Model-agnostic capacity witness (MLP sites 3/4 have `TapSiteId.wiredInG = false` and are
     currently refused by `cp_prove`/`cp_verify`). Instantiates `tapCheckBounds`,
-    `SPARSE_INDICES` honest completeness, AND a single `+1` forgery on neuron `0` triggering
+    `SPARSE` honest completeness, AND a single `+1` forgery on neuron `0` triggering
     `≤ 71 * (p^3)^8` out of `(p^3)^9` (`71 * 2^185 < p^3`)! -/
 example :
     let params : TapSlotParams :=
       { siteDim := 14336, seqLen := 256, rows := 64,
-        maxAbsV := 1, maxAbsWire := 4095, reprKind := .sparseIndices }
+        maxAbsV := 1, maxAbsWire := 4095, reprKind := .sparse }
     let wire := tapUnitWire 4095
     let C_forged : Nat → Nat → Int := fun t m =>
       if t = 0 ∧ m = 0 then 4096 else if m = 0 then 4095 else 0
@@ -553,13 +553,13 @@ example :
 
 /-- Example 14 (Aeneas-Ready Pure Executable `tapVerifySlot` Non-Vacuity):
     End-to-end instantiation of `tapVerifySlot_complete_sparse` and `tapVerifySlot_sound_sparse_GoldilocksE`
-    on a concrete `SPARSE_INDICES` array instance (`siteDim = 8, seqLen = 4, lt = 2, rows = 2,
+    on a concrete `SPARSE` array instance (`siteDim = 8, seqLen = 4, lt = 2, rows = 2,
     indices = #[1, 5]`), confirming `tapCheckBounds`, `tapCheckSparseIndices`, `tapFoldWeightsSparse`,
     `tapEvalRhs`, and `tapVerifySlot` execute and verify cleanly! -/
 example :
     let p : TapSlotParams :=
       { siteDim := 8, seqLen := 4, rows := 2,
-        maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparseIndices }
+        maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparse }
     let indices : Array Nat := #[1, 5]
     let wire : Nat → Nat → Int := fun _ j => if j = 1 then 100 else if j = 5 then -50 else 0
     let C_forged : Array Int := #[101, -50, 100, -50, 100, -50, 100, -50]
@@ -575,7 +575,7 @@ example :
       tapVerifySlot p 2 #[] indices C_forged (wireEvalFn z) γ z = true) ≤
       3 * (GOLDILOCKS_P ^ 3) ^ 2 := by
   have hsnd := tapVerifySlot_sound_sparse_GoldilocksE
-    { siteDim := 8, seqLen := 4, rows := 2, maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparseIndices }
+    { siteDim := 8, seqLen := 4, rows := 2, maxAbsV := 1, maxAbsWire := 2047, reprKind := .sparse }
     2 #[] #[1, 5] #[101, -50, 100, -50, 100, -50, 100, -50]
     (fun _ j => if j = 1 then 100 else if j = 5 then -50 else 0)
     rfl
@@ -586,7 +586,7 @@ example :
       decide⟩)
   exact ⟨by decide, by decide, hsnd.1, hsnd.2⟩
 
-/-! ### Non-Vacuity Examples for `MI_STEER` (`FPLS` Closed-Loop CAST, Benign Zero-Tax & Aeneas Spec) -/
+/-! ### Non-Vacuity Examples for `MI_STEER` (`SLST` Closed-Loop CAST, Benign Zero-Tax & Aeneas Spec) -/
 
 /-- Example 15 (Theorem W1 + W2 — Causality, Benign Zero-Intervention CAST & Triggered Latch):
     Verifies a Llama-3-8B `config8` closed-loop pair:
@@ -606,7 +606,7 @@ example :
     isCausal 0  .mlpUp       1  .postFfn  = false ∧
     steerCheckSpec
       { version := 1, layer := 1, writeSite := .postAttn, dim := 4,
-        reprKind := .sparseIndices, nnz := 8, gateMode := .const,
+        reprKind := .sparse, nnz := 8, gateMode := .const,
         flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
         alpha := 1, shift := 0, maxAbsW := 10, maxAbsU := 10, threshold := 0 }
       32 4 4 0 0 .residAttnIn 0 = false ∧
@@ -631,7 +631,7 @@ example :
     dimensions (`siteDim = d = 4096, lJ = 12, T = 256, lt = 8, R = 130, W = 4`):
     - Prover skips steering (`Delta_prov = 0`) when the true activation score triggers
       `C_true(0, 0) = 32767 * 2047 > 1000000` (`alpha = -4096, u(0) = 1000`).
-    - Total closed-loop cheating triples `(γ, z_tap, z_steer)` passing BOTH `MI_LINEAR_TAP`
+    - Total closed-loop cheating triples `(γ, z_tap, z_steer)` passing BOTH `MI_TAP`
       AND `MI_STEER` are at most `157 * (p^3)^28` out of `(p^3)^29` (`157 * 2^184 < p^3`,
       >184 bits of closed-loop soundness!). -/
 example :
@@ -677,14 +677,14 @@ example :
 
 /-- Example 17 (Aeneas-Ready Pure Executable `steerVerifySlot` Non-Vacuity — Sparse & Dense):
     Instantiates `steerCheckSpec`, `steerEvalGates`, `steerVerifySlot_complete_sparse`, AND
-    `steerVerifySlot_sound_sparse_GoldilocksE` on a concrete `SPARSE_INDICES` + `COND_SPAN_MAX`
+    `steerVerifySlot_sound_sparse_GoldilocksE` on a concrete `SPARSE` + `COND_SPAN_MAX`
     steer instance (`dim = 8, lJ = 3, lt = 2, T = 4, nnz = 2, sparseIdx = #[1, 5],
     sparseVal = #[10, -20]`), confirming the pure verifier executes and catches a skipped steer
     with cheating count `≤ 5 * (p^3)^4` out of `(p^3)^5`! -/
 example :
     let p : SteerSpecParams :=
       { version := 1, layer := 15, writeSite := .postFfn, dim := 8,
-        reprKind := .sparseIndices, nnz := 2, gateMode := .condSpanMax,
+        reprKind := .sparse, nnz := 2, gateMode := .condSpanMax,
         flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
         alpha := -100, shift := 0, maxAbsW := 8192, maxAbsU := 32767, threshold := 50 }
     let C_pub : Array Int := #[10, 80, 20, 10]
@@ -700,7 +700,7 @@ example :
       5 * (GOLDILOCKS_P ^ 3) ^ 4 := by
   let p : SteerSpecParams :=
     { version := 1, layer := 15, writeSite := .postFfn, dim := 8,
-      reprKind := .sparseIndices, nnz := 2, gateMode := .condSpanMax,
+      reprKind := .sparse, nnz := 2, gateMode := .condSpanMax,
       flags := 1, srcTapSlot := 0, srcRowIdx := 0, tStart := 0, tEnd := 0,
       alpha := -100, shift := 0, maxAbsW := 8192, maxAbsU := 32767, threshold := 50 }
   have hsnd := steerVerifySlot_sound_sparse_GoldilocksE
@@ -773,191 +773,191 @@ example :
 
 /-! ### Mechanical Axiom Audit (`#print axioms`) on ALL Main Theorems -/
 
-#print axioms MIBank.worst_case_score_bound
-#print axioms MIBank.miFromI64_eq_ofInt
-#print axioms MIBank.innerProd_abs_le
-#print axioms MIBank.no_wrap_token_exact
-#print axioms MIBank.no_wrap_exact_max
-#print axioms MIBank.no_wrap_exact_max_fp
-#print axioms MIBank.no_wrap_exact_max_from_activations
-#print axioms MIBank.no_wrap_exact_mean
-#print axioms MIBank.no_wrap_exact_mean_matrix
-#print axioms MIBank.no_wrap_exact_mean_from_activations
-#print axioms MIBank.univariate_roots_le_deg
-#print axioms MIBank.multilinear_schwartz_zippel
-#print axioms MIBank.booleanity_zero_check_iff
-#print axioms MIBank.booleanity_is_binary_iff
-#print axioms MIBank.booleanity_zero_check_soundness
-#print axioms MIBank.psc_epsilon_soundness
-#print axioms MIBank.psc_round_degree2_soundness
-#print axioms MIBank.psc_y_round_soundness
-#print axioms MIBank.mi_booleanity_psc_total_soundness
-#print axioms MIBank.cross_link_tie_iff
-#print axioms MIBank.cross_link_tie_soundness
-#print axioms MIBank.evalPoly_finToList_eq_batchSumPow
-#print axioms MIBank.batch_soundness
-#print axioms MIBank.bitSum_natBit_eq
-#print axioms MIBank.miFillSlotWitness_isBit
-#print axioms MIBank.honest_witness_completeness
-#print axioms MIBank.goldilocks_p_prime
-#print axioms MIBank.GoldilocksF.fieldCard_GoldilocksF
-#print axioms MIBank.GoldilocksF.nr_not_cube
-#print axioms MIBank.GoldilocksE.fieldCard_GoldilocksE
-#print axioms MIBank.jspace_max_bmax_nowrap
-#print axioms MIBank.jspace_bmax_nowrap_of_le
-#print axioms MIBank.jspace_coord_true_abs_le
-#print axioms MIBank.jspace_nowrap_iff
-#print axioms MIBank.jspace_nowrap_iff_E
-#print axioms MIBank.jspace_exact_int_from_activations
-#print axioms MIBank.jspace_exact_int_from_activations_E
-#print axioms MIBank.jspace_lhs_sub_rhs_eq
-#print axioms MIBank.jspace_lhs_sub_rhs_eq_mle
-#print axioms MIBank.jspace_lhs_sub_rhs_int_eq
-#print axioms MIBank.allChallengePairs_length
-#print axioms MIBank.countPairPredGammaFirst_eq_allChallengePairs
-#print axioms MIBank.countPairPredGammaFirst_eq_ZFirst
-#print axioms MIBank.batchSumPow_roots_le
-#print axioms MIBank.jspace_soundness_two_stage_reverse
-#print axioms MIBank.jspace_soundness_reverse_order
-#print axioms MIBank.jspace_soundness_same_order
-#print axioms MIBank.jspace_end_to_end_soundness_GoldilocksE
-#print axioms MIBank.jspace_honest_completeness_field
-#print axioms MIBank.jspace_honest_completeness
-#print axioms MIBank.jspace_slot_inactive_trivial
-#print axioms MIBank.jspace_slot_unique_group
-#print axioms MIBank.jspace_multislot_composition
-#print axioms MIBank.jspace_combined_batch_soundness
-#print axioms MIBank.jspace_llama3_8b_params
-#print axioms MIBank.tap_max_t_eq_pow
-#print axioms MIBank.tap_max_bmax_nowrap
-#print axioms MIBank.tap_max_dims_bmax_le
-#print axioms MIBank.tap_bmax_nowrap_of_le
-#print axioms MIBank.tap_bmax_nowrap_of_dims
-#print axioms MIBank.tap_coord_true_sparse_eq_dense
-#print axioms MIBank.tap_coord_true_dense_abs_le
-#print axioms MIBank.tap_coord_true_sparse_abs_le_wire
-#print axioms MIBank.tap_coord_true_sparse_abs_le
-#print axioms MIBank.tap_nowrap_iff
-#print axioms MIBank.tap_nowrap_iff_E
-#print axioms MIBank.tap_dense_exact_int_iff
-#print axioms MIBank.tap_dense_exact_int_iff_E
-#print axioms MIBank.tap_sparse_exact_int_iff
-#print axioms MIBank.tap_sparse_exact_int_iff_E
-#print axioms MIBank.tap_fold_sparse_eq_dense_field
-#print axioms MIBank.tap_fold_sparse_eq_dense_E
-#print axioms MIBank.tap_fold_sparse_injective_hit
-#print axioms MIBank.tap_fold_sparse_miss
-#print axioms MIBank.tap_lhs_sparse_eq_dense
-#print axioms MIBank.tap_lhs_sparse_int_eq_dense_int
-#print axioms MIBank.tap_dense_soundness_GoldilocksE
-#print axioms MIBank.tap_sparse_soundness_GoldilocksE
-#print axioms MIBank.tap_unified_soundness_GoldilocksE
-#print axioms MIBank.tap_dense_honest_completeness
-#print axioms MIBank.tap_sparse_honest_completeness
-#print axioms MIBank.tap_stack_coord_probe
-#print axioms MIBank.tap_stack_coord_jpp
-#print axioms MIBank.tap_stack_coord_neuron
-#print axioms MIBank.tap_stack_entry_abs_le
-#print axioms MIBank.tap_stack_honest_completeness
-#print axioms MIBank.tap_stack_soundness_GoldilocksE
-#print axioms MIBank.tap_slot_inactive_trivial
-#print axioms MIBank.tap_slot_unique_group
-#print axioms MIBank.tap_combined_batch_soundness
-#print axioms MIBank.tap_llama3_8b_stacked_L15_params
-#print axioms MIBank.tap_llama3_8b_goodfire_mlp_sparse_params
-#print axioms MIBank.tap_70b_mlp_dense_params
-#print axioms MIBank.tapCheckBounds_sound
-#print axioms MIBank.tapCheckSparseIndices_sound
-#print axioms MIBank.tapCheckCoordsRange_sound
-#print axioms MIBank.tapFoldWeightsDense_getElem
-#print axioms MIBank.tapFoldWeightsSparse_eq_sparseSum
-#print axioms MIBank.tapFoldWeightsSparse_hit
-#print axioms MIBank.tapFoldWeightsSparse_miss
-#print axioms MIBank.tapEvalRhs_eq_tapRhsInt
-#print axioms MIBank.tapVerifySlot_sound_dense_GoldilocksE
-#print axioms MIBank.tapVerifySlot_sound_sparse_GoldilocksE
-#print axioms MIBank.tapVerifySlot_complete_dense
-#print axioms MIBank.tapVerifySlot_complete_sparse
-#print axioms MIBank.steer_limb_bounds_exact
-#print axioms MIBank.isCausal_iff_stageCausalLt
-#print axioms MIBank.isCausal_unwired_false
-#print axioms MIBank.stageCausalLt_irrefl
-#print axioms MIBank.stageCausalLt_asymm
-#print axioms MIBank.stageCausalLt_trans
-#print axioms MIBank.causalChain_rank_lt
-#print axioms MIBank.no_causal_cycle
-#print axioms MIBank.isCausal_same_layer_matrix
-#print axioms MIBank.isCausal_later_layer_false
-#print axioms MIBank.isCausal_earlier_layer_true
-#print axioms MIBank.steer_slot_delta_abs_le
-#print axioms MIBank.steer_total_delta_abs_le
-#print axioms MIBank.steer_delta_nowrap_iff
-#print axioms MIBank.steer_delta_nowrap_iff_E
-#print axioms MIBank.steer_5limb_nowrap_iff_E
-#print axioms MIBank.steer_residual_diff_nowrap_iff_E
-#print axioms MIBank.steerSymRoundDiv_zero
-#print axioms MIBank.steerSymRoundDiv_neg
-#print axioms MIBank.steerSymRoundDiv_half_pos
-#print axioms MIBank.steerSymRoundDiv_half_neg
-#print axioms MIBank.steerSymRoundDiv_eq_tdiv
-#print axioms MIBank.steerClamp_abs_le
-#print axioms MIBank.steerClamp_zero
-#print axioms MIBank.steerPrefixTriggered_iff
-#print axioms MIBank.steer_gate_abs_le
-#print axioms MIBank.steer_gate_inactive_zero
-#print axioms MIBank.steer_prefixTriggered_causal_prefix
-#print axioms MIBank.steer_condSpanMax_causal_prefix
-#print axioms MIBank.steer_gate_causal_prefix
-#print axioms MIBank.steer_condSpanMax_future_mutation_invariant
-#print axioms MIBank.steer_benign_zero_condGt
-#print axioms MIBank.steer_benign_zero_condSpanMax
-#print axioms MIBank.steer_triggered_condGt
-#print axioms MIBank.steer_triggered_condSpanMax
-#print axioms MIBank.steer_triggered_condLt
-#print axioms MIBank.steer_proportional_zero
-#print axioms MIBank.intToE_steerSparseToDense
-#print axioms MIBank.steerSparseToDense_hit
-#print axioms MIBank.steerSparseToDense_miss
-#print axioms MIBank.steerSparseToDense_abs_le
-#print axioms MIBank.steer_ufeat_sparse_eq_dense
-#print axioms MIBank.steer_rank1_dense_eq_dense2D
-#print axioms MIBank.steer_rank1_sparse_eq_dense2D
-#print axioms MIBank.steer_multislot_sum_eq_dense2D
-#print axioms MIBank.steer_rank1_dense_int_eq_dense2D_int
-#print axioms MIBank.steer_rank1_sparse_int_eq_dense2D_int
-#print axioms MIBank.mle_vecPrepend
-#print axioms MIBank.sumField_eqVec_eq_mle
-#print axioms MIBank.steerDenseEval2D_eq_mle2D
-#print axioms MIBank.steer_residual_check_iff
-#print axioms MIBank.steer_residual_soundness_field
-#print axioms MIBank.steer_residual_soundness_GoldilocksE
-#print axioms MIBank.steer_soundness_skipped_trigger_GoldilocksE
-#print axioms MIBank.steer_soundness_false_benign_steer_GoldilocksE
-#print axioms MIBank.steer_soundness_single_perturb_GoldilocksE
-#print axioms MIBank.steer_residual_honest_completeness_dense
-#print axioms MIBank.steer_residual_honest_completeness_sparse
-#print axioms MIBank.countClosedLoopPred_true
-#print axioms MIBank.countClosedLoopPred_le_of_tap
-#print axioms MIBank.countClosedLoopPred_le_of_steer
-#print axioms MIBank.steer_closed_loop_union_bound
-#print axioms MIBank.steer_closed_loop_soundness_GoldilocksE
-#print axioms MIBank.countSharedZtPred_true
-#print axioms MIBank.sum_allTuples_vecPrepend
-#print axioms MIBank.countSharedZtPred_le_of_tap
-#print axioms MIBank.countSharedZtPred_le_of_steer
-#print axioms MIBank.steer_closed_loop_shared_zt_soundness_GoldilocksE
-#print axioms MIBank.steer_closed_loop_honest_completeness
-#print axioms MIBank.steer_llama3_8b_config8_params
-#print axioms MIBank.steer_70b_class_params
-#print axioms MIBank.steer_70b_class_256_slots_params
-#print axioms MIBank.steerCheckSpec_sound
-#print axioms MIBank.steerEvalGates_size
-#print axioms MIBank.steerEvalGates_getElem
-#print axioms MIBank.steerEvalDelta_eq_rank1_dense
-#print axioms MIBank.steerEvalDelta_eq_rank1_sparse
-#print axioms MIBank.steerVerifySlot_sound_dense_GoldilocksE
-#print axioms MIBank.steerVerifySlot_sound_sparse_GoldilocksE
-#print axioms MIBank.steerVerifySlot_complete_dense
-#print axioms MIBank.steerVerifySlot_complete_sparse
+#print axioms StarkLens.worst_case_score_bound
+#print axioms StarkLens.miFromI64_eq_ofInt
+#print axioms StarkLens.innerProd_abs_le
+#print axioms StarkLens.no_wrap_token_exact
+#print axioms StarkLens.no_wrap_exact_max
+#print axioms StarkLens.no_wrap_exact_max_fp
+#print axioms StarkLens.no_wrap_exact_max_from_activations
+#print axioms StarkLens.no_wrap_exact_mean
+#print axioms StarkLens.no_wrap_exact_mean_matrix
+#print axioms StarkLens.no_wrap_exact_mean_from_activations
+#print axioms StarkLens.univariate_roots_le_deg
+#print axioms StarkLens.multilinear_schwartz_zippel
+#print axioms StarkLens.booleanity_zero_check_iff
+#print axioms StarkLens.booleanity_is_binary_iff
+#print axioms StarkLens.booleanity_zero_check_soundness
+#print axioms StarkLens.psc_epsilon_soundness
+#print axioms StarkLens.psc_round_degree2_soundness
+#print axioms StarkLens.psc_y_round_soundness
+#print axioms StarkLens.mi_booleanity_psc_total_soundness
+#print axioms StarkLens.cross_link_tie_iff
+#print axioms StarkLens.cross_link_tie_soundness
+#print axioms StarkLens.evalPoly_finToList_eq_batchSumPow
+#print axioms StarkLens.batch_soundness
+#print axioms StarkLens.bitSum_natBit_eq
+#print axioms StarkLens.miFillSlotWitness_isBit
+#print axioms StarkLens.honest_witness_completeness
+#print axioms StarkLens.goldilocks_p_prime
+#print axioms StarkLens.GoldilocksF.fieldCard_GoldilocksF
+#print axioms StarkLens.GoldilocksF.nr_not_cube
+#print axioms StarkLens.GoldilocksE.fieldCard_GoldilocksE
+#print axioms StarkLens.jspace_max_bmax_nowrap
+#print axioms StarkLens.jspace_bmax_nowrap_of_le
+#print axioms StarkLens.jspace_coord_true_abs_le
+#print axioms StarkLens.jspace_nowrap_iff
+#print axioms StarkLens.jspace_nowrap_iff_E
+#print axioms StarkLens.jspace_exact_int_from_activations
+#print axioms StarkLens.jspace_exact_int_from_activations_E
+#print axioms StarkLens.jspace_lhs_sub_rhs_eq
+#print axioms StarkLens.jspace_lhs_sub_rhs_eq_mle
+#print axioms StarkLens.jspace_lhs_sub_rhs_int_eq
+#print axioms StarkLens.allChallengePairs_length
+#print axioms StarkLens.countPairPredGammaFirst_eq_allChallengePairs
+#print axioms StarkLens.countPairPredGammaFirst_eq_ZFirst
+#print axioms StarkLens.batchSumPow_roots_le
+#print axioms StarkLens.jspace_soundness_two_stage_reverse
+#print axioms StarkLens.jspace_soundness_reverse_order
+#print axioms StarkLens.jspace_soundness_same_order
+#print axioms StarkLens.jspace_end_to_end_soundness_GoldilocksE
+#print axioms StarkLens.jspace_honest_completeness_field
+#print axioms StarkLens.jspace_honest_completeness
+#print axioms StarkLens.jspace_slot_inactive_trivial
+#print axioms StarkLens.jspace_slot_unique_group
+#print axioms StarkLens.jspace_multislot_composition
+#print axioms StarkLens.jspace_combined_batch_soundness
+#print axioms StarkLens.jspace_llama3_8b_params
+#print axioms StarkLens.tap_max_t_eq_pow
+#print axioms StarkLens.tap_max_bmax_nowrap
+#print axioms StarkLens.tap_max_dims_bmax_le
+#print axioms StarkLens.tap_bmax_nowrap_of_le
+#print axioms StarkLens.tap_bmax_nowrap_of_dims
+#print axioms StarkLens.tap_coord_true_sparse_eq_dense
+#print axioms StarkLens.tap_coord_true_dense_abs_le
+#print axioms StarkLens.tap_coord_true_sparse_abs_le_wire
+#print axioms StarkLens.tap_coord_true_sparse_abs_le
+#print axioms StarkLens.tap_nowrap_iff
+#print axioms StarkLens.tap_nowrap_iff_E
+#print axioms StarkLens.tap_dense_exact_int_iff
+#print axioms StarkLens.tap_dense_exact_int_iff_E
+#print axioms StarkLens.tap_sparse_exact_int_iff
+#print axioms StarkLens.tap_sparse_exact_int_iff_E
+#print axioms StarkLens.tap_fold_sparse_eq_dense_field
+#print axioms StarkLens.tap_fold_sparse_eq_dense_E
+#print axioms StarkLens.tap_fold_sparse_injective_hit
+#print axioms StarkLens.tap_fold_sparse_miss
+#print axioms StarkLens.tap_lhs_sparse_eq_dense
+#print axioms StarkLens.tap_lhs_sparse_int_eq_dense_int
+#print axioms StarkLens.tap_dense_soundness_GoldilocksE
+#print axioms StarkLens.tap_sparse_soundness_GoldilocksE
+#print axioms StarkLens.tap_unified_soundness_GoldilocksE
+#print axioms StarkLens.tap_dense_honest_completeness
+#print axioms StarkLens.tap_sparse_honest_completeness
+#print axioms StarkLens.tap_stack_coord_probe
+#print axioms StarkLens.tap_stack_coord_jpp
+#print axioms StarkLens.tap_stack_coord_neuron
+#print axioms StarkLens.tap_stack_entry_abs_le
+#print axioms StarkLens.tap_stack_honest_completeness
+#print axioms StarkLens.tap_stack_soundness_GoldilocksE
+#print axioms StarkLens.tap_slot_inactive_trivial
+#print axioms StarkLens.tap_slot_unique_group
+#print axioms StarkLens.tap_combined_batch_soundness
+#print axioms StarkLens.tap_llama3_8b_stacked_L15_params
+#print axioms StarkLens.tap_llama3_8b_goodfire_mlp_sparse_params
+#print axioms StarkLens.tap_70b_mlp_dense_params
+#print axioms StarkLens.tapCheckBounds_sound
+#print axioms StarkLens.tapCheckSparseIndices_sound
+#print axioms StarkLens.tapCheckCoordsRange_sound
+#print axioms StarkLens.tapFoldWeightsDense_getElem
+#print axioms StarkLens.tapFoldWeightsSparse_eq_sparseSum
+#print axioms StarkLens.tapFoldWeightsSparse_hit
+#print axioms StarkLens.tapFoldWeightsSparse_miss
+#print axioms StarkLens.tapEvalRhs_eq_tapRhsInt
+#print axioms StarkLens.tapVerifySlot_sound_dense_GoldilocksE
+#print axioms StarkLens.tapVerifySlot_sound_sparse_GoldilocksE
+#print axioms StarkLens.tapVerifySlot_complete_dense
+#print axioms StarkLens.tapVerifySlot_complete_sparse
+#print axioms StarkLens.steer_limb_bounds_exact
+#print axioms StarkLens.isCausal_iff_stageCausalLt
+#print axioms StarkLens.isCausal_unwired_false
+#print axioms StarkLens.stageCausalLt_irrefl
+#print axioms StarkLens.stageCausalLt_asymm
+#print axioms StarkLens.stageCausalLt_trans
+#print axioms StarkLens.causalChain_rank_lt
+#print axioms StarkLens.no_causal_cycle
+#print axioms StarkLens.isCausal_same_layer_matrix
+#print axioms StarkLens.isCausal_later_layer_false
+#print axioms StarkLens.isCausal_earlier_layer_true
+#print axioms StarkLens.steer_slot_delta_abs_le
+#print axioms StarkLens.steer_total_delta_abs_le
+#print axioms StarkLens.steer_delta_nowrap_iff
+#print axioms StarkLens.steer_delta_nowrap_iff_E
+#print axioms StarkLens.steer_5limb_nowrap_iff_E
+#print axioms StarkLens.steer_residual_diff_nowrap_iff_E
+#print axioms StarkLens.steerSymRoundDiv_zero
+#print axioms StarkLens.steerSymRoundDiv_neg
+#print axioms StarkLens.steerSymRoundDiv_half_pos
+#print axioms StarkLens.steerSymRoundDiv_half_neg
+#print axioms StarkLens.steerSymRoundDiv_eq_tdiv
+#print axioms StarkLens.steerClamp_abs_le
+#print axioms StarkLens.steerClamp_zero
+#print axioms StarkLens.steerPrefixTriggered_iff
+#print axioms StarkLens.steer_gate_abs_le
+#print axioms StarkLens.steer_gate_inactive_zero
+#print axioms StarkLens.steer_prefixTriggered_causal_prefix
+#print axioms StarkLens.steer_condSpanMax_causal_prefix
+#print axioms StarkLens.steer_gate_causal_prefix
+#print axioms StarkLens.steer_condSpanMax_future_mutation_invariant
+#print axioms StarkLens.steer_benign_zero_condGt
+#print axioms StarkLens.steer_benign_zero_condSpanMax
+#print axioms StarkLens.steer_triggered_condGt
+#print axioms StarkLens.steer_triggered_condSpanMax
+#print axioms StarkLens.steer_triggered_condLt
+#print axioms StarkLens.steer_proportional_zero
+#print axioms StarkLens.intToE_steerSparseToDense
+#print axioms StarkLens.steerSparseToDense_hit
+#print axioms StarkLens.steerSparseToDense_miss
+#print axioms StarkLens.steerSparseToDense_abs_le
+#print axioms StarkLens.steer_ufeat_sparse_eq_dense
+#print axioms StarkLens.steer_rank1_dense_eq_dense2D
+#print axioms StarkLens.steer_rank1_sparse_eq_dense2D
+#print axioms StarkLens.steer_multislot_sum_eq_dense2D
+#print axioms StarkLens.steer_rank1_dense_int_eq_dense2D_int
+#print axioms StarkLens.steer_rank1_sparse_int_eq_dense2D_int
+#print axioms StarkLens.mle_vecPrepend
+#print axioms StarkLens.sumField_eqVec_eq_mle
+#print axioms StarkLens.steerDenseEval2D_eq_mle2D
+#print axioms StarkLens.steer_residual_check_iff
+#print axioms StarkLens.steer_residual_soundness_field
+#print axioms StarkLens.steer_residual_soundness_GoldilocksE
+#print axioms StarkLens.steer_soundness_skipped_trigger_GoldilocksE
+#print axioms StarkLens.steer_soundness_false_benign_steer_GoldilocksE
+#print axioms StarkLens.steer_soundness_single_perturb_GoldilocksE
+#print axioms StarkLens.steer_residual_honest_completeness_dense
+#print axioms StarkLens.steer_residual_honest_completeness_sparse
+#print axioms StarkLens.countClosedLoopPred_true
+#print axioms StarkLens.countClosedLoopPred_le_of_tap
+#print axioms StarkLens.countClosedLoopPred_le_of_steer
+#print axioms StarkLens.steer_closed_loop_union_bound
+#print axioms StarkLens.steer_closed_loop_soundness_GoldilocksE
+#print axioms StarkLens.countSharedZtPred_true
+#print axioms StarkLens.sum_allTuples_vecPrepend
+#print axioms StarkLens.countSharedZtPred_le_of_tap
+#print axioms StarkLens.countSharedZtPred_le_of_steer
+#print axioms StarkLens.steer_closed_loop_shared_zt_soundness_GoldilocksE
+#print axioms StarkLens.steer_closed_loop_honest_completeness
+#print axioms StarkLens.steer_llama3_8b_config8_params
+#print axioms StarkLens.steer_70b_class_params
+#print axioms StarkLens.steer_70b_class_256_slots_params
+#print axioms StarkLens.steerCheckSpec_sound
+#print axioms StarkLens.steerEvalGates_size
+#print axioms StarkLens.steerEvalGates_getElem
+#print axioms StarkLens.steerEvalDelta_eq_rank1_dense
+#print axioms StarkLens.steerEvalDelta_eq_rank1_sparse
+#print axioms StarkLens.steerVerifySlot_sound_dense_GoldilocksE
+#print axioms StarkLens.steerVerifySlot_sound_sparse_GoldilocksE
+#print axioms StarkLens.steerVerifySlot_complete_dense
+#print axioms StarkLens.steerVerifySlot_complete_sparse
 
-end MIBank.Audit
+end StarkLens.Audit

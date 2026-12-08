@@ -1,15 +1,15 @@
-import MIBank.Constants
-import MIBank.NoWrap
-import MIBank.Polynomials
-import MIBank.Booleanity
-import MIBank.CrossLink
-import MIBank.GoldilocksField
-import MIBank.JSpace
+import StarkLens.Constants
+import StarkLens.NoWrap
+import StarkLens.Polynomials
+import StarkLens.Booleanity
+import StarkLens.CrossLink
+import StarkLens.GoldilocksField
+import StarkLens.JSpace
 
 /-!
-# Formal Verification of `MI_LINEAR_TAP` (Model-Agnostic Multi-Site Linear Tap)
+# Formal Verification of `MI_TAP` (Model-Agnostic Multi-Site Linear Tap)
 
-Proves all four core deliverables for FlashProve's `MI_LINEAR_TAP` protocol in pure Lean 4 core
+Proves all four core deliverables for FlashProve's `MI_TAP` protocol in pure Lean 4 core
 (zero Mathlib, zero `sorry`, zero `axiom`, zero `native_decide`):
 
 1. **Theorem T1 — Model-Agnostic Multi-Site Integer No-Wrap:**
@@ -17,10 +17,10 @@ Proves all four core deliverables for FlashProve's `MI_LINEAR_TAP` protocol in p
      `B_max = site_dim * S_v * max_abs_wire` and policy cap `B_max ≤ 2^48`
      (`2 * 2^48 < GOLDILOCKS_P`).
    - Proves `|C_true(t, m)| ≤ B_max` for BOTH `DENSE` (`|V(m,j)| ≤ S_v`, `|wire(t,j)| ≤ max_abs_wire`)
-     AND `SPARSE_INDICES` (`idx(m) < site_dim`, `S_v = 1`, `C_true(t, m) = wire(t, idx(m))`).
+     AND `SPARSE` (`idx(m) < site_dim`, `S_v = 1`, `C_true(t, m) = wire(t, idx(m))`).
    - Proves exact `Int` equality ↔ Goldilocks `F_p` / `GoldilocksE` equality.
 
-2. **Theorem T2 — Unified `DENSE` + `SPARSE_INDICES` Batched `γ`-Folded Schwartz–Zippel Soundness over `GoldilocksE`:**
+2. **Theorem T2 — Unified `DENSE` + `SPARSE` Batched `γ`-Folded Schwartz–Zippel Soundness over `GoldilocksE`:**
    - Defines `sparseToDense (idx : Fin R → Fin D) (m : Fin R) (j : Fin D) : Int := if j = idx m then 1 else 0`.
    - Proves exact algebraic equivalence: sparse folding `∑_{m | idx m = j} γ^m` equals dense
      folding with `sparseToDense idx` (and for strictly increasing / injective `idx`, equals `γ^m`
@@ -56,19 +56,19 @@ The theorems in this module assume the following runtime checks enforced by `cp_
   together with `G_g`'s 2-limb wire range constraints.
 - **Site resolution & wiring (`site_dim == model d/dq/f`, `wiredInG == true`):** enforced by
   `mi_resolve_site` + `cp_verify.cpp` (sites `0 (a)`, `1 (m)`, `2 (o)` are wired at `zt_g`;
-  sites `3 (s)`, `4 (u)` have `wiredInG = false` and are refused with `mi-linear-tap-site-unsupported`).
-- **`FPLT` ↔ `FPLC` header/digest binding:** enforced by `mi_tap_attach_coords` and
-  `BoundMIRequest::is_bound_in` (`"FPLINTAP"` absorbed into `requestH` prior to `γ` derivation).
+  sites `3 (s)`, `4 (u)` have `wiredInG = false` and are refused with `mi-tap-site-unsupported`).
+- **`SLTP` ↔ `SLTC` header/digest binding:** enforced by `mi_tap_attach_coords` and
+  `BoundMIRequest::is_bound_in` (`"SLTAP"` absorbed into `requestH` prior to `γ` derivation).
 -/
 
-namespace MIBank
+namespace StarkLens
 
-/-! ### `MI_LINEAR_TAP` Protocol Constants & Enums (mirroring `prover/mi/plan_rounds.h`) -/
+/-! ### `MI_TAP` Protocol Constants & Enums (mirroring `prover/mi/plan_rounds.h`) -/
 
-/-- Maximum number of `MI_LINEAR_TAP` slots (`mi_linear_tap <S>`). -/
+/-- Maximum number of `MI_TAP` slots (`mi_tap <S>`). -/
 def MI_TAP_MAX_SLOTS : Nat := 256
 
-/-- Maximum rows `R` per `MI_LINEAR_TAP` slot. -/
+/-- Maximum rows `R` per `MI_TAP` slot. -/
 def MI_TAP_MAX_ROWS : Nat := 1024
 
 /-- Maximum log2 sequence length `lt ≤ 12` (`T ≤ 4096`). -/
@@ -117,7 +117,7 @@ def TapSiteId.defaultMaxAbsWire : TapSiteId → Nat
 /-- Whether the site lives at short challenge point `zt_g` and is wired in `G_g`
     (mirrors `MITapSiteInfo::wired_in_g` in `mi_resolve_site`, `plan_rounds.h`):
     sites `0 (a)`, `1 (m)`, `2 (o)` are wired; MLP sites `3 (s)`, `4 (u)` live in `UF`
-    long tables and are refused by `cp_prove`/`cp_verify` (`mi-linear-tap-site-unsupported`). -/
+    long tables and are refused by `cp_prove`/`cp_verify` (`mi-tap-site-unsupported`). -/
 def TapSiteId.wiredInG : TapSiteId → Bool
   | .residAttnIn => true
   | .residMlpIn  => true
@@ -125,15 +125,15 @@ def TapSiteId.wiredInG : TapSiteId → Bool
   | .mlpGateSilu => false
   | .mlpUp       => false
 
-/-- Basis representation kind mirroring `MI_TAP_REPR_DENSE = 0`, `MI_TAP_REPR_SPARSE_INDICES = 1`. -/
+/-- Basis representation kind mirroring `MI_TAP_REPR_DENSE = 0`, `MI_TAP_REPR_SPARSE = 1`. -/
 inductive TapReprKind where
   | dense
-  | sparseIndices
+  | sparse
   deriving DecidableEq, Repr
 
 def TapReprKind.toNat : TapReprKind → Nat
   | .dense         => 0
-  | .sparseIndices => 1
+  | .sparse => 1
 
 /-- Semantic row tag metadata (`0 = PROBE`, `1 = JPP_SVD`, `2 = NEURON`, `3 = CUSTOM`). -/
 inductive TapRowKind where
@@ -199,9 +199,9 @@ theorem intToE_one : intToE 1 = 1 := by
   rw [intToGoldilocks_one]
   rfl
 
-/-! ### Theorem T1: Model-Agnostic Multi-Site Integer No-Wrap (`DENSE` & `SPARSE_INDICES`) -/
+/-! ### Theorem T1: Model-Agnostic Multi-Site Integer No-Wrap (`DENSE` & `SPARSE`) -/
 
-/-- Exact dense-matrix view of a `SPARSE_INDICES` tap (`idx : Fin R → Fin D`):
+/-- Exact dense-matrix view of a `SPARSE` tap (`idx : Fin R → Fin D`):
     `1` at `(m, idx m)` and `0` elsewhere. -/
 def sparseToDense {R D : Nat} (idx : Fin R → Fin D) (m : Fin R) (j : Fin D) : Int :=
   if j = idx m then 1 else 0
@@ -314,7 +314,7 @@ theorem tap_coord_true_sparse_abs_le_wire {R site_dim max_abs_wire t : Nat}
   hw (idx m).val (idx m).isLt
 
 /-- **Theorem T1b' (`tap_coord_true_sparse_abs_le`)**:
-    Unified `B_max` bound for `SPARSE_INDICES` (`S_v = 1`):
+    Unified `B_max` bound for `SPARSE` (`S_v = 1`):
     since `idx m : Fin site_dim` implies `1 ≤ site_dim`, we have `max_abs_wire ≤ tapBMax site_dim 1 max_abs_wire`,
     hence `|C_true_sparse(t, m)| ≤ tapBMax site_dim 1 max_abs_wire`. -/
 theorem tap_coord_true_sparse_abs_le {R site_dim max_abs_wire t : Nat}
@@ -419,7 +419,7 @@ theorem tap_sparse_exact_int_iff_E {R site_dim max_abs_wire t : Nat}
       C_pub t m.val = tapCoordTrueSparse idx wire t m :=
   tap_nowrap_iff_E hcap hpub (tap_coord_true_sparse_abs_le hw m)
 
-/-! ### Theorem T2: Unified `DENSE` + `SPARSE_INDICES` Batched `γ`-Folded Soundness over `GoldilocksE` -/
+/-! ### Theorem T2: Unified `DENSE` + `SPARSE` Batched `γ`-Folded Soundness over `GoldilocksE` -/
 
 /-- Sum of elements of a list over any `Field F`. -/
 def sumFieldList {F : Type} [Field F] : List F → F
@@ -566,7 +566,7 @@ theorem batchSumPow_ite_eq {F : Type} [Field F] (R : Nat) (mStar : Fin R) (γ : 
 
 /-- **Injective / Strictly Increasing Sparse Fold (Hit Case)**:
     Matching C++ `w[indices[m]] = gamma^m`: whenever `idx` is injective (e.g., strictly
-    increasing as enforced by `FPLT`), `tapFoldSparseSum idx γ (idx m) = γ^m`! -/
+    increasing as enforced by `SLTP`), `tapFoldSparseSum idx γ (idx m) = γ^m`! -/
 theorem tap_fold_sparse_injective_hit {F : Type} [Field F] {R D : Nat}
     (idx : Fin R → Fin D)
     (hinj : ∀ m1 m2 : Fin R, idx m1 = idx m2 → m1 = m2)
@@ -665,7 +665,7 @@ theorem tap_lhs_sparse_int_eq_dense_int (lt D R : Nat)
   rfl
 
 /-- **Theorem T2a (`tap_dense_soundness_GoldilocksE`)**:
-    End-to-end `DENSE` `MI_LINEAR_TAP` soundness over concrete `GoldilocksE` (`|E| = p^3`)
+    End-to-end `DENSE` `MI_TAP` soundness over concrete `GoldilocksE` (`|E| = p^3`)
     for arbitrary `(site_dim, S_v, max_abs_wire)` with `B_max ≤ 2^48`:
     If ANY `(t*, m*)` has `C_pub(t*, m*) ≠ C_true_dense(t*, m*)`, BOTH reverse-order
     (`γ` from `requestH`, then `z` in `G_g`) AND same-order cheating counts over
@@ -767,7 +767,7 @@ private theorem countPairPredZFirst_congr_iff {E : Type} [FiniteField E] (lt : N
   exact congrArg List.length (hflt (FiniteField.elems (F := E)))
 
 /-- **Theorem T2b (`tap_sparse_soundness_GoldilocksE`)**:
-    End-to-end `SPARSE_INDICES` `MI_LINEAR_TAP` soundness over concrete `GoldilocksE` (`|E| = p^3`)
+    End-to-end `SPARSE` `MI_TAP` soundness over concrete `GoldilocksE` (`|E| = p^3`)
     for arbitrary `(site_dim, max_abs_wire)` (`S_v = 1`, `B_max ≤ 2^48`):
     If ANY `(t*, m*)` has `C_pub(t*, m*) ≠ wire(t*, idx m*)`, BOTH reverse-order (`γ` first, then `z`)
     AND same-order cheating counts over `GoldilocksE × GoldilocksE^lt` are at most
@@ -809,7 +809,7 @@ theorem tap_sparse_soundness_GoldilocksE
       countPairPredZFirst_congr_iff lt _ _ (fun γ z => by rw [hlhs_eq γ z])]
   exact hsnd
 
-/-- Unified `MI_LINEAR_TAP` basis object covering BOTH `DENSE` and `SPARSE_INDICES`. -/
+/-- Unified `MI_TAP` basis object covering BOTH `DENSE` and `SPARSE`. -/
 inductive TapBasisInt (R D : Nat) where
   | dense (V : Nat → Nat → Int) (maxAbsV : Nat)
   | sparse (idx : Fin R → Fin D)
@@ -820,7 +820,7 @@ def TapBasisInt.effMaxAbsV {R D : Nat} : TapBasisInt R D → Nat
 
 def TapBasisInt.reprKind {R D : Nat} : TapBasisInt R D → TapReprKind
   | .dense _ _ => .dense
-  | .sparse _  => .sparseIndices
+  | .sparse _  => .sparse
 
 def TapBasisInt.coordTrue {R D : Nat} (basis : TapBasisInt R D)
     (wire : Nat → Nat → Int) (t : Nat) (m : Fin R) : Int :=
@@ -838,7 +838,7 @@ def TapBasisInt.validBasis {R D : Nat} : TapBasisInt R D → Prop
   | .dense V S_v => ∀ m : Fin R, ∀ j, j < D → -(S_v : Int) ≤ V m.val j ∧ V m.val j ≤ (S_v : Int)
   | .sparse _    => True
 
-/-- **Theorem T2c (Unified `DENSE` + `SPARSE_INDICES` Soundness over `GoldilocksE`)**: -/
+/-- **Theorem T2c (Unified `DENSE` + `SPARSE` Soundness over `GoldilocksE`)**: -/
 theorem tap_unified_soundness_GoldilocksE
     (lt site_dim R max_abs_wire : Nat)
     (basis : TapBasisInt R site_dim)
@@ -866,7 +866,7 @@ theorem tap_unified_soundness_GoldilocksE
     exact tap_sparse_soundness_GoldilocksE lt site_dim R max_abs_wire
       idx wire C_pub hcap hw hpub hforge
 
-/-- **Honest Completeness for `DENSE` `MI_LINEAR_TAP`**: -/
+/-- **Honest Completeness for `DENSE` `MI_TAP`**: -/
 theorem tap_dense_honest_completeness
     (lt site_dim R S_v max_abs_wire : Nat)
     (V wire : Nat → Nat → Int)
@@ -899,7 +899,7 @@ theorem tap_dense_honest_completeness
     rw [hrhs_eq]
     exact jspace_honest_completeness_field lt site_dim R _ _ γ z
 
-/-- **Honest Completeness for `SPARSE_INDICES` `MI_LINEAR_TAP`**: -/
+/-- **Honest Completeness for `SPARSE` `MI_TAP`**: -/
 theorem tap_sparse_honest_completeness
     (lt site_dim R max_abs_wire : Nat)
     (idx : Fin R → Fin site_dim) (wire : Nat → Nat → Int)
@@ -1216,9 +1216,9 @@ theorem tap_stack_soundness_GoldilocksE
     (tapStackMatrixNat V_probe V_jpp idx_neuron) wire (tapStackCoords C_probe C_jpp C_neuron)
     hcap hV_stack hw hpub_stack hforge_stack
 
-/-! ### Multi-Slot Independence & Composition for `MI_LINEAR_TAP` (`S ≤ 256`) -/
+/-! ### Multi-Slot Independence & Composition for `MI_TAP` (`S ≤ 256`) -/
 
-/-- Specification of one `MI_LINEAR_TAP` slot mirroring `MITapSlot` in `plan_rounds.h`. -/
+/-- Specification of one `MI_TAP` slot mirroring `MITapSlot` in `plan_rounds.h`. -/
 structure MITapSlotSpec where
   active : Bool
   layer : Nat
@@ -1234,7 +1234,7 @@ structure MITapSlotSpec where
 def tapSlotActiveInGroup (Lam g : Nat) (slot : MITapSlotSpec) : Bool :=
   slot.active && (slot.layer / Lam == g)
 
-/-- Linear-claim residual emitted by one `MI_LINEAR_TAP` slot in layer group `G_g`. -/
+/-- Linear-claim residual emitted by one `MI_TAP` slot in layer group `G_g`. -/
 def tapGroupSlotResidual {F : Type} [Field F]
     (Lam g : Nat) (slot : MITapSlotSpec)
     (lhs rhs : F) : F :=
@@ -1258,7 +1258,7 @@ theorem tap_slot_unique_group (Lam g : Nat) (slot : MITapSlotSpec)
   exact eq_comm
 
 /-- Combined power-batching soundness when `K` existing group claims (`MI_BANK` / `MI_JSPACE` / layer)
-    compose with `S` `MI_LINEAR_TAP` slot claims in `G_g`. -/
+    compose with `S` `MI_TAP` slot claims in `G_g`. -/
 theorem tap_combined_batch_soundness {E : Type} [FiniteField E] (K S : Nat)
     (existingRes : Fin K → E) (tapRes : Fin S → E)
     (hbad : (∃ k : Fin K, existingRes k ≠ 0) ∨ (∃ s : Fin S, tapRes s ≠ 0)) :
@@ -1269,7 +1269,7 @@ theorem tap_combined_batch_soundness {E : Type} [FiniteField E] (K S : Nat)
 
 /-! ### Multi-Model Concrete Parameter & Soundness Theorems (Non-Vacuity) -/
 
-/-- Exact soundness error numerator `(lt + R - 1)` for a single `MI_LINEAR_TAP` slot. -/
+/-- Exact soundness error numerator `(lt + R - 1)` for a single `MI_TAP` slot. -/
 def tapErrorNum (lt R : Nat) : Nat := lt + R - 1
 
 /-- **Model 1 — Llama-3-8B Stacked L15 Tap**
@@ -1289,7 +1289,7 @@ theorem tap_llama3_8b_stacked_L15_params :
 /-- **Model 2 — Llama-3-8B Goodfire MLP Sparse Neuron Tap (Future / Not Wired at `zt_g`)**
     (`site_dim = 14336, R = 64, S_v = 1, max_abs_wire = 4095, lt = 8, T = 256`):
     *Note:* MLP sites `3 (s)` / `4 (u)` have `TapSiteId.wiredInG = false` and are currently
-    refused by `cp_prove`/`cp_verify` (`mi-linear-tap-site-unsupported`); this theorem verifies
+    refused by `cp_prove`/`cp_verify` (`mi-tap-site-unsupported`); this theorem verifies
     model-agnostic no-wrap and soundness capacity for future long-table MLP wiring.
     - `B_max = 58,705,920 ≤ 2^48`, `2 * B_max < GOLDILOCKS_P`
     - `tapErrorNum 8 64 = 71`
@@ -1306,7 +1306,7 @@ theorem tap_llama3_8b_goodfire_mlp_sparse_params :
 /-- **Model 3 — 70B-Class Future Model MLP Dense Tap (Future / Not Wired at `zt_g`)**
     (`site_dim = 32768, R = 1024, S_v = 32767, max_abs_wire = 4095, lt = 12, T = 4096`):
     *Note:* MLP sites `3 (s)` / `4 (u)` have `TapSiteId.wiredInG = false` and are currently
-    refused by `cp_prove`/`cp_verify` (`mi-linear-tap-site-unsupported`); this theorem verifies
+    refused by `cp_prove`/`cp_verify` (`mi-tap-site-unsupported`); this theorem verifies
     model-agnostic no-wrap and soundness headroom at the maximum 70B-class parameter ceiling.
     - `2^12 = 4096`
     - `B_max = 4,396,838,584,320 ≤ 2^48`, `2 * B_max < GOLDILOCKS_P`
@@ -1352,7 +1352,7 @@ def tapCheckBounds (p : TapSlotParams) : Bool :=
   decide (tapBMax p.siteDim p.maxAbsV p.maxAbsWire ≤ MI_TAP_MAX_BMAX) &&
   (match p.reprKind with
    | .dense         => true
-   | .sparseIndices => decide (p.maxAbsV = 1))
+   | .sparse => decide (p.maxAbsV = 1))
 
 /-- Soundness of `tapCheckBounds`: passing guarantees every policy invariant plus `2 * B_max < p`. -/
 theorem tapCheckBounds_sound {p : TapSlotParams} (h : tapCheckBounds p = true) :
@@ -1363,7 +1363,7 @@ theorem tapCheckBounds_sound {p : TapSlotParams} (h : tapCheckBounds p = true) :
     1 ≤ p.maxAbsWire ∧ p.maxAbsWire ≤ MI_TAP_MAX_ABS_WIRE ∧
     tapBMax p.siteDim p.maxAbsV p.maxAbsWire ≤ MI_TAP_MAX_BMAX ∧
     2 * tapBMax p.siteDim p.maxAbsV p.maxAbsWire < GOLDILOCKS_P ∧
-    (p.reprKind = .sparseIndices → p.maxAbsV = 1) := by
+    (p.reprKind = .sparse → p.maxAbsV = 1) := by
   unfold tapCheckBounds at h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at h
   rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd1, hd2⟩, ht1⟩, ht2⟩, hr1⟩, hr2⟩, hv1⟩, hv2⟩, hw1⟩, hw2⟩, hbmax⟩, hrepr⟩
@@ -1625,7 +1625,7 @@ def tapVerifySlot (p : TapSlotParams) (lt : Nat)
         let lhs := sumField (fun j => w.getD j 0 * wireEvalAtZ.getD j 0) p.siteDim
         let rhs := tapEvalRhs lt p.rows C_pub γ z
         decide (lhs = rhs)
-    | .sparseIndices =>
+    | .sparse =>
       if indices.size != p.rows then false
       else if !tapCheckSparseIndices p.siteDim indices then false
       else
@@ -1660,7 +1660,7 @@ private theorem tapVerifySlot_lhs_dense_eq (p : TapSlotParams) (lt : Nat)
       tapFoldWeightsDense_getElem p.rows p.siteDim V γ j hj, hwe_val j hj]
   rfl
 
-/-- Helper: same for `SPARSE_INDICES` — array inner product in `tapVerifySlot` equals `tapLhsSparseInt`. -/
+/-- Helper: same for `SPARSE` — array inner product in `tapVerifySlot` equals `tapLhsSparseInt`. -/
 private theorem tapVerifySlot_lhs_sparse_eq (p : TapSlotParams) (lt : Nat)
     (indices : Array Nat) (hidx_sz : indices.size = p.rows)
     (hidx_ok : tapCheckSparseIndices p.siteDim indices = true)
@@ -1821,12 +1821,12 @@ theorem tapVerifySlot_sound_dense_GoldilocksE
     exact ⟨Nat.zero_le _, Nat.zero_le _⟩
 
 /-- **End-to-End Aeneas Refinement Soundness (`tapVerifySlot_sound_sparse_GoldilocksE`)**:
-    Same exact theorem for `SPARSE_INDICES` tap instances! -/
+    Same exact theorem for `SPARSE` tap instances! -/
 theorem tapVerifySlot_sound_sparse_GoldilocksE
     (p : TapSlotParams) (lt : Nat)
     (V : Array Int) (indices : Array Nat) (C_pub : Array Int)
     (wire : Nat → Nat → Int)
-    (hrepr : p.reprKind = .sparseIndices)
+    (hrepr : p.reprKind = .sparse)
     (hw : ∀ t : Fin (2 ^ lt), ∀ j, j < p.siteDim →
       -(p.maxAbsWire : Int) ≤ wire t.val j ∧ wire t.val j ≤ (p.maxAbsWire : Int))
     (hforge : ∀ (hsz : indices.size = p.rows) (hok : tapCheckSparseIndices p.siteDim indices = true),
@@ -2004,13 +2004,13 @@ theorem tapVerifySlot_complete_dense
   rw [hdiv, hmod]
 
 /-- **End-to-End Aeneas Refinement Completeness (`tapVerifySlot_complete_sparse`)**:
-    For an honest `SPARSE_INDICES` tap with strictly increasing indices and bounded `wire`,
+    For an honest `SPARSE` tap with strictly increasing indices and bounded `wire`,
     `tapVerifySlot` returns `true` for ALL `(γ, z) ∈ GoldilocksE × GoldilocksE^lt`. -/
 theorem tapVerifySlot_complete_sparse
     (p : TapSlotParams) (lt : Nat)
     (V : Array Int) (indices : Array Nat) (wire : Nat → Nat → Int)
     (hbds : tapCheckBounds p = true)
-    (hrepr : p.reprKind = .sparseIndices)
+    (hrepr : p.reprKind = .sparse)
     (hseq : p.seqLen = 2 ^ lt)
     (hisz : indices.size = p.rows)
     (hiok : tapCheckSparseIndices p.siteDim indices = true)
@@ -2071,4 +2071,4 @@ theorem tapVerifySlot_complete_sparse
   rw [array_getD_inbounds indices m.val 0 hm_sz]
   rfl
 
-end MIBank
+end StarkLens

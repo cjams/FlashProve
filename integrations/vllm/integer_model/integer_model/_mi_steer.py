@@ -1,13 +1,13 @@
 # Copyright 2026 Legilimen / FlashProve MI_STEER Extension
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exact integer `MI_LINEAR_TAP` (`FPLT`) and `MI_STEER` (`FPLS`) support for `IntegerModel`.
+"""Exact integer `MI_TAP` (`SLTP`) and `MI_STEER` (`SLST`) support for `IntegerModel`.
 
-Matches the locked FlashProve C++/CUDA `MI_LINEAR_TAP` and `MI_STEER` protocol specs
+Matches the locked FlashProve C++/CUDA `MI_TAP` and `MI_STEER` protocol specs
 byte-for-byte:
-  - `FPLT` (`.tapbasis`) binary parser & exact integer coordinate readout (`a`, `m`, `o`, `s`, `u`).
-  - `FPLS` (`.steer`) 76-byte binary parser & serializer, BLAKE2b-256 `steer_digest`
-    (`domain=168`, `index=0x5354455200000001`).
+  - `SLTP` (`.tapbasis`) binary parser & exact integer coordinate readout (`a`, `m`, `o`, `s`, `u`).
+  - `SLST` (`.steer`) 76-byte binary parser & serializer, BLAKE2b-256 `steer_digest`
+    (`domain=168`, `index=0x534c53540001`).
   - Strict causality validation (`mi_steer_check_causal`).
   - Exact integer deterministic gate evaluation (`mi_steer_eval_gates`) across all 5 gate modes:
     `CONST`, `COND_GT`, `COND_LT`, `COND_SPAN_MAX`, and `PROPORTIONAL` (symmetric
@@ -36,10 +36,10 @@ from .arithmetic import exact_product_fp64
 
 # BLAKE2b statement domain (blk::Domain::STATEMENT = 168)
 BLK_DOMAIN_STATEMENT = 168
-MI_TAP_BASIS_HASH_IDX = 0x46504C540001
-MI_STEER_HASH_SPEC = 0x5354455200000001
+MI_TAP_BASIS_HASH_IDX = 0x534C54500001
+MI_STEER_HASH_SPEC = 0x534C53540001
 
-# MI_LINEAR_TAP (FPLT) constants
+# MI_TAP (SLTP) constants
 MI_TAP_MAX_SLOTS = 256
 MI_TAP_MAX_ROWS = 1024
 MI_TAP_MAX_T = 4096
@@ -54,9 +54,9 @@ MI_SITE_MLP_GATE_SILU = 3  # s, dim = f
 MI_SITE_MLP_UP = 4         # u, dim = f
 
 MI_TAP_REPR_DENSE = 0
-MI_TAP_REPR_SPARSE_INDICES = 1
+MI_TAP_REPR_SPARSE = 1
 
-# MI_STEER (FPLS) constants
+# MI_STEER (SLST) constants
 MI_STEER_HEADER_BYTES = 76
 MI_STEER_MAX_SLOTS = 256
 MI_STEER_MAX_DIM = 32768
@@ -70,7 +70,7 @@ MI_STEER_SITE_POST_ATTN = 0  # "O"
 MI_STEER_SITE_POST_FFN = 1   # "D"
 
 MI_STEER_REPR_DENSE = 0
-MI_STEER_REPR_SPARSE_INDICES = 1
+MI_STEER_REPR_SPARSE = 1
 
 MI_STEER_GATE_CONST = 0
 MI_STEER_GATE_COND_GT = 1
@@ -95,7 +95,7 @@ WRITE_SITE_NAMES = {
 
 
 class MiSteerError(ValueError):
-    """Raised when an FPLT or FPLS binary, causality rule, or bound check fails."""
+    """Raised when an SLTP or SLST binary, causality rule, or bound check fails."""
 
 
 def blk_blake2b(domain: int, index: int, data: bytes, tree: int = 0) -> bytes:
@@ -105,13 +105,13 @@ def blk_blake2b(domain: int, index: int, data: bytes, tree: int = 0) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# FPLT (.tapbasis) parser & exact evaluator
+# SLTP (.tapbasis) parser & exact evaluator
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class TapBasisSpec:
-    """Parsed `FPLT` (`.tapbasis`) specification."""
+    """Parsed `SLTP` (`.tapbasis`) specification."""
 
     layer: int
     site_id: int
@@ -123,7 +123,7 @@ class TapBasisSpec:
     row_kinds: np.ndarray        # uint8[rows]
     row_scales: np.ndarray       # float32[rows]
     v_tilde: np.ndarray | None   # int32[rows, site_dim] if DENSE else None
-    indices: np.ndarray | None   # uint32[rows] if SPARSE_INDICES else None
+    indices: np.ndarray | None   # uint32[rows] if SPARSE else None
     basis_digest: bytes          # 32-byte BLAKE2b digest
     source_path: str | None = None
 
@@ -140,7 +140,7 @@ def parse_tap_basis(
     model_dq: int | None = None,
     model_f: int | None = None,
 ) -> TapBasisSpec:
-    """Parse and strictly validate a canonical `FPLT` (`.tapbasis`) file or bytes."""
+    """Parse and strictly validate a canonical `SLTP` (`.tapbasis`) file or bytes."""
     source_path: str | None = None
     if isinstance(source, (str, Path)):
         p = Path(source)
@@ -149,16 +149,16 @@ def parse_tap_basis(
     else:
         raw = bytes(source)
 
-    if len(raw) < 36 or raw[:4] != b"FPLT":
-        raise MiSteerError("Invalid FPLT header: bad magic or truncated.")
+    if len(raw) < 36 or raw[:4] != b"SLTP":
+        raise MiSteerError("Invalid SLTP header: bad magic or truncated.")
 
     ver, layer, site_id, repr_kind, site_dim, rows, max_abs_v, max_abs_wire = struct.unpack_from(
         "<8I", raw, 4
     )
     if ver != 1:
-        raise MiSteerError(f"Unsupported FPLT version {ver} (expected 1).")
+        raise MiSteerError(f"Unsupported SLTP version {ver} (expected 1).")
     if num_layers is not None and layer >= num_layers:
-        raise MiSteerError(f"FPLT layer {layer} >= num_layers {num_layers}.")
+        raise MiSteerError(f"SLTP layer {layer} >= num_layers {num_layers}.")
     if site_id not in (
         MI_SITE_RESID_ATTN_IN,
         MI_SITE_RESID_MLP_IN,
@@ -166,52 +166,52 @@ def parse_tap_basis(
         MI_SITE_MLP_GATE_SILU,
         MI_SITE_MLP_UP,
     ):
-        raise MiSteerError(f"Unknown FPLT site_id {site_id}.")
+        raise MiSteerError(f"Unknown SLTP site_id {site_id}.")
     if not (1 <= site_dim <= MI_TAP_MAX_DIM):
-        raise MiSteerError(f"FPLT site_dim {site_dim} out of [1, {MI_TAP_MAX_DIM}].")
+        raise MiSteerError(f"SLTP site_dim {site_dim} out of [1, {MI_TAP_MAX_DIM}].")
     if site_id in (MI_SITE_RESID_ATTN_IN, MI_SITE_RESID_MLP_IN) and model_d is not None:
         if site_dim != model_d:
-            raise MiSteerError(f"FPLT site_dim {site_dim} != model d {model_d} for site {site_id}.")
+            raise MiSteerError(f"SLTP site_dim {site_dim} != model d {model_d} for site {site_id}.")
     elif site_id == MI_SITE_ATTN_OUT and model_dq is not None:
         if site_dim != model_dq:
-            raise MiSteerError(f"FPLT site_dim {site_dim} != model dq {model_dq} for site 2 (o).")
+            raise MiSteerError(f"SLTP site_dim {site_dim} != model dq {model_dq} for site 2 (o).")
     elif site_id in (MI_SITE_MLP_GATE_SILU, MI_SITE_MLP_UP) and model_f is not None:
         if site_dim != model_f:
-            raise MiSteerError(f"FPLT site_dim {site_dim} != model f {model_f} for site {site_id}.")
+            raise MiSteerError(f"SLTP site_dim {site_dim} != model f {model_f} for site {site_id}.")
 
     if not (1 <= rows <= MI_TAP_MAX_ROWS):
-        raise MiSteerError(f"FPLT rows {rows} out of [1, {MI_TAP_MAX_ROWS}].")
+        raise MiSteerError(f"SLTP rows {rows} out of [1, {MI_TAP_MAX_ROWS}].")
     if not (1 <= max_abs_v <= MI_TAP_MAX_ABS_V):
-        raise MiSteerError(f"FPLT max_abs_v {max_abs_v} out of [1, {MI_TAP_MAX_ABS_V}].")
+        raise MiSteerError(f"SLTP max_abs_v {max_abs_v} out of [1, {MI_TAP_MAX_ABS_V}].")
     if not (1 <= max_abs_wire <= MI_TAP_MAX_ABS_V):
-        raise MiSteerError(f"FPLT max_abs_wire {max_abs_wire} out of [1, {MI_TAP_MAX_ABS_V}].")
+        raise MiSteerError(f"SLTP max_abs_wire {max_abs_wire} out of [1, {MI_TAP_MAX_ABS_V}].")
     if site_dim * max_abs_v * max_abs_wire > MI_TAP_MAX_BMAX:
-        raise MiSteerError("FPLT B_max exceeds MI_TAP_MAX_BMAX (2^48).")
+        raise MiSteerError("SLTP B_max exceeds MI_TAP_MAX_BMAX (2^48).")
 
     off = 36
     meta_bytes = rows + 4 * rows
     if repr_kind == MI_TAP_REPR_DENSE:
         payload_bytes = 4 * rows * site_dim
-    elif repr_kind == MI_TAP_REPR_SPARSE_INDICES:
+    elif repr_kind == MI_TAP_REPR_SPARSE:
         if max_abs_v != 1:
-            raise MiSteerError(f"FPLT SPARSE_INDICES requires max_abs_v == 1, got {max_abs_v}.")
+            raise MiSteerError(f"SLTP SPARSE requires max_abs_v == 1, got {max_abs_v}.")
         payload_bytes = 4 * rows
     else:
-        raise MiSteerError(f"Unknown FPLT repr_kind {repr_kind}.")
+        raise MiSteerError(f"Unknown SLTP repr_kind {repr_kind}.")
 
     expected_len = off + meta_bytes + payload_bytes
     if len(raw) != expected_len:
-        raise MiSteerError(f"FPLT size mismatch: got {len(raw)}, expected {expected_len}.")
+        raise MiSteerError(f"SLTP size mismatch: got {len(raw)}, expected {expected_len}.")
 
     row_kinds = np.frombuffer(raw, dtype=np.uint8, count=rows, offset=off).copy()
     off += rows
     if np.any(row_kinds > 3):
-        raise MiSteerError("FPLT contains invalid row_kind > 3.")
+        raise MiSteerError("SLTP contains invalid row_kind > 3.")
 
     row_scales = np.frombuffer(raw, dtype="<f4", count=rows, offset=off).copy()
     off += 4 * rows
     if not np.all(np.isfinite(row_scales)) or np.any(row_scales < 0):
-        raise MiSteerError("FPLT row_scales must be finite and non-negative.")
+        raise MiSteerError("SLTP row_scales must be finite and non-negative.")
 
     v_tilde: np.ndarray | None = None
     indices: np.ndarray | None = None
@@ -222,13 +222,13 @@ def parse_tap_basis(
             .reshape(rows, site_dim)
         )
         if np.any(v_tilde < -int(max_abs_v)) or np.any(v_tilde > int(max_abs_v)):
-            raise MiSteerError(f"FPLT V_tilde entry exceeds max_abs_v={max_abs_v}.")
+            raise MiSteerError(f"SLTP V_tilde entry exceeds max_abs_v={max_abs_v}.")
     else:
         indices = np.frombuffer(raw, dtype="<u4", count=rows, offset=off).copy()
         if np.any(indices >= site_dim):
-            raise MiSteerError(f"FPLT sparse index out of range [0, {site_dim}).")
+            raise MiSteerError(f"SLTP sparse index out of range [0, {site_dim}).")
         if rows > 1 and np.any(indices[1:] <= indices[:-1]):
-            raise MiSteerError("FPLT sparse indices must be strictly increasing.")
+            raise MiSteerError("SLTP sparse indices must be strictly increasing.")
 
     digest = blk_blake2b(BLK_DOMAIN_STATEMENT, MI_TAP_BASIS_HASH_IDX, raw)
     return TapBasisSpec(
@@ -282,13 +282,13 @@ def eval_tap_basis(
 
 
 # ---------------------------------------------------------------------------
-# FPLS (.steer) parser, serializer & digest
+# SLST (.steer) parser, serializer & digest
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class SteerSpec:
-    """Parsed `FPLS` (`.steer`) specification."""
+    """Parsed `SLST` (`.steer`) specification."""
 
     layer: int
     write_site_id: int
@@ -307,8 +307,8 @@ class SteerSpec:
     max_abs_u: int
     threshold: int
     u_dense: np.ndarray | None   # int16[dim] if DENSE else None
-    indices: np.ndarray | None   # uint32[nnz] if SPARSE_INDICES else None
-    values: np.ndarray | None    # int16[nnz] if SPARSE_INDICES else None
+    indices: np.ndarray | None   # uint32[nnz] if SPARSE else None
+    values: np.ndarray | None    # int16[nnz] if SPARSE else None
     steer_digest: bytes          # 32-byte BLAKE2b digest
     source_path: str | None = None
 
@@ -342,7 +342,7 @@ def build_steer_spec_bytes(
     indices: np.ndarray | Sequence[int] | None = None,
     values: np.ndarray | Sequence[int] | None = None,
 ) -> bytes:
-    """Serialize a canonical `FPLS` (`.steer`) binary payload and validate all invariants."""
+    """Serialize a canonical `SLST` (`.steer`) binary payload and validate all invariants."""
     if layer < 0:
         raise MiSteerError(f"layer must be >= 0, got {layer}.")
     if write_site_id not in (MI_STEER_SITE_POST_ATTN, MI_STEER_SITE_POST_FFN):
@@ -400,24 +400,24 @@ def build_steer_spec_bytes(
             )
         nnz = dim
         payload = np.ascontiguousarray(u_arr, dtype="<i2").tobytes()
-    elif repr_kind == MI_STEER_REPR_SPARSE_INDICES:
+    elif repr_kind == MI_STEER_REPR_SPARSE:
         if indices is None or values is None or u_dense is not None:
-            raise MiSteerError("SPARSE_INDICES requires indices and values, forbids u_dense.")
+            raise MiSteerError("SPARSE requires indices and values, forbids u_dense.")
         idx_arr = np.asarray(indices, dtype=np.int64)
         val_arr = np.asarray(values, dtype=np.int64)
         if idx_arr.ndim != 1 or val_arr.ndim != 1 or idx_arr.shape != val_arr.shape:
-            raise MiSteerError("SPARSE_INDICES indices and values must be 1D with equal length.")
+            raise MiSteerError("SPARSE indices and values must be 1D with equal length.")
         nnz = int(idx_arr.shape[0])
         if not (1 <= nnz <= MI_STEER_MAX_SPARSE) or nnz > dim:
             raise MiSteerError(
-                f"SPARSE_INDICES nnz={nnz} out of [1, min({MI_STEER_MAX_SPARSE}, dim={dim})]."
+                f"SPARSE nnz={nnz} out of [1, min({MI_STEER_MAX_SPARSE}, dim={dim})]."
             )
         if np.any(idx_arr < 0) or np.any(idx_arr >= dim):
-            raise MiSteerError(f"SPARSE_INDICES index out of [0, {dim}).")
+            raise MiSteerError(f"SPARSE index out of [0, {dim}).")
         if nnz > 1 and np.any(idx_arr[1:] <= idx_arr[:-1]):
-            raise MiSteerError("SPARSE_INDICES indices must be strictly increasing.")
+            raise MiSteerError("SPARSE indices must be strictly increasing.")
         if np.any(val_arr < -int(max_abs_u)) or np.any(val_arr > int(max_abs_u)):
-            raise MiSteerError(f"SPARSE_INDICES value out of [-{max_abs_u}, {max_abs_u}].")
+            raise MiSteerError(f"SPARSE value out of [-{max_abs_u}, {max_abs_u}].")
         payload = (
             np.ascontiguousarray(idx_arr, dtype="<u4").tobytes()
             + np.ascontiguousarray(val_arr, dtype="<i2").tobytes()
@@ -425,7 +425,7 @@ def build_steer_spec_bytes(
     else:
         raise MiSteerError(f"Unknown repr_kind {repr_kind}.")
 
-    hdr = b"FPLS" + struct.pack(
+    hdr = b"SLST" + struct.pack(
         "<12Ii3Iq",
         1,
         int(layer),
@@ -456,7 +456,7 @@ def parse_steer_spec(
     model_d: int | None = None,
     T: int | None = None,
 ) -> SteerSpec:
-    """Parse and strictly validate a canonical `FPLS` (`.steer`) file or bytes."""
+    """Parse and strictly validate a canonical `SLST` (`.steer`) file or bytes."""
     source_path: str | None = None
     if isinstance(source, (str, Path)):
         p = Path(source)
@@ -465,8 +465,8 @@ def parse_steer_spec(
     else:
         raw = bytes(source)
 
-    if len(raw) < MI_STEER_HEADER_BYTES or raw[:4] != b"FPLS":
-        raise MiSteerError("Invalid FPLS header: bad magic or truncated.")
+    if len(raw) < MI_STEER_HEADER_BYTES or raw[:4] != b"SLST":
+        raise MiSteerError("Invalid SLST header: bad magic or truncated.")
 
     (
         ver,
@@ -489,53 +489,53 @@ def parse_steer_spec(
     ) = struct.unpack_from("<12Ii3Iq", raw, 4)
 
     if ver != 1:
-        raise MiSteerError(f"Unsupported FPLS version {ver} (expected 1).")
+        raise MiSteerError(f"Unsupported SLST version {ver} (expected 1).")
     if num_layers is not None and layer >= num_layers:
-        raise MiSteerError(f"FPLS layer {layer} >= num_layers {num_layers}.")
+        raise MiSteerError(f"SLST layer {layer} >= num_layers {num_layers}.")
     if write_site_id not in (MI_STEER_SITE_POST_ATTN, MI_STEER_SITE_POST_FFN):
-        raise MiSteerError(f"Unknown FPLS write_site_id {write_site_id}.")
+        raise MiSteerError(f"Unknown SLST write_site_id {write_site_id}.")
     if not (1 <= dim <= MI_STEER_MAX_DIM):
-        raise MiSteerError(f"FPLS dim {dim} out of [1, {MI_STEER_MAX_DIM}].")
+        raise MiSteerError(f"SLST dim {dim} out of [1, {MI_STEER_MAX_DIM}].")
     if model_d is not None and dim != model_d:
-        raise MiSteerError(f"FPLS dim {dim} != model d {model_d}.")
+        raise MiSteerError(f"SLST dim {dim} != model d {model_d}.")
     if gate_mode not in GATE_MODE_NAMES:
-        raise MiSteerError(f"Unknown FPLS gate_mode {gate_mode}.")
+        raise MiSteerError(f"Unknown SLST gate_mode {gate_mode}.")
     if (flags & ~MI_STEER_FLAG_REPLY_SPAN) != 0:
-        raise MiSteerError(f"FPLS reserved flag bits set: 0x{flags:x}.")
+        raise MiSteerError(f"SLST reserved flag bits set: 0x{flags:x}.")
     if gate_mode == MI_STEER_GATE_CONST and (src_tap_slot != 0 or src_row_idx != 0):
-        raise MiSteerError("FPLS CONST gate requires src_tap_slot == 0 and src_row_idx == 0.")
+        raise MiSteerError("SLST CONST gate requires src_tap_slot == 0 and src_row_idx == 0.")
     if flags & MI_STEER_FLAG_REPLY_SPAN:
         if t_start != 0 or t_end != 0:
-            raise MiSteerError("FPLS REPLY_SPAN requires t_start == 0 and t_end == 0.")
+            raise MiSteerError("SLST REPLY_SPAN requires t_start == 0 and t_end == 0.")
     else:
         if t_start > t_end:
-            raise MiSteerError(f"FPLS t_start ({t_start}) > t_end ({t_end}).")
+            raise MiSteerError(f"SLST t_start ({t_start}) > t_end ({t_end}).")
         if T is not None and t_end > T:
-            raise MiSteerError(f"FPLS t_end ({t_end}) > T ({T}).")
+            raise MiSteerError(f"SLST t_end ({t_end}) > T ({T}).")
 
     if not (1 <= max_abs_w <= MI_STEER_MAX_ABS_W):
-        raise MiSteerError(f"FPLS max_abs_w {max_abs_w} out of [1, {MI_STEER_MAX_ABS_W}].")
+        raise MiSteerError(f"SLST max_abs_w {max_abs_w} out of [1, {MI_STEER_MAX_ABS_W}].")
     if not (1 <= max_abs_u <= MI_STEER_MAX_ABS_U):
-        raise MiSteerError(f"FPLS max_abs_u {max_abs_u} out of [1, {MI_STEER_MAX_ABS_U}].")
+        raise MiSteerError(f"SLST max_abs_u {max_abs_u} out of [1, {MI_STEER_MAX_ABS_U}].")
     if int(max_abs_w) * int(max_abs_u) > MI_STEER_MAX_DELTA:
         raise MiSteerError(
-            f"FPLS max_abs_w * max_abs_u = {max_abs_w * max_abs_u} > {MI_STEER_MAX_DELTA}."
+            f"SLST max_abs_w * max_abs_u = {max_abs_w * max_abs_u} > {MI_STEER_MAX_DELTA}."
         )
     if abs(int(alpha)) > int(max_abs_w):
-        raise MiSteerError(f"FPLS |alpha|={abs(alpha)} > max_abs_w={max_abs_w}.")
+        raise MiSteerError(f"SLST |alpha|={abs(alpha)} > max_abs_w={max_abs_w}.")
     if gate_mode == MI_STEER_GATE_PROPORTIONAL:
         if shift > MI_STEER_MAX_SHIFT:
-            raise MiSteerError(f"FPLS PROPORTIONAL shift {shift} > {MI_STEER_MAX_SHIFT}.")
+            raise MiSteerError(f"SLST PROPORTIONAL shift {shift} > {MI_STEER_MAX_SHIFT}.")
     else:
         if shift != 0:
-            raise MiSteerError(f"FPLS shift must be 0 unless PROPORTIONAL, got {shift}.")
+            raise MiSteerError(f"SLST shift must be 0 unless PROPORTIONAL, got {shift}.")
     if gate_mode not in (
         MI_STEER_GATE_COND_GT,
         MI_STEER_GATE_COND_LT,
         MI_STEER_GATE_COND_SPAN_MAX,
     ):
         if threshold != 0:
-            raise MiSteerError(f"FPLS threshold must be 0 for gate_mode={gate_mode}.")
+            raise MiSteerError(f"SLST threshold must be 0 for gate_mode={gate_mode}.")
 
     u_dense: np.ndarray | None = None
     indices: np.ndarray | None = None
@@ -544,37 +544,37 @@ def parse_steer_spec(
 
     if repr_kind == MI_STEER_REPR_DENSE:
         if nnz != dim:
-            raise MiSteerError(f"FPLS DENSE requires nnz == dim ({dim}), got {nnz}.")
+            raise MiSteerError(f"SLST DENSE requires nnz == dim ({dim}), got {nnz}.")
         expected_len = off + 2 * dim
         if len(raw) != expected_len:
-            raise MiSteerError(f"FPLS DENSE size mismatch: got {len(raw)}, expected {expected_len}.")
+            raise MiSteerError(f"SLST DENSE size mismatch: got {len(raw)}, expected {expected_len}.")
         u_dense = np.frombuffer(raw, dtype="<i2", count=dim, offset=off).copy()
         if np.any(u_dense.astype(np.int64) < -int(max_abs_u)) or np.any(
             u_dense.astype(np.int64) > int(max_abs_u)
         ):
-            raise MiSteerError(f"FPLS DENSE u entry exceeds max_abs_u={max_abs_u}.")
-    elif repr_kind == MI_STEER_REPR_SPARSE_INDICES:
+            raise MiSteerError(f"SLST DENSE u entry exceeds max_abs_u={max_abs_u}.")
+    elif repr_kind == MI_STEER_REPR_SPARSE:
         if not (1 <= nnz <= MI_STEER_MAX_SPARSE) or nnz > dim:
             raise MiSteerError(
-                f"FPLS SPARSE_INDICES nnz={nnz} out of [1, min({MI_STEER_MAX_SPARSE}, dim={dim})]."
+                f"SLST SPARSE nnz={nnz} out of [1, min({MI_STEER_MAX_SPARSE}, dim={dim})]."
             )
         expected_len = off + 4 * nnz + 2 * nnz
         if len(raw) != expected_len:
             raise MiSteerError(
-                f"FPLS SPARSE_INDICES size mismatch: got {len(raw)}, expected {expected_len}."
+                f"SLST SPARSE size mismatch: got {len(raw)}, expected {expected_len}."
             )
         indices = np.frombuffer(raw, dtype="<u4", count=nnz, offset=off).copy()
         values = np.frombuffer(raw, dtype="<i2", count=nnz, offset=off + 4 * nnz).copy()
         if np.any(indices >= dim):
-            raise MiSteerError(f"FPLS sparse index >= dim ({dim}).")
+            raise MiSteerError(f"SLST sparse index >= dim ({dim}).")
         if nnz > 1 and np.any(indices[1:] <= indices[:-1]):
-            raise MiSteerError("FPLS sparse indices must be strictly increasing.")
+            raise MiSteerError("SLST sparse indices must be strictly increasing.")
         if np.any(values.astype(np.int64) < -int(max_abs_u)) or np.any(
             values.astype(np.int64) > int(max_abs_u)
         ):
-            raise MiSteerError(f"FPLS sparse value exceeds max_abs_u={max_abs_u}.")
+            raise MiSteerError(f"SLST sparse value exceeds max_abs_u={max_abs_u}.")
     else:
-        raise MiSteerError(f"Unknown FPLS repr_kind {repr_kind}.")
+        raise MiSteerError(f"Unknown SLST repr_kind {repr_kind}.")
 
     digest = blk_blake2b(BLK_DOMAIN_STATEMENT, MI_STEER_HASH_SPEC, raw)
     return SteerSpec(
@@ -789,7 +789,7 @@ class MiSteerTrace:
 
 
 class MiSteerConfig:
-    """Validated bundle of `MI_LINEAR_TAP` (`FPLT`) and `MI_STEER` (`FPLS`) specs for
+    """Validated bundle of `MI_TAP` (`SLTP`) and `MI_STEER` (`SLST`) specs for
     `IntegerModel.extend()`.
 
     Caches device tensors for tap bases and steer vectors on first use so repeated decode steps

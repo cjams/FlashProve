@@ -1,7 +1,7 @@
 # Copyright 2026 Legilimen / FlashProve MI_STEER Extension
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for `MI_STEER` (`FPLS`) parser, causality, exact gates, and `IntegerModel` hooks."""
+"""Unit tests for `MI_STEER` (`SLST`) parser, causality, exact gates, and `IntegerModel` hooks."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ from integer_model._mi_steer import (
     MI_STEER_HEADER_BYTES,
     MI_STEER_MAX_SLOTS,
     MI_STEER_REPR_DENSE,
-    MI_STEER_REPR_SPARSE_INDICES,
+    MI_STEER_REPR_SPARSE,
     MI_STEER_SITE_POST_ATTN,
     MI_STEER_SITE_POST_FFN,
     MI_TAP_MAX_SLOTS,
@@ -54,10 +54,10 @@ from integer_model._mi_steer import (
 from integer_model.arithmetic import get_exact_product_backend, set_exact_product_backend
 
 
-def _build_fplt_dense(layer: int, site_id: int, v_tilde: np.ndarray, max_abs_v: int = 100) -> bytes:
+def _build_sltp_dense(layer: int, site_id: int, v_tilde: np.ndarray, max_abs_v: int = 100) -> bytes:
     R, dim = v_tilde.shape
     max_abs_wire = 2047 if site_id <= 2 else 4095
-    hdr = b"FPLT" + struct.pack(
+    hdr = b"SLTP" + struct.pack(
         "<8I", 1, layer, site_id, MI_TAP_REPR_DENSE, dim, R, max_abs_v, max_abs_wire
     )
     rk = bytes([0] * R)
@@ -65,7 +65,7 @@ def _build_fplt_dense(layer: int, site_id: int, v_tilde: np.ndarray, max_abs_v: 
     return hdr + rk + sc + np.ascontiguousarray(v_tilde, dtype="<i4").tobytes()
 
 
-def test_fpls_dense_and_sparse_roundtrip() -> None:
+def test_slst_dense_and_sparse_roundtrip() -> None:
     u = np.array([10, -20, 0, 30, -1, 2, 3, -4], dtype=np.int16)
     raw = build_steer_spec_bytes(
         layer=2,
@@ -94,7 +94,7 @@ def test_fpls_dense_and_sparse_roundtrip() -> None:
         layer=1,
         write_site_id=MI_STEER_SITE_POST_FFN,
         dim=8,
-        repr_kind=MI_STEER_REPR_SPARSE_INDICES,
+        repr_kind=MI_STEER_REPR_SPARSE,
         gate_mode=MI_STEER_GATE_COND_GT,
         t_start=2,
         t_end=6,
@@ -115,7 +115,7 @@ def test_fpls_dense_and_sparse_roundtrip() -> None:
     assert list(sp2.values) == [-50, 100, 12]
 
 
-def test_fpls_rejects_malformed() -> None:
+def test_slst_rejects_malformed() -> None:
     def assert_raises_steer(fn) -> None:
         try:
             fn()
@@ -299,7 +299,7 @@ def test_gate_modes_exact() -> None:
 
 
 def test_real_tapbasis_manifest_digests() -> None:
-    manifest_path = Path("/home/cjams/llama3-8b-run/taps/taps_manifest.json")
+    manifest_path = Path("/home/cjams/llama3-8b-run/starklens_v1/taps/taps_manifest.json")
     if not manifest_path.exists():
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -318,10 +318,10 @@ def test_integer_model_steer_synthetic_parity() -> None:
 
     # Build a dense tap at (layer=0, site=0 a) and 2 steers:
     # 1) COND_SPAN_MAX at (layer=0, O)
-    # 2) SPARSE_INDICES PROPORTIONAL at (layer=0, D)
+    # 2) SPARSE PROPORTIONAL at (layer=0, D)
     rng = np.random.default_rng(42)
     v_tap = rng.integers(-50, 51, size=(1, p.d), dtype=np.int32)
-    tap_spec = parse_tap_basis(_build_fplt_dense(0, MI_SITE_RESID_ATTN_IN, v_tap, max_abs_v=50))
+    tap_spec = parse_tap_basis(_build_sltp_dense(0, MI_SITE_RESID_ATTN_IN, v_tap, max_abs_v=50))
 
     u_dense = rng.integers(-20, 21, size=(p.d,), dtype=np.int16)
     s1 = parse_steer_spec(
@@ -349,7 +349,7 @@ def test_integer_model_steer_synthetic_parity() -> None:
             layer=0,
             write_site_id=MI_STEER_SITE_POST_FFN,
             dim=p.d,
-            repr_kind=MI_STEER_REPR_SPARSE_INDICES,
+            repr_kind=MI_STEER_REPR_SPARSE,
             gate_mode=MI_STEER_GATE_PROPORTIONAL,
             t_start=0,
             t_end=8,
@@ -437,7 +437,7 @@ def test_slot_caps_256() -> None:
     assert MI_TAP_MAX_SLOTS == 256
     assert MI_STEER_MAX_SLOTS == 256
 
-    tap = parse_tap_basis(_build_fplt_dense(0, MI_SITE_RESID_ATTN_IN, np.ones((1, 8), dtype=np.int32)))
+    tap = parse_tap_basis(_build_sltp_dense(0, MI_SITE_RESID_ATTN_IN, np.ones((1, 8), dtype=np.int32)))
     steer = parse_steer_spec(
         build_steer_spec_bytes(
             layer=1,

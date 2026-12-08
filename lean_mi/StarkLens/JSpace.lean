@@ -1,9 +1,9 @@
-import MIBank.Constants
-import MIBank.NoWrap
-import MIBank.Polynomials
-import MIBank.Booleanity
-import MIBank.CrossLink
-import MIBank.GoldilocksField
+import StarkLens.Constants
+import StarkLens.NoWrap
+import StarkLens.Polynomials
+import StarkLens.Booleanity
+import StarkLens.CrossLink
+import StarkLens.GoldilocksField
 
 /-!
 # Formal Verification of `MI_JSPACE` (Verifiable Low-Rank J++ Lens Projection)
@@ -51,7 +51,7 @@ Proves all three core theorems for FlashProve's `MI_JSPACE` protocol in pure Lea
      and `135 * 2^184 < p^3`, i.e., > 184-bit soundness).
 -/
 
-namespace MIBank
+namespace StarkLens
 
 /-! ### `MI_JSPACE` Protocol Constants (mirroring `prover/mi/plan_rounds.h`) -/
 
@@ -1255,4 +1255,4 @@ theorem jspace_llama3_8b_params :
     135 * 2 ^ 184 < GOLDILOCKS_P ^ 3 := by
   decide
 
-end MIBank
+end StarkLens

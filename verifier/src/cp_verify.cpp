@@ -1135,13 +1135,13 @@ static void polScan(PolScan &PS, const string &polB) {
         PS.miJSpaceSeen = true;
         continue;
       }
-      /* Optional line "mi_linear_tap <S>": enables S model-agnostic MI_LINEAR_TAP slots (1..256). */
-      if (!strncmp(line, "mi_linear_tap ", 14)) {
+      /* Optional line "mi_tap <S>": enables S model-agnostic MI_TAP slots (1..256). */
+      if (!strncmp(line, "mi_tap ", 7)) {
         if (!llSeen || PS.miTapSeen || PS.miSteerSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
-          refuse("policy-mi-linear-tap");
+          refuse("policy-mi-tap");
         oneSpelling();
-        if (!mi::mi_is_valid_tap_slots((unsigned)val)) refuse("policy-mi-linear-tap");
+        if (!mi::mi_is_valid_tap_slots((unsigned)val)) refuse("policy-mi-tap");
         PS.miTap = (unsigned)val;
         PS.miTapSeen = true;
         continue;
@@ -1292,8 +1292,8 @@ struct CallInputs {
   vector<string> miDirectionSpecs; // -mi-direction <file>:<tau_max|off>:<tau_mean|off> (mi_bank)
   vector<string> miJSpacePaths;    // -mi-jspace <file.jbasis> (mi_jspace)
   string miJSpaceCoordsPath;       // -mi-jspace-coords <file.jspace> (mi_jspace)
-  vector<string> miTapPaths;       // -mi-tap <file.tapbasis> (mi_linear_tap)
-  string miTapCoordsPath;          // -mi-tap-coords <file.tap> (mi_linear_tap)
+  vector<string> miTapPaths;       // -mi-tap <file.tapbasis> (mi_tap)
+  string miTapCoordsPath;          // -mi-tap-coords <file.tap> (mi_tap)
   vector<string> miSteerPaths;     // -mi-steer <file.steer> (mi_steer, non_zk 1 only)
 };
 /* The envelope of a CallInputs: `runStage` cannot read what a call is about before its plans are
@@ -2193,8 +2193,8 @@ static int runStage(const StageInputs &in) {
   if (miTapSlots > 0) {
     string ovErr;
     if (!mi::mi_tap_check_no_overflow((uint32_t)d, (uint32_t)T, 1u, 1u, 2047u, ovErr)) {
-      printf("mi-linear-tap-overflow-parameters: %s\n", ovErr.c_str());
-      refuse("mi-linear-tap-overflow-parameters");
+      printf("mi-tap-overflow-parameters: %s\n", ovErr.c_str());
+      refuse("mi-tap-overflow-parameters");
     }
   }
   std::unique_ptr<mi::BoundMIRequest> miBoundH;
@@ -2572,7 +2572,7 @@ static int runStage(const StageInputs &in) {
     if (miJSpaceSlots > 0)
       printf("plan: MI_JSPACE low-rank projection verification with %u slots across all %llu layers\n", miJSpaceSlots, (unsigned long long)h.L);
     if (miTapSlots > 0)
-      printf("plan: MI_LINEAR_TAP unified linear tap verification with %u slots across all %llu layers\n", miTapSlots, (unsigned long long)h.L);
+      printf("plan: MI_TAP unified linear tap verification with %u slots across all %llu layers\n", miTapSlots, (unsigned long long)h.L);
     if (miSteerSlots > 0)
       printf("plan: MI_STEER closed-loop activation steering verification with %u slots across all %llu layers\n", miSteerSlots, (unsigned long long)h.L);
     if (PS.frame.non_zk)
@@ -2605,7 +2605,7 @@ static int runStage(const StageInputs &in) {
   }
   if (miTapSlots == 0) {
     if (!ask.miTapPaths.empty() || !ask.miTapCoordsPath.empty())
-      refuseWhyH("mi-linear-tap-unexpected-flags", "MI_LINEAR_TAP CLI flags given, but policy.txt has no mi_linear_tap");
+      refuseWhyH("mi-tap-unexpected-flags", "MI_TAP CLI flags given, but policy.txt has no mi_tap");
   }
   if (miSteerSlots == 0) {
     if (!ask.miSteerPaths.empty())
@@ -2681,43 +2681,43 @@ static int runStage(const StageInputs &in) {
     }
     if (miTapSlots > 0) {
       if (ask.miTapCoordsPath.empty())
-        refuseWhyH("mi-linear-tap-coords-missing", "policy has mi_linear_tap, so -mi-tap-coords <file.tap> is required");
+        refuseWhyH("mi-tap-coords-missing", "policy has mi_tap, so -mi-tap-coords <file.tap> is required");
       if (ask.miTapPaths.size() > (size_t)miTapSlots)
-        refuseWhyH("mi-linear-tap-overflow", "more -mi-tap flags than policy mi_linear_tap slots");
+        refuseWhyH("mi-tap-overflow", "more -mi-tap flags than policy mi_tap slots");
       const bool hasQaShort = !rdQS.empty();
       vector<mi::MITapBasis> bases(ask.miTapPaths.size());
       for (size_t s = 0; s < ask.miTapPaths.size(); s++) {
         string perr;
         if (!mi::mi_tap_basis_read(ask.miTapPaths[s], (uint32_t)h.L, 0u, bases[s], perr))
-          refuseWhyH("mi-linear-tap-basis-invalid", perr);
+          refuseWhyH("mi-tap-basis-invalid", perr);
         mi::MITapSiteInfo sinfo;
         if (!mi::mi_resolve_site(bases[s].site_id, (uint32_t)d, (uint32_t)f, hasQaShort, sinfo, perr, (uint32_t)y.dq))
-          refuseWhyH("mi-linear-tap-site-unsupported", perr);
+          refuseWhyH("mi-tap-site-unsupported", perr);
         if (!sinfo.wired_in_g)
-          refuseWhyH("mi-linear-tap-site-unsupported",
+          refuseWhyH("mi-tap-site-unsupported",
                      "site_id " + std::to_string(bases[s].site_id) + " (" + sinfo.name + ") is not wired at short point zt_g in G_g");
         if (bases[s].site_dim != sinfo.site_dim)
-          refuseWhyH("mi-linear-tap-basis-invalid",
-                     "FPLT site_dim (" + std::to_string(bases[s].site_dim) + ") != site " + sinfo.name + " dim (" +
+          refuseWhyH("mi-tap-basis-invalid",
+                     "SLTP site_dim (" + std::to_string(bases[s].site_dim) + ") != site " + sinfo.name + " dim (" +
                          std::to_string(sinfo.site_dim) + ")");
         if (bases[s].max_abs_wire < sinfo.default_max_abs_wire)
-          refuseWhyH("mi-linear-tap-basis-invalid",
-                     "FPLT max_abs_wire (" + std::to_string(bases[s].max_abs_wire) + ") < circuit wire bound (" +
+          refuseWhyH("mi-tap-basis-invalid",
+                     "SLTP max_abs_wire (" + std::to_string(bases[s].max_abs_wire) + ") < circuit wire bound (" +
                          std::to_string(sinfo.default_max_abs_wire) + ")");
         if (!mi::mi_tap_check_no_overflow(bases[s].site_dim, (uint32_t)T, bases[s].rows, bases[s].max_abs_v,
                                           bases[s].max_abs_wire, perr))
-          refuseWhyH("mi-linear-tap-overflow-parameters", perr);
+          refuseWhyH("mi-tap-overflow-parameters", perr);
       }
       vector<mi::MITapCoordsSlot> coords;
       {
         string perr;
         if (!mi::mi_tap_coords_read(ask.miTapCoordsPath, miTapSlots, (uint32_t)h.L, (uint32_t)T, coords, perr))
-          refuseWhyH("mi-linear-tap-coords-invalid", perr);
+          refuseWhyH("mi-tap-coords-invalid", perr);
       }
       {
         string perr;
         if (!mi::mi_tap_attach_coords(bases, coords, miTapSlots, (uint32_t)T, miCfg.tap_slots, perr))
-          refuseWhyH("mi-linear-tap-mismatch", perr);
+          refuseWhyH("mi-tap-mismatch", perr);
       }
       miCfg.tap_slots_policy = miTapSlots;
     }
@@ -2792,7 +2792,7 @@ static int runStage(const StageInputs &in) {
     for (unsigned s = 0; s < miTapSlots; s++) {
       if (!miCfg.tap_slots[s].active) continue;
       const mi::MITapSlot &ts = miCfg.tap_slots[s];
-      printf("mi-linear-tap: slot=%u layer=%u site=%u repr=%u dim=%u rows=%u T=%u max_v=%u max_w=%u basis_digest=%s coords_digest=%s\n",
+      printf("mi-tap: slot=%u layer=%u site=%u repr=%u dim=%u rows=%u T=%u max_v=%u max_w=%u basis_digest=%s coords_digest=%s\n",
              s, ts.basis.layer, ts.basis.site_id, ts.basis.repr_kind, ts.basis.site_dim, ts.basis.rows, ts.T,
              ts.basis.max_abs_v, ts.basis.max_abs_wire,
              mi::mi_digest_hex(ts.basis.digest).c_str(), mi::mi_digest_hex(ts.C_digest).c_str());
@@ -3397,9 +3397,9 @@ static int cpUsage(const string &fault) {
       "    the rejected files: use it to find out which check failed, and trust or copy nothing in it\n"
       "  -mi-jspace <file.jbasis>: repeatable (up to policy mi_jspace slots) FPJS low-rank projection basis file\n"
       "  -mi-jspace-coords <file.jspace>: required when policy.txt has mi_jspace; FPJC public integer coordinates file\n"
-      "  -mi-tap <file.tapbasis>: repeatable (up to policy mi_linear_tap slots) FPLT linear tap basis file\n"
-      "  -mi-tap-coords <file.tap>: required when policy.txt has mi_linear_tap; FPLC public integer coordinates file\n"
-      "  -mi-steer <file.steer>: repeatable (up to policy mi_steer slots) FPLS activation steering spec file (non_zk 1 only)\n"
+      "  -mi-tap <file.tapbasis>: repeatable (up to policy mi_tap slots) SLTP linear tap basis file\n"
+      "  -mi-tap-coords <file.tap>: required when policy.txt has mi_tap; SLTC public integer coordinates file\n"
+      "  -mi-steer <file.steer>: repeatable (up to policy mi_steer slots) SLST activation steering spec file (non_zk 1 only)\n"
       "  -allow-non-zk: explicitly allow verifying a non_zk 1 soundness-only commitment/proof (weights and activations are NOT hidden)\n"
       "  last line and status:\n"
       "    YES, 0\n"

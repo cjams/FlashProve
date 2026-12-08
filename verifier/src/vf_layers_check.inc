@@ -1254,12 +1254,12 @@ auto runForkHidG2 = [&](u64 g) {
         }
       }
     }
-    // Optional MI_LINEAR_TAP claims: S fixed slots per G_g (0 extra foreign terms, pure public RHS y_pub).
+    // Optional MI_TAP claims: S fixed slots per G_g (0 extra foreign terms, pure public RHS y_pub).
     if (miTapSlots > 0) {
       if (!miBoundH) refuse("internal-mi-unbound");
       const mi::BoundMIRequest &boundMi = *miBoundH;
       const mi::MIRequestConfig &miCfg = boundMi.cfg();
-      F.section("MI_LINEAR_TAP projections at zt");
+      F.section("MI_TAP projections at zt");
       const Ten &ta = y.T_("a");
       const Ten &tm = y.T_("m");
       const u64 tAd = tabAt("ad@zt");
@@ -1286,7 +1286,7 @@ auto runForkHidG2 = [&](u64 g) {
             tenPtr = &y.T_("o");
             tabBase = tabAt("qa@zt");
           } else {
-            refuse("mi-linear-tap-site-unsupported");
+            refuse("mi-tap-site-unsupported");
           }
           const u64 dim = (u64)slot.basis.site_dim;
           for (u64 j = 0; j < dim; j++) {

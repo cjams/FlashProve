@@ -1,6 +1,6 @@
-name = "lean_mi"
+name = "starklens"
 version = "0.1.0"
-defaultTargets = ["MIBank"]
+defaultTargets = ["StarkLens"]
 
 [[lean_lib]]
-name = "MIBank"
+name = "StarkLens"
