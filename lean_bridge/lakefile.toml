@@ -1,0 +1,20 @@
+name = "starklensBridge"
+version = "0.1.0"
+defaultTargets = ["StarkLensBridge"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+autoImplicit = false
+
+[[require]]
+name = "verifiableInference"
+path = "../lean"
+
+[[require]]
+name = "starklens"
+path = "../lean_mi"
+
+[[lean_lib]]
+name = "StarkLensBridge"
+moreLeanArgs = ["--tstack=131072"]
