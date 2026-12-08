@@ -949,6 +949,7 @@ example :
 #print axioms MIBank.steer_closed_loop_honest_completeness
 #print axioms MIBank.steer_llama3_8b_config8_params
 #print axioms MIBank.steer_70b_class_params
+#print axioms MIBank.steer_70b_class_256_slots_params
 #print axioms MIBank.steerCheckSpec_sound
 #print axioms MIBank.steerEvalGates_size
 #print axioms MIBank.steerEvalGates_getElem

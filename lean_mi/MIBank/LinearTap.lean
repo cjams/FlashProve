@@ -66,7 +66,7 @@ namespace MIBank
 /-! ### `MI_LINEAR_TAP` Protocol Constants & Enums (mirroring `prover/mi/plan_rounds.h`) -/
 
 /-- Maximum number of `MI_LINEAR_TAP` slots (`mi_linear_tap <S>`). -/
-def MI_TAP_MAX_SLOTS : Nat := 16
+def MI_TAP_MAX_SLOTS : Nat := 256
 
 /-- Maximum rows `R` per `MI_LINEAR_TAP` slot. -/
 def MI_TAP_MAX_ROWS : Nat := 1024
@@ -1216,7 +1216,7 @@ theorem tap_stack_soundness_GoldilocksE
     (tapStackMatrixNat V_probe V_jpp idx_neuron) wire (tapStackCoords C_probe C_jpp C_neuron)
     hcap hV_stack hw hpub_stack hforge_stack
 
-/-! ### Multi-Slot Independence & Composition for `MI_LINEAR_TAP` (`S ≤ 16`) -/
+/-! ### Multi-Slot Independence & Composition for `MI_LINEAR_TAP` (`S ≤ 256`) -/
 
 /-- Specification of one `MI_LINEAR_TAP` slot mirroring `MITapSlot` in `plan_rounds.h`. -/
 structure MITapSlotSpec where

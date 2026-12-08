@@ -54,7 +54,7 @@ JSPACE_REQ_HASH_IDX = 0x46504A520001
 JSPACE_GAMMA_HASH_IDX = 0x46504A470001
 
 # MI_LINEAR_TAP spec constants (must match prover/mi/plan_rounds.h)
-MI_TAP_MAX_SLOTS = 16
+MI_TAP_MAX_SLOTS = 256
 MI_TAP_MAX_ROWS = 1024
 MI_TAP_MAX_T = 4096
 MI_TAP_MAX_DIM = 32768
@@ -67,7 +67,7 @@ TAP_C_HASH_IDX = 0x46504C430001
 TAP_GAMMA_HASH_IDX = 0x46504C470001
 
 # MI_STEER spec constants (must match prover/mi/plan_rounds.h)
-MI_STEER_MAX_SLOTS = 16
+MI_STEER_MAX_SLOTS = 256
 MI_STEER_MAX_DIM = 32768
 MI_STEER_MAX_SPARSE = 1024
 MI_STEER_MAX_ABS_W = 65536
@@ -1637,6 +1637,23 @@ def self_test_tap() -> Tuple[int, int]:
         (gamma0 != g_js) and (len(b_tap_only) == 2 * (12 + 3 * 108)) and (b_none == ""),
     )
 
+    # 256-slot boundary test: 256 slots accepted, 257 slots rejected
+    raw_256 = build_fplc_bytes([{"active": False}] * MI_TAP_MAX_SLOTS)
+    ok_256, slots_256, err_256 = parse_fplc_bytes(raw_256, expected_n_slots=MI_TAP_MAX_SLOTS, expected_T=T)
+    raw_257 = build_fplc_bytes([{"active": False}] * (MI_TAP_MAX_SLOTS + 1))
+    ok_257, _, _ = parse_fplc_bytes(raw_257, expected_n_slots=MI_TAP_MAX_SLOTS + 1, expected_T=T)
+    b_tap_256 = compute_tap_binding_bytes(MI_TAP_MAX_SLOTS, slots_256 or [])
+    check(
+        "tap_slot_cap_256_valid_257_rejected",
+        (MI_TAP_MAX_SLOTS == 256)
+        and ok_256
+        and (slots_256 is not None)
+        and (len(slots_256) == 256)
+        and (len(b_tap_256) == 12 + 256 * 108)
+        and (not ok_257),
+        err_256,
+    )
+
     return passed, failed
 
 
@@ -2434,6 +2451,19 @@ def self_test_steer() -> Tuple[int, int]:
         and (len(b_steer_2) == 13 + 2 * 48)
         and (b_steer_2[:9] == b"FPMISTEER")
         and (b_steer_2[-48:] == b"\x00" * 48),
+    )
+
+    # 26. 256-slot cap & 5-limb / Goldilocks no-wrap check
+    five_limb_bound = 547599908735
+    total_delta_256 = MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA
+    b_steer_256 = compute_steer_binding_bytes(MI_STEER_MAX_SLOTS, [{"active": False}] * MI_STEER_MAX_SLOTS)
+    check(
+        "steer_256_slot_cap_and_nowrap",
+        (MI_STEER_MAX_SLOTS == 256)
+        and (total_delta_256 == (1 << 36))
+        and (total_delta_256 < five_limb_bound)
+        and (2 * total_delta_256 < P)
+        and (len(b_steer_256) == 13 + 256 * 48),
     )
 
     return passed, failed

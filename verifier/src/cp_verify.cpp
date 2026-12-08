@@ -1135,7 +1135,7 @@ static void polScan(PolScan &PS, const string &polB) {
         PS.miJSpaceSeen = true;
         continue;
       }
-      /* Optional line "mi_linear_tap <S>": enables S model-agnostic MI_LINEAR_TAP slots (1..16). */
+      /* Optional line "mi_linear_tap <S>": enables S model-agnostic MI_LINEAR_TAP slots (1..256). */
       if (!strncmp(line, "mi_linear_tap ", 14)) {
         if (!llSeen || PS.miTapSeen || PS.miSteerSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())
@@ -1146,7 +1146,7 @@ static void polScan(PolScan &PS, const string &polB) {
         PS.miTapSeen = true;
         continue;
       }
-      /* Optional line "mi_steer <W>": enables W verifiable closed-loop activation steering slots (1..16, non_zk 1 only). */
+      /* Optional line "mi_steer <W>": enables W verifiable closed-loop activation steering slots (1..256, non_zk 1 only). */
       if (!strncmp(line, "mi_steer ", 9)) {
         if (!llSeen || PS.miSteerSeen || tblAt || !polCalls.empty() || !polCallsA.empty() ||
             !polCallsH.empty() || !scanned())

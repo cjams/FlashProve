@@ -42,10 +42,12 @@ from integer_model._mi_steer import (
     MI_STEER_GATE_PROPORTIONAL,
     MI_STEER_HASH_SPEC,
     MI_STEER_HEADER_BYTES,
+    MI_STEER_MAX_SLOTS,
     MI_STEER_REPR_DENSE,
     MI_STEER_REPR_SPARSE_INDICES,
     MI_STEER_SITE_POST_ATTN,
     MI_STEER_SITE_POST_FFN,
+    MI_TAP_MAX_SLOTS,
     MI_TAP_REPR_DENSE,
     blk_blake2b,
 )
@@ -429,3 +431,43 @@ def test_integer_model_steer_synthetic_parity() -> None:
             assert int((lam_int8 - lam_fp64).abs().max()) == 0
         finally:
             set_exact_product_backend(old_backend)
+
+
+def test_slot_caps_256() -> None:
+    assert MI_TAP_MAX_SLOTS == 256
+    assert MI_STEER_MAX_SLOTS == 256
+
+    tap = parse_tap_basis(_build_fplt_dense(0, MI_SITE_RESID_ATTN_IN, np.ones((1, 8), dtype=np.int32)))
+    steer = parse_steer_spec(
+        build_steer_spec_bytes(
+            layer=1,
+            write_site_id=MI_STEER_SITE_POST_FFN,
+            dim=8,
+            repr_kind=MI_STEER_REPR_DENSE,
+            gate_mode=MI_STEER_GATE_CONST,
+            flags=MI_STEER_FLAG_REPLY_SPAN,
+            alpha=1,
+            max_abs_w=16,
+            max_abs_u=16,
+            u_dense=np.ones(8, dtype=np.int16),
+        )
+    )
+
+    # 256 tap slots and 256 steer slots accepted
+    mi_steer_check_causal([tap] * 256, [steer] * 256)
+
+    # 257 tap slots rejected
+    try:
+        mi_steer_check_causal([tap] * 257, [steer])
+    except MiSteerError:
+        pass
+    else:
+        raise AssertionError("Expected MiSteerError for 257 tap slots")
+
+    # 257 steer slots rejected
+    try:
+        mi_steer_check_causal([tap], [steer] * 257)
+    except MiSteerError:
+        pass
+    else:
+        raise AssertionError("Expected MiSteerError for 257 steer slots")

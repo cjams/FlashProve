@@ -21,8 +21,8 @@ custom `axiom`, zero `native_decide`):
      (no causal cycle of any length is ever admitted!).
    - Proves exact integer boundedness: `|w(t)| ≤ max_abs_w`, `|u(j)| ≤ max_abs_u`,
      `max_abs_w * max_abs_u ≤ MI_STEER_MAX_DELTA = 2^28` implies `|w(t) * u(j)| ≤ 2^28`,
-     and summing up to `MI_STEER_MAX_SLOTS = 16` steer specs yields
-     `|Delta_total(t, j)| ≤ 16 * 2^28 = 2^32 < MI_STEER_5LIMB_BOUND << GOLDILOCKS_P / 2`,
+     and summing up to `MI_STEER_MAX_SLOTS = 256` steer specs yields
+     `|Delta_total(t, j)| ≤ 256 * 2^28 = 2^36 < MI_STEER_5LIMB_BOUND << GOLDILOCKS_P / 2`,
      so exact `Int` equality ↔ Goldilocks `F_p` / `GoldilocksE` equality holds with zero wrap-around!
 
 2. **Theorem W2 — Deterministic Gate Semantics & Benign Zero-Intervention (CAST Guarantee):**
@@ -59,8 +59,10 @@ custom `axiom`, zero `native_decide`):
        cheating fraction `≤ max(lt + R - 1, lt + lJ) / p^3 ≤ (2*lt + lJ + R - 1) / p^3`
        (`steer_closed_loop_shared_zt_soundness_GoldilocksE`).
    - Concrete verified parameter theorems (`by decide`) for Llama-3-8B `config8`
-     (`d = 4096, lJ = 12, lt = 8, R = 130, W = 4`: `157 * 2^184 < p^3`, >184 bits of soundness!)
-     and 70B-class (`d = 32768, lJ = 15, lt = 12, R = 1024, W = 16`: `1062 * 2^181 < p^3`).
+     (`d = 4096, lJ = 12, lt = 8, R = 130, W = 4`: `157 * 2^184 < p^3`, >184 bits of soundness!),
+     70B-class (`d = 32768, lJ = 15, lt = 12, R = 1024, W = 16`: `1062 * 2^181 < p^3`), and
+     full 256-slot 70B-class union bound (`d = 32768, lJ = 15, lt = 12, R = 1024, S = 256, W = 256`:
+     `256 * 2^28 = 2^36 < MI_STEER_5LIMB_BOUND`, `271872 * 2^173 < p^3`, >173 bits!).
    - Clean Aeneas-ready pure functional verifier specs (`steerCheckSpec`, `steerEvalGates`,
      `steerEvalDelta`, `steerVerifySlot`) + machine-checked soundness & completeness refinement!
 
@@ -83,8 +85,8 @@ The theorems in this module assume the following runtime checks enforced by `cp_
   `non_zk = 1`, `2 ≤ 2^lt ≤ MI_TAP_MAX_T`, `reqR ≤ reqE ≤ 2^lt`, `W ≤ MI_STEER_MAX_SLOTS`, and
   `dim = model_d` outside `steerVerifySlot`.
 - **(e) Single tap-to-steer slot scope:** Theorems W4a/W4b prove soundness for a single closed-loop
-  tap-to-steer link; composing `W ≤ 16` active steer slots at the same write site adds their deltas
-  linearly (`steer_multislot_sum_eq_dense2D`, bounded by `W * 2^28 ≤ 2^32`), and standard union
+  tap-to-steer link; composing `W ≤ 256` active steer slots at the same write site adds their deltas
+  linearly (`steer_multislot_sum_eq_dense2D`, bounded by `W * 2^28 ≤ 2^36`), and standard union
   bound over up to `S` tap slots and `W` steer slots scales the error numerator linearly.
 -/
 
@@ -93,7 +95,7 @@ namespace MIBank
 /-! ### `MI_STEER` (`FPLS`) Protocol Constants & Enums -/
 
 /-- Maximum number of `MI_STEER` slots (`mi_steer <W>`). -/
-def MI_STEER_MAX_SLOTS : Nat := 16
+def MI_STEER_MAX_SLOTS : Nat := 256
 
 /-- Maximum hidden dimension `dim ≤ 32768` (covers 70B-class models). -/
 def MI_STEER_MAX_DIM : Nat := 32768
@@ -125,7 +127,7 @@ def MI_STEER_4LIMB_BOUND : Nat := 2139062143
 /-- 5-limb balanced base-256 residual stream bound: `127 * (1 + 256 + 256^2 + 256^3 + 256^4) = 547,599,908,735`. -/
 def MI_STEER_5LIMB_BOUND : Nat := 547599908735
 
-/-- Worst-case total delta magnitude across all `MI_STEER_MAX_SLOTS = 16` slots: `16 * 2^28 = 2^32`. -/
+/-- Worst-case total delta magnitude across all `MI_STEER_MAX_SLOTS = 256` slots: `256 * 2^28 = 2^36`. -/
 def MI_STEER_MAX_TOTAL_DELTA : Nat := MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA
 
 /-- Worst-case adversarial residual difference `|x_steered - x_old - q|` when each of `x_steered`,
@@ -137,7 +139,7 @@ theorem steer_limb_bounds_exact :
     MI_STEER_4LIMB_BOUND = 127 * (1 + 256 + 256 ^ 2 + 256 ^ 3) ∧
     MI_STEER_5LIMB_BOUND = 127 * (1 + 256 + 256 ^ 2 + 256 ^ 3 + 256 ^ 4) ∧
     MI_STEER_MAX_DELTA = 268435456 ∧
-    MI_STEER_MAX_TOTAL_DELTA = 2 ^ 32 ∧
+    MI_STEER_MAX_TOTAL_DELTA = 2 ^ 36 ∧
     MI_STEER_MAX_DELTA < MI_STEER_4LIMB_BOUND ∧
     MI_STEER_MAX_TOTAL_DELTA < MI_STEER_5LIMB_BOUND ∧
     2 * MI_STEER_MAX_TOTAL_DELTA < GOLDILOCKS_P ∧
@@ -371,8 +373,8 @@ theorem steer_slot_delta_abs_le {w u : Int} {maxAbsW maxAbsU : Nat}
   omega
 
 /-- **Theorem W1d (`steer_total_delta_abs_le`)**:
-    Summing up to `W ≤ MI_STEER_MAX_SLOTS = 16` bounded steer slots yields
-    `|Delta_total(t, j)| ≤ W * 2^28 ≤ 16 * 2^28 = 2^32 = MI_STEER_MAX_TOTAL_DELTA`. -/
+    Summing up to `W ≤ MI_STEER_MAX_SLOTS = 256` bounded steer slots yields
+    `|Delta_total(t, j)| ≤ W * 2^28 ≤ 256 * 2^28 = 2^36 = MI_STEER_MAX_TOTAL_DELTA`. -/
 theorem steer_total_delta_abs_le {W t j : Nat} {w u : Nat → Nat → Int}
     (hW : W ≤ MI_STEER_MAX_SLOTS)
     (hslot : ∀ k, k < W →
@@ -396,7 +398,7 @@ theorem steer_total_delta_abs_le {W t j : Nat} {w u : Nat → Nat → Int}
     omega
 
 /-- **Theorem W1e (`steer_delta_nowrap_iff` & `steer_delta_nowrap_iff_E`)**:
-    For ANY two integer residual deltas bounded by `MI_STEER_MAX_TOTAL_DELTA = 2^32`
+    For ANY two integer residual deltas bounded by `MI_STEER_MAX_TOTAL_DELTA = 2^36`
     (or even the 5-limb stream bound `MI_STEER_5LIMB_BOUND = 547,599,908,735`),
     equality over Goldilocks `F_p` / `GoldilocksE` is EXACTLY equivalent to equality over `Int`
     (zero mod-`p` wrap-around!). -/
@@ -1371,7 +1373,7 @@ theorem steer_residual_soundness_field {E : Type} [FiniteField E]
     Over FlashProve's concrete cubic extension `GoldilocksE` (`|E| = p^3`), for ANY two integer
     residual delta matrices bounded by `MI_STEER_RESIDUAL_DIFF_BOUND = 3 * MI_STEER_5LIMB_BOUND`
     (covering arbitrary adversarial 5-limb residual witnesses `|x_steered - x_old - q| ≤ 3 * 5-limb`
-    as well as all `≤ 16`-slot deltas bounded by `2^32`):
+    as well as all `≤ 256`-slot deltas bounded by `2^36`):
     if `Delta_prov(t*, j*) ≠ Delta_true(t*, j*)` at ANY `(t*, j*)`, then the multilinear
     residual check `LINE("O"/"D")` accepts at most `(lt + lJ) * (p^3)^(lt + lJ - 1)` challenges
     out of `(p^3)^(lt + lJ)` total challenges (exact cheating fraction `≤ (lt + lJ) / p^3`)! -/
@@ -2489,6 +2491,32 @@ theorem steer_70b_class_params :
     2 * (16 * MI_STEER_MAX_DELTA) < GOLDILOCKS_P ∧
     steerClosedLoopErrorNum 12 15 1024 = 1062 ∧
     1062 * 2 ^ 181 < GOLDILOCKS_P ^ 3 := by
+  decide
+
+/-- Multi-slot union-bound soundness numerator across `S` linear tap slots (each `(lt + R - 1)`)
+    and `W` activation steering slots (each `(lt + lJ)`). -/
+def steerUnionBoundErrorNum (S W lt lJ R : Nat) : Nat :=
+  S * (lt + R - 1) + W * (lt + lJ)
+
+/-- **Concrete 70B-Class 256-Slot Closed-Loop Union-Bound Parameters**
+    (`d = 32768, lJ = 15, T = 4096, lt = 12, R = 1024, S = 256, W = 256`):
+    - `256 ≤ MI_TAP_MAX_SLOTS` and `256 ≤ MI_STEER_MAX_SLOTS`
+    - `256 * MI_STEER_MAX_DELTA = 2^36 < MI_STEER_5LIMB_BOUND` (~8x headroom below 5-limb bound!)
+    - `2 * (256 * MI_STEER_MAX_DELTA) < GOLDILOCKS_P`
+    - `steerUnionBoundErrorNum 256 256 12 15 1024 = 256 * 1035 + 256 * 27 = 271872`
+    - `271872 * 2^173 < GOLDILOCKS_P ^ 3` (>173 bits of full 256-slot union-bound soundness!). -/
+theorem steer_70b_class_256_slots_params :
+    2 ^ 15 = 32768 ∧
+    2 ^ 12 = 4096 ∧
+    256 ≤ MI_TAP_MAX_SLOTS ∧
+    256 ≤ MI_STEER_MAX_SLOTS ∧
+    256 * MI_STEER_MAX_DELTA = 2 ^ 36 ∧
+    256 * MI_STEER_MAX_DELTA < MI_STEER_5LIMB_BOUND ∧
+    2 * (256 * MI_STEER_MAX_DELTA) < GOLDILOCKS_P ∧
+    2 * (2 * MI_STEER_4LIMB_BOUND + 256 * MI_STEER_MAX_DELTA) < GOLDILOCKS_P ∧
+    steerUnionBoundErrorNum 256 256 12 15 1024 = 271872 ∧
+    256 * steerClosedLoopErrorNum 12 15 1024 = 271872 ∧
+    271872 * 2 ^ 173 < GOLDILOCKS_P ^ 3 := by
   decide
 
 /-! ### Aeneas-Ready Pure Functional Verifier Specs & Refinement Theorems

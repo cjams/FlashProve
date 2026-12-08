@@ -23,14 +23,14 @@
 //        canonical FPJS/FPJC digests, derives Fiat-Shamir gamma_s in E per slot from finalized
 //        requestH digest, and appends J fixed linear-claim slots to every layer group G_g (0 extra
 //        bytes and 0 foreign array terms in G_g's proof).
-//   4. Model-agnostic unified linear tap (`mi_linear_tap <S>` in policy.txt, S in 1..16):
+//   4. Model-agnostic unified linear tap (`mi_linear_tap <S>` in policy.txt, S in 1..256):
 //        Composable with any of the above or standalone. Supports DENSE (stacked probes + J++ SVD +
 //        custom linear projections) and SPARSE_INDICES (Goodfire-style sparse neuron taps) across
 //        logical activation sites (0: a in UD|z, 1: m in UD|z, 2: o in Uq|z; 3/4: s/u reserved for
 //        future short-table MLP sites). Commits canonical FPLT/FPLC digests into requestH via
 //        "FPLINTAP" || u32(S) || S * 108B, derives gamma_s via "FPLTGAMMA", and appends S fixed
 //        linear-claim slots to every layer group G_g (0 extra bytes and 0 foreign array terms).
-//   5. Verifiable closed-loop activation steering (`mi_steer <W>` in policy.txt, W in 1..16,
+//   5. Verifiable closed-loop activation steering (`mi_steer <W>` in policy.txt, W in 1..256,
 //        requires `non_zk 1`):
 //        Supports DENSE and SPARSE_INDICES rank-1 residual writes at post_attn ("O", write_site 0)
 //        and post_ffn ("D", write_site 1), gated by CONST, COND_GT, COND_LT, COND_SPAN_MAX, or
@@ -121,7 +121,7 @@ static constexpr u64 MI_JSPACE_REQ_HASH_IDX = 0x46504a520001ull;     // "FPJR\0\
 static constexpr u64 MI_JSPACE_GAMMA_HASH_IDX = 0x46504a470001ull;   // "FPJG\0\1"
 
 // MI_LINEAR_TAP (model-agnostic unified linear tap: dense stacked probes+J++ & sparse neuron taps):
-static constexpr unsigned MI_TAP_MAX_SLOTS = 16;                     // max slots S in mi_linear_tap <S>
+static constexpr unsigned MI_TAP_MAX_SLOTS = 256;                    // max slots S in mi_linear_tap <S>
 static constexpr uint32_t MI_TAP_MAX_ROWS = 1024;                    // max rows R per slot
 static constexpr unsigned MI_TAP_MAX_LT = 12;                        // max log2(T) -> T <= 4096
 static constexpr uint32_t MI_TAP_MAX_T = 4096;                       // max sequence length T
@@ -140,7 +140,7 @@ static constexpr u64 MI_TAP_COORDS_HASH_IDX = 0x46504c430001ull;     // "FPLC\0\
 static constexpr u64 MI_TAP_GAMMA_HASH_IDX = 0x46504c470001ull;      // "FPLG\0\1"
 
 // MI_STEER (verifiable closed-loop activation steering: FPLS, non_zk 1 only):
-static constexpr unsigned MI_STEER_MAX_SLOTS = 16;                   // max slots W in mi_steer <W>
+static constexpr unsigned MI_STEER_MAX_SLOTS = 256;                  // max slots W in mi_steer <W>
 static constexpr uint32_t MI_STEER_MAX_DIM = 32768;                  // max model dimension d
 static constexpr uint32_t MI_STEER_MAX_SPARSE = 1024;                // max nnz for SPARSE_INDICES
 static constexpr uint32_t MI_STEER_MAX_ABS_W = 65536;                // max |w_t| and |alpha|
@@ -257,8 +257,8 @@ static_assert((1ull << MI_TAP_MAX_LT) == MI_TAP_MAX_T, "MI_TAP_MAX_T must equal 
 static_assert(MI_TAP_MAX_BMAX <= (UINT64_MAX / 2ull), "2 * MI_TAP_MAX_BMAX must not overflow uint64_t");
 static_assert(2ull * MI_TAP_MAX_BMAX < P, "2 * MI_TAP_MAX_BMAX must be strictly less than blk::P");
 static_assert(MI_STEER_HASH_SPEC < (1ull << 63), "MI_STEER_HASH_SPEC must be < 2^63");
-static_assert((uint64_t)MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA <= (1ull << 32),
-              "MI_STEER total worst-case delta must fit in 2^32");
+static_assert((uint64_t)MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA <= (1ull << 36),
+              "MI_STEER total worst-case delta must fit in 2^36");
 static_assert(2ull * (uint64_t)MI_STEER_MAX_SLOTS * MI_STEER_MAX_DELTA < P,
               "2 * MI_STEER total worst-case delta must be strictly less than blk::P");
 

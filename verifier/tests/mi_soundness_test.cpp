@@ -3969,6 +3969,51 @@ int main(int argc, char **argv) {
                       (bs.req_digest() != bb.req_digest());
       check_bool("q12_steer_binding_bytes_and_domain_sep", ok);
     }
+
+    // (q13) 256-slot cap boundaries (MI_TAP_MAX_SLOTS == 256, MI_STEER_MAX_SLOTS == 256: 256 valid, 257 rejected)
+    {
+      bool ok = (mi::MI_TAP_MAX_SLOTS == 256u) && (mi::MI_STEER_MAX_SLOTS == 256u);
+      ok &= !mi::mi_is_valid_tap_slots(0u);
+      ok &= mi::mi_is_valid_tap_slots(1u);
+      ok &= mi::mi_is_valid_tap_slots(16u);
+      ok &= mi::mi_is_valid_tap_slots(256u);
+      ok &= !mi::mi_is_valid_tap_slots(257u);
+      ok &= !mi::mi_is_valid_steer_slots(0u);
+      ok &= mi::mi_is_valid_steer_slots(1u);
+      ok &= mi::mi_is_valid_steer_slots(16u);
+      ok &= mi::mi_is_valid_steer_slots(256u);
+      ok &= !mi::mi_is_valid_steer_slots(257u);
+
+      // FPLC serialize + parse at 256 slots (valid) and 257 slots (rejected)
+      std::vector<mi::MITapSlot> slots_256(256u);
+      const std::vector<u8> fplc_256 = mi::mi_tap_coords_serialize(slots_256);
+      std::vector<mi::MITapCoordsSlot> parsed_256;
+      std::string err;
+      ok &= mi::mi_tap_coords_parse(fplc_256.data(), fplc_256.size(), 256u, 32u, 8u, parsed_256, err);
+      ok &= (parsed_256.size() == 256u);
+
+      std::vector<u8> fplc_257 = fplc_256;
+      // Bump n_slots header field from 256 to 257 and append one inactive 76B slot header
+      fplc_257[8] = 1u;
+      fplc_257[9] = 1u;
+      fplc_257.insert(fplc_257.end(), 76u, 0u);
+      std::vector<mi::MITapCoordsSlot> parsed_257;
+      ok &= !mi::mi_tap_coords_parse(fplc_257.data(), fplc_257.size(), 257u, 32u, 8u, parsed_257, err);
+
+      // Binding bytes with 256 tap slots + 256 steer slots
+      mi::MIRequestConfig cfg_256;
+      cfg_256.tap_slots_policy = 256u;
+      cfg_256.tap_slots.assign(256u, mi::MITapSlot{});
+      cfg_256.steer_slots_policy = 256u;
+      cfg_256.steer_slots.assign(256u, mi::MISteerSlot{});
+      std::string req_256 = "cap_256_test";
+      const auto b256 = mi::bind_mi_request(cfg_256, req_256);
+      ok &= (b256.binding_bytes().size() == (12u + 256u * 108u) + (13u + 256u * 48u));
+      ok &= ((uint64_t)mi::MI_STEER_MAX_SLOTS * mi::MI_STEER_MAX_DELTA == (1ull << 36));
+      ok &= (2ull * (uint64_t)mi::MI_STEER_MAX_SLOTS * mi::MI_STEER_MAX_DELTA < mi::P);
+
+      check_bool("q13_slot_cap_256_valid_257_rejected", ok);
+    }
   }
 
   if (!dump_path.empty()) {
