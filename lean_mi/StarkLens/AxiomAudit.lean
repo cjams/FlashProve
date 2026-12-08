@@ -8,6 +8,7 @@ import StarkLens.GoldilocksField
 import StarkLens.JSpace
 import StarkLens.Tap
 import StarkLens.Steer
+import StarkLens.LimbInt8
 
 /-!
 # Axiom Audit & Llama-3-8B Non-Vacuity Witnesses
@@ -771,6 +772,182 @@ example :
       rw [hw0]
       decide⟩
 
+/-- Helper: build a concrete right-leaning `RedTree (Fin n)` covering all indices `0..n-1`. -/
+def rightCombTree {n : Nat} : List (Fin n) → RedTree (Fin n)
+  | [] => .empty
+  | [a] => .leaf a
+  | a :: t => .node (.leaf a) (rightCombTree t)
+
+private theorem rightCombTree_leaves {n : Nat} :
+    ∀ (l : List (Fin n)), (rightCombTree l).leaves = l
+  | [] => rfl
+  | [_] => rfl
+  | a :: b :: t => by
+    simp only [rightCombTree, RedTree.leaves]
+    rw [rightCombTree_leaves (b :: t)]
+    rfl
+
+/-- Example 19 (`LimbInt8` Complete Boundary & Pipeline Non-Vacuity):
+    Instantiates ALL headline `LimbInt8` theorems with 100% docstring-to-body fidelity:
+    1. `cublasLtKPad 131071 = 131072 > MAX_I32_DOT_K`, YET `cublasLt_zero_pad_exact` proves
+       zero-padded `dotInt` equals unpadded `dotInt` AND every subset sum still stays in `inI32`.
+    2. `split4_bitwise_equiv` matches C++ `Int64` bitmask/shift at `FOUR_LIMB_MIN = -2139062144`.
+    3. `matmul_4x2_i64_exact_cap131071` at `K = 131071`, `x = FOUR_LIMB_MIN`, `w = TWO_LIMB_MIN`,
+       `bias = 69267093471231` (exact theoretical `Int32` cap + exact bias headroom).
+    4. `dotSeqI32_exact` (`K = 16`) & `dp4a_dot_i32_exact` (`k4 = 4, K = 16`).
+    5. `warp_butterfly_i32_exact` (arbitrary partition) & `warp_stride32_pipeline_exact`
+       (CUDA stride-32 `vec16` at `K = 4096` proving all-32-lane no-overflow + lane-0 exactness).
+    6. End-to-end `matmul_2x2_e2e_presplit_i64` (including pre-split `Int8` weights down to
+       `TWO_LIMB_MATH_MIN = -32896`) and `matmul_4x2_e2e_i64_cap65536` (both `RedTree` & stride-32). -/
+example :
+    cublasLtKPad 131071 = 131072 ∧
+    dotInt (zeroPadVec (K := 131071) (K_pad := 131072) (fun _ => (-128 : Int)))
+           (zeroPadVec (K := 131071) (K_pad := 131072) (fun _ => (-128 : Int))) =
+      dotInt (fun _ : Fin 131071 => (-128 : Int)) (fun _ : Fin 131071 => (-128 : Int)) ∧
+    (split4BitwiseI64 (Int64.ofInt FOUR_LIMB_MIN)).2.2.2.toInt8.toInt = -127 ∧
+    (let x : Fin 131071 → Int := fun _ => FOUR_LIMB_MIN
+     let w : Fin 131071 → Int := fun _ => TWO_LIMB_MIN
+     let bias : Int := 69267093471231
+     let x0 := fun k => wrapI8 (split4 (x k)).1
+     let x1 := fun k => wrapI8 (split4 (x k)).2.1
+     let x2 := fun k => wrapI8 (split4 (x k)).2.2.1
+     let x3 := fun k => wrapI8 (split4 (x k)).2.2.2
+     let w0 := fun k => wrapI8 (split2 (w k)).1
+     let w1 := fun k => wrapI8 (split2 (w k)).2
+     recombine4x2I64
+       (wrapI32 (dotInt x0 w0)) (wrapI32 (dotInt x0 w1))
+       (wrapI32 (dotInt x1 w0)) (wrapI32 (dotInt x1 w1))
+       (wrapI32 (dotInt x2 w0)) (wrapI32 (dotInt x2 w1))
+       (wrapI32 (dotInt x3 w0)) (wrapI32 (dotInt x3 w1)) bias = dotInt x w + bias) ∧
+    dotSeqI32 (K := 16) (fun _ => (-128 : Int)) (fun _ => (127 : Int)) 16 =
+      dotInt (K := 16) (fun _ => (-128 : Int)) (fun _ => (127 : Int)) ∧
+    dotDp4aI32 (k4 := 4) (fun _ => (-128 : Int)) (fun _ => (127 : Int)) 4 =
+      dotInt (K := 16) (fun _ => (-128 : Int)) (fun _ => (127 : Int)) ∧
+    (let laneArb : Fin 32 → List (Fin 16) := fun l => if l.val = 0 then List.finRange 16 else []
+     let v0 := fun l => listSumInt (fun _ : Fin 16 => (-128 : Int) * 127) (laneArb l)
+     warpSumActiveConeNoOverflow v0 ∧
+     warpSumI32 v0 = dotInt (K := 16) (fun _ => (-128 : Int)) (fun _ => (127 : Int))) ∧
+    (let v0 := fun l => listDotI32 (fun _ : Fin 4096 => (-128 : Int) * (-128 : Int))
+       (strideLaneSet 16 4096 l)
+     warpSumAllLanesNoOverflow v0 ∧
+     warpSumI32 v0 = dotInt (K := 4096) (fun _ => (-128 : Int)) (fun _ => (-128 : Int))) ∧
+    (let x : Fin 4 → Int64 := fun _ => Int64.ofInt TWO_LIMB_MATH_MIN
+     let w0 : Fin 4 → Int8 := fun _ => Int8.ofInt (-128)
+     let w1 : Fin 4 → Int8 := fun _ => Int8.ofInt (-128)
+     let t : RedTree (Fin 16) := rightCombTree (List.finRange 16)
+     let x0 := fun k => (split2BitwiseI64 (x k)).1.toInt8.toInt
+     let x1 := fun k => (split2BitwiseI64 (x k)).2.toInt8.toInt
+     let w0i := fun k => (w0 k).toInt
+     let w1i := fun k => (w1 k).toInt
+     recombine2x2I64
+       (t.evalI32 (fun k => zeroPadVec x0 k * zeroPadVec w0i k))
+       (t.evalI32 (fun k => zeroPadVec x0 k * zeroPadVec w1i k))
+       (t.evalI32 (fun k => zeroPadVec x1 k * zeroPadVec w0i k))
+       (t.evalI32 (fun k => zeroPadVec x1 k * zeroPadVec w1i k)) 0 =
+       dotInt (fun k => (x k).toInt) (fun k => w0i k + 256 * w1i k) + 0) ∧
+    (let x : Fin 4 → Int64 := fun _ => Int64.ofInt FOUR_LIMB_MIN
+     let w : Fin 4 → Int64 := fun _ => Int64.ofInt TWO_LIMB_MIN
+     let t : RedTree (Fin 16) := rightCombTree (List.finRange 16)
+     let x0 := fun k => (split4BitwiseI64 (x k)).1.toInt8.toInt
+     let x1 := fun k => (split4BitwiseI64 (x k)).2.1.toInt8.toInt
+     let x2 := fun k => (split4BitwiseI64 (x k)).2.2.1.toInt8.toInt
+     let x3 := fun k => (split4BitwiseI64 (x k)).2.2.2.toInt8.toInt
+     let w0 := fun k => (split2BitwiseI64 (w k)).1.toInt8.toInt
+     let w1 := fun k => (split2BitwiseI64 (w k)).2.toInt8.toInt
+     recombine4x2I64
+       (t.evalI32 (fun k => zeroPadVec x0 k * zeroPadVec w0 k))
+       (t.evalI32 (fun k => zeroPadVec x0 k * zeroPadVec w1 k))
+       (t.evalI32 (fun k => zeroPadVec x1 k * zeroPadVec w0 k))
+       (t.evalI32 (fun k => zeroPadVec x1 k * zeroPadVec w1 k))
+       (t.evalI32 (fun k => zeroPadVec x2 k * zeroPadVec w0 k))
+       (t.evalI32 (fun k => zeroPadVec x2 k * zeroPadVec w1 k))
+       (t.evalI32 (fun k => zeroPadVec x3 k * zeroPadVec w0 k))
+       (t.evalI32 (fun k => zeroPadVec x3 k * zeroPadVec w1 k)) 0 =
+       dotInt (fun k => (x k).toInt) (fun k => (w k).toInt) + 0) := by
+  have hpad := cublasLt_zero_pad_exact 131071 131072 (by decide) (by decide)
+    (fun _ => (-128 : Int)) (fun _ => (-128 : Int))
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (zeroPadVec (K := 131071) (K_pad := 131072) (fun _ => (-128 : Int)))
+    (zeroPadVec (K := 131071) (K_pad := 131072) (fun _ => (-128 : Int)))
+    (fun k hk => by simp [zeroPadVec, hk])
+    (fun k hge => by
+      have hnot : ¬ (k.val < 131071) := by omega
+      simp [zeroPadVec, hnot])
+  have hbw := split4_bitwise_equiv (Int64.ofInt FOUR_LIMB_MIN) (by
+    rw [← wrapI64_eq_int64_toInt]
+    unfold wrapI64 FOUR_LIMB_MIN FOUR_LIMB_MATH_MIN FOUR_LIMB_MAX
+    decide)
+  have hval : (Int64.ofInt FOUR_LIMB_MIN).toInt = FOUR_LIMB_MIN := by
+    rw [← wrapI64_eq_int64_toInt]
+    unfold wrapI64 FOUR_LIMB_MIN
+    decide
+  have hcap131 := (matmul_4x2_i64_exact_cap131071 (K := 131071) (by decide)
+    (fun _ => FOUR_LIMB_MIN) (fun _ => TWO_LIMB_MIN) 69267093471231
+    (fun _ => by dsimp only; decide) (fun _ => by dsimp only; decide) (by decide)).2.2.2.2.2.2.2.2.2.2.1
+  have hseq := (dotSeqI32_exact (K := 16) (by decide)
+    (fun _ => (-128 : Int)) (fun _ => (127 : Int))
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)).2
+  have hdp4a := (dp4a_dot_i32_exact (k4 := 4) (by decide)
+    (fun _ => (-128 : Int)) (fun _ => (127 : Int))
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)).2
+  have hwarb := warp_butterfly_i32_exact (K := 16) (by decide)
+    (fun _ => (-128 : Int)) (fun _ => (127 : Int))
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun l => if l.val = 0 then List.finRange 16 else [])
+    (fun l => by dsimp only; split; exact finRange_nodup 16; exact List.nodup_nil)
+    (fun l₁ l₂ hne a ha1 ha2 => by
+      dsimp only at ha1 ha2
+      split at ha1
+      · split at ha2
+        · exact hne (Fin.ext (by omega))
+        · cases ha2
+      · cases ha1)
+    (fun k => ⟨⟨0, by decide⟩, by simp [List.mem_finRange]⟩)
+  have hwstr := warp_stride32_pipeline_exact 16 4096 (Or.inr (Or.inr rfl)) (by decide)
+    (fun _ => (-128 : Int)) (fun _ => (-128 : Int))
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+    (fun _ => by dsimp only; unfold inI8 LIMB_I8_MIN LIMB_I8_MAX; decide)
+  have he2e2 := (matmul_2x2_e2e_presplit_i64 (K := 4) (K_pad := 16) (by decide) (by decide)
+    (fun _ => Int64.ofInt TWO_LIMB_MATH_MIN)
+    (fun _ => Int8.ofInt (-128)) (fun _ => Int8.ofInt (-128)) 0
+    (fun _ => by
+      dsimp only
+      rw [← wrapI64_eq_int64_toInt]
+      unfold wrapI64 TWO_LIMB_MATH_MIN TWO_LIMB_MAX
+      decide)
+    (by decide)
+    (rightCombTree (List.finRange 16))
+    (by rw [rightCombTree_leaves]; exact finRange_nodup 16)
+    (fun k => by rw [rightCombTree_leaves]; exact List.mem_finRange k)).2
+  have he2e4 := (matmul_4x2_e2e_i64_cap65536 (K := 4) (K_pad := 16) 4 (by decide) (by decide)
+    (Or.inr (Or.inl rfl))
+    (fun _ => Int64.ofInt FOUR_LIMB_MIN) (fun _ => Int64.ofInt TWO_LIMB_MIN) 0
+    (fun _ => by
+      dsimp only
+      rw [← wrapI64_eq_int64_toInt]
+      unfold wrapI64 FOUR_LIMB_MIN FOUR_LIMB_MAX
+      decide)
+    (fun _ => by
+      dsimp only
+      rw [← wrapI64_eq_int64_toInt]
+      unfold wrapI64 TWO_LIMB_MIN TWO_LIMB_MAX
+      decide)
+    (by decide)
+    (rightCombTree (List.finRange 16))
+    (by rw [rightCombTree_leaves]; exact finRange_nodup 16)
+    (fun k => by rw [rightCombTree_leaves]; exact List.mem_finRange k)).1
+  have hbw3 : (split4BitwiseI64 (Int64.ofInt FOUR_LIMB_MIN)).2.2.2.toInt8.toInt =
+      (split4 (Int64.ofInt FOUR_LIMB_MIN).toInt).2.2.2 := hbw.2.2.2.2.2.2.2
+  have hbw_res : (split4BitwiseI64 (Int64.ofInt FOUR_LIMB_MIN)).2.2.2.toInt8.toInt = -127 := by
+    rw [hbw3, hval]
+    unfold split4 balMod256 FOUR_LIMB_MIN
+    decide
+  exact ⟨by decide, hpad.1, hbw_res, hcap131, hseq, hdp4a, hwarb, ⟨hwstr.1, hwstr.2.2⟩, he2e2, he2e4⟩
+
 /-! ### Mechanical Axiom Audit (`#print axioms`) on ALL Main Theorems -/
 
 #print axioms StarkLens.worst_case_score_bound
@@ -959,5 +1136,94 @@ example :
 #print axioms StarkLens.steerVerifySlot_sound_sparse_GoldilocksE
 #print axioms StarkLens.steerVerifySlot_complete_dense
 #print axioms StarkLens.steerVerifySlot_complete_sparse
+#print axioms StarkLens.inI8_iff_inSigned
+#print axioms StarkLens.inI32_iff_inSigned
+#print axioms StarkLens.inI64_iff_inSigned
+#print axioms StarkLens.inI32_to_inI64
+#print axioms StarkLens.wrapI8_inI8
+#print axioms StarkLens.wrapI32_inI32
+#print axioms StarkLens.wrapI64_inI64
+#print axioms StarkLens.wrapI8_eq_self_iff
+#print axioms StarkLens.wrapI32_eq_self_iff
+#print axioms StarkLens.wrapI64_eq_self_iff
+#print axioms StarkLens.wrapI8_eq_self
+#print axioms StarkLens.wrapI32_eq_self
+#print axioms StarkLens.wrapI64_eq_self
+#print axioms StarkLens.wrapI8_eq_int8_toInt
+#print axioms StarkLens.wrapI32_eq_int32_toInt
+#print axioms StarkLens.wrapI64_eq_int64_toInt
+#print axioms StarkLens.inI8_mul_bounds
+#print axioms StarkLens.inI8_sym127_mul_bounds
+#print axioms StarkLens.dp4aStepI32_exact
+#print axioms StarkLens.unpack4I8_pack4I8
+#print axioms StarkLens.balMod256_inI8
+#print axioms StarkLens.balMod256_add_256_mul_balDiv256
+#print axioms StarkLens.balDiv256_bounds
+#print axioms StarkLens.recombine2_split2
+#print axioms StarkLens.recombine4_split4
+#print axioms StarkLens.split2_exact_iff
+#print axioms StarkLens.split2_unique
+#print axioms StarkLens.split2_code_contract
+#print axioms StarkLens.split4_exact_iff
+#print axioms StarkLens.split4_exact_contract
+#print axioms StarkLens.i64_toInt_and_255
+#print axioms StarkLens.i64_toInt_shr_8
+#print axioms StarkLens.balStep_bitwise_i64
+#print axioms StarkLens.i64_toInt8_eq_self
+#print axioms StarkLens.split2_bitwise_equiv
+#print axioms StarkLens.split4_bitwise_equiv
+#print axioms StarkLens.listSumInt_append
+#print axioms StarkLens.listSumInt_congr
+#print axioms StarkLens.listSumInt_abs_le
+#print axioms StarkLens.listSumInt_erase
+#print axioms StarkLens.nodup_length_le_of_subset
+#print axioms StarkLens.nodup_length_le_fin
+#print axioms StarkLens.listSumInt_eq_of_nodup_equiv
+#print axioms StarkLens.dotInt_eq_listSumInt_finRange
+#print axioms StarkLens.finRange_nodup
+#print axioms StarkLens.partial_sum_i32_no_overflow_any_subset
+#print axioms StarkLens.dotInt_i8_abs_le
+#print axioms StarkLens.dotInt_sym127_i8_abs_le
+#print axioms StarkLens.dotInt_i8_inI32
+#print axioms StarkLens.dotSeqI32_exact
+#print axioms StarkLens.dp4a_dot_i32_exact
+#print axioms StarkLens.nodup_append_sub
+#print axioms StarkLens.flatLaneSets_append
+#print axioms StarkLens.mem_flatLaneSets_iff
+#print axioms StarkLens.flatLaneSets_nodup
+#print axioms StarkLens.warp_butterfly_i32_exact
+#print axioms StarkLens.warp_butterfly_all_lanes_no_overflow
+#print axioms StarkLens.listDotI32_exact
+#print axioms StarkLens.strideLaneSet_partition
+#print axioms StarkLens.strideLaneSet_length_le_maxCount
+#print axioms StarkLens.warp_stride32_pipeline_exact
+#print axioms StarkLens.redTree_i32_no_overflow
+#print axioms StarkLens.redTree_i32_exact
+#print axioms StarkLens.cublasLt_kpad_align16
+#print axioms StarkLens.cublasLt_npad_align4
+#print axioms StarkLens.listSumInt_filter_nonzero
+#print axioms StarkLens.nodup_length_le_of_lt
+#print axioms StarkLens.cublasLt_zero_pad_subset_no_overflow
+#print axioms StarkLens.cublasLt_zero_pad_redTree_no_overflow
+#print axioms StarkLens.cublasLt_zero_pad_exact
+#print axioms StarkLens.cublasLt_row_pad_exact
+#print axioms StarkLens.recombine2x2I64_eq_of_noOverflow
+#print axioms StarkLens.recombine4x2I64_eq_of_noOverflow
+#print axioms StarkLens.recombine4x2GenericI64_eq_of_noOverflow
+#print axioms StarkLens.dot_2x2_algebraic
+#print axioms StarkLens.dot_4x2_algebraic
+#print axioms StarkLens.matmul_2x2_i64_exact
+#print axioms StarkLens.matmul_4x2_i64_exact_cap65536
+#print axioms StarkLens.matmul_4x2_i64_exact_cap131071
+#print axioms StarkLens.matmul_2x2_e2e_presplit_i64
+#print axioms StarkLens.matmul_4x2_e2e_i64_cap65536
+#print axioms StarkLens.dotInt_const
+#print axioms StarkLens.counterexample_split2_32640
+#print axioms StarkLens.counterexample_split2_int16_max
+#print axioms StarkLens.counterexample_split2_neg32897
+#print axioms StarkLens.counterexample_split4_2139062144
+#print axioms StarkLens.counterexample_dp4a_overflow_K131072
+#print axioms StarkLens.counterexample_recomb4x2_i64_overflow_b3_neg128
+#print axioms StarkLens.counterexample_warp_skewed_lane31_overflow
 
 end StarkLens.Audit

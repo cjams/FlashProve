@@ -8,4 +8,5 @@ import StarkLens.GoldilocksField
 import StarkLens.JSpace
 import StarkLens.Tap
 import StarkLens.Steer
+import StarkLens.LimbInt8
 import StarkLens.AxiomAudit
