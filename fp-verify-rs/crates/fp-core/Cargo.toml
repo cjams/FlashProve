@@ -1,0 +1,11 @@
+[package]
+name = "fp-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-safe, #![no_std] + alloc, Aeneas-lifted FlashProve verifier core"
+
+[features]
+default = []
+debug = []
+
+[dependencies]

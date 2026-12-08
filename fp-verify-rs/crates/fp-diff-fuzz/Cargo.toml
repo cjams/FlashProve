@@ -1,0 +1,8 @@
+[package]
+name = "fp-diff-fuzz"
+version = "0.1.0"
+edition = "2021"
+description = "Differential test harness and adversarial tamper tests comparing fp-core against FlashProve C++"
+
+[dependencies]
+fp-core = { path = "../fp-core", features = ["debug"] }

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fp-core",
+    "crates/fp-cli",
+    "crates/fp-diff-fuzz",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

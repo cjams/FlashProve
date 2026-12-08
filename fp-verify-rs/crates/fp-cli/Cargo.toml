@@ -1,0 +1,8 @@
+[package]
+name = "fp-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal auditable CLI shim for FlashProve pure-safe Rust verifier"
+
+[dependencies]
+fp-core = { path = "../fp-core", features = ["debug"] }

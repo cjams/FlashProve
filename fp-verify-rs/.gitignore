@@ -1,0 +1,4 @@
+/target
+/lean_lifted/.lake
+/lean_lifted/lake-manifest.json
+*.llbc
