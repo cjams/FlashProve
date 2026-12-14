@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/NonZk/ZeroSaltCoding.lean:
+SNARKLensBridge/NonZk/ZeroSaltCoding.lean:
 Domain-tag injectivity and stored-leaf encoding equivalence at `salt = 0` (`non_zk 1`).
 
 Proves:
@@ -20,12 +20,12 @@ Zero `sorry`, zero custom axioms.
 -/
 import OnBytes.Slice.SameStoredAt
 import Johnson.Top.Fire.Code.Dec.MOneD
-import StarkLensBridge.NonZk.Params
+import SNARKLensBridge.NonZk.Params
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
 
-namespace StarkLensBridge.NonZk
+namespace SNARKLensBridge.NonZk
 
 /-! ## 1. Exact FlashProve Hash Domains (`blocks/hash/domains.h:31-68`) -/
 
@@ -362,4 +362,4 @@ theorem apartI_zero_salt
     (e : PV.MFull.spI it x = PV.MFull.spI it y) : x = y :=
   PV.MFull.apartI it x y hx hy e
 
-end StarkLensBridge.NonZk
+end SNARKLensBridge.NonZk

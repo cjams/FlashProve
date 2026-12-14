@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Batch/VerifierQueryBound.lean:
+SNARKLensBridge/Batch/VerifierQueryBound.lean:
 **CLOSES UPSTREAM `FlashProve/lean/GAPS.md` §70(c) WITH ORACLE-KIND-SPLIT & IN-SCOPE TIGHT BOUNDS!**
 
 Upstream `VerifierAndGoals.AtTheName.soundManyProofs_of_verify_at` and
@@ -49,7 +49,7 @@ import Johnson.Goal.Numbers.DepthAtThe
 import Johnson.Goal.Conditions.KeyDepthAtThe
 import Johnson.Flat.Dec.FitAtWritten
 import Johnson.Flat.Dec.DeadAtWritten
-import StarkLensBridge.NonZk.AnchorOnlySound
+import SNARKLensBridge.NonZk.AnchorOnlySound
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
@@ -57,7 +57,7 @@ set_option maxRecDepth 100000
 
 noncomputable section
 
-namespace StarkLensBridge.Batch
+namespace SNARKLensBridge.Batch
 
 open Rom ZKCP VerifiableInference VerifiableInference.OnPublicFiles VerifierAndGoals
 open VerifierAndGoals.AtTheName FlashProve _root_.Compile
@@ -411,8 +411,8 @@ def tVCAnchorOne {I X : Type} {lam : ℕ} {L : HolographicProtocol I X} {Bd : Ty
 theorem tVCAnchorFb_add_tVCAnchorOne {I X : Type} {lam : ℕ} {L : HolographicProtocol I X} {Bd : Type}
     {aT : RoundSplits L.offline.shape} {aL : RoundSplits L.link.shape}
     (W : QueryLayout lam (typedOracleCarrier L Bd aT aL)) :
-    tVCAnchorFb W + tVCAnchorOne W = StarkLensBridge.NonZk.tVCAnchor W := by
-  unfold tVCAnchorFb tVCAnchorOne StarkLensBridge.NonZk.tVCAnchor tVQB wTC wBC batTC
+    tVCAnchorFb W + tVCAnchorOne W = SNARKLensBridge.NonZk.tVCAnchor W := by
+  unfold tVCAnchorFb tVCAnchorOne SNARKLensBridge.NonZk.tVCAnchor tVQB wTC wBC batTC
   dsimp only
   omega
 
@@ -473,10 +473,10 @@ theorem splitBound_verifyAtAnchorOnly {I X : Type} {lam : ℕ} {L : HolographicP
     (W : QueryLayout lam (typedOracleCarrier L Bd aT aL))
     (S : OutOfDomainSampleQueryLayout lam W.K L Bd aT aL)
     (cA : L.OutOfDomainAnswer → List (Dig lam)) (r₀ : L.Rec) (p : Params)
-    (k : KeyRoot lam L) (x : X) (π : StarkLensBridge.NonZk.AnchorOnlyProof lam L aT) :
-    QueryBoundSplit (StarkLensBridge.NonZk.verifyAtAnchorOnly W S cA r₀ p k x π)
+    (k : KeyRoot lam L) (x : X) (π : SNARKLensBridge.NonZk.AnchorOnlyProof lam L aT) :
+    QueryBoundSplit (SNARKLensBridge.NonZk.verifyAtAnchorOnly W S cA r₀ p k x π)
       (tVCAnchorFb W) (tVCAnchorOne W) := by
-  unfold StarkLensBridge.NonZk.verifyAtAnchorOnly
+  unfold SNARKLensBridge.NonZk.verifyAtAnchorOnly
   have hs0 := splitBound_outOfDomainSeedIs W S k.cm k.rcd.1
   have hT := splitBound_verifyOneProtocol (L := typedOracleCarrier L Bd aT aL)
     p.sMT p.sFS Tag.test (batTC L aT) (wTC W) W.embT id (fun _ => none) W.embE
@@ -549,22 +549,22 @@ theorem queryBound_innerCompiledVerifier (r : InnerCompilerInput)
 /-- **Theorem 2 (`queryBound_anchorOnly_verifier_split`):**
 Tight oracle-kind-split raw hash-query bound for 2-stage anchor-only (`non_zk 1`) verification:
 `1 + tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout`! -/
-theorem queryBound_anchorOnly_verifier_split (r : StarkLensBridge.NonZk.AnchorOnlyCompilerInput)
+theorem queryBound_anchorOnly_verifier_split (r : SNARKLensBridge.NonZk.AnchorOnlyCompilerInput)
     (commitment : Commitment) (prompt output : List Token)
-    (proof : (StarkLensBridge.NonZk.anchorOnlyArgumentSystem r).Proof) :
-    (((StarkLensBridge.NonZk.anchorOnlyArgumentSystem r).verify
+    (proof : (SNARKLensBridge.NonZk.anchorOnlyArgumentSystem r).Proof) :
+    (((SNARKLensBridge.NonZk.anchorOnlyArgumentSystem r).verify
         commitment prompt output proof).toRandomized).QueryBound
       (1 + tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout) := by
   have hV : ∀ k x π,
       (((ZKCP.SpecialAny.oneOf
           (schemeOverOneHashFunction r.oracleCoding
-            (StarkLensBridge.NonZk.anchorSchemeOverTypedOracles r))).V) k x π).QueryBound
+            (SNARKLensBridge.NonZk.anchorSchemeOverTypedOracles r))).V) k x π).QueryBound
         (tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout) := fun k x π => by
     refine Rom.queryBound_oneOf_V
       (schemeOverOneHashFunction r.oracleCoding
-        (StarkLensBridge.NonZk.anchorSchemeOverTypedOracles r)) k x π ?_
+        (SNARKLensBridge.NonZk.anchorSchemeOverTypedOracles r)) k x π ?_
     exact queryBound_overOne_split r.oracleCoding (by norm_num)
-      (StarkLensBridge.NonZk.verifyAtAnchorOnly r.queryLayout r.seedQueries r.answerCode
+      (SNARKLensBridge.NonZk.verifyAtAnchorOnly r.queryLayout r.seedQueries r.answerCode
         r.fixedSample r.compilerParameters k x π)
       (tVCAnchorFb r.queryLayout) (tVCAnchorOne r.queryLayout)
       (splitBound_verifyAtAnchorOnly r.queryLayout r.seedQueries r.answerCode
@@ -572,7 +572,7 @@ theorem queryBound_anchorOnly_verifier_split (r : StarkLensBridge.NonZk.AnchorOn
   have hDig : ∀ digest x p,
       ((Rec.digestKeyScheme
           (schemeOverOneHashFunction r.oracleCoding
-            (StarkLensBridge.NonZk.anchorSchemeOverTypedOracles r))
+            (SNARKLensBridge.NonZk.anchorSchemeOverTypedOracles r))
           r.keyCode).V digest x p).QueryBound
         (tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout + 1) :=
     fun digest x p =>
@@ -580,7 +580,7 @@ theorem queryBound_anchorOnly_verifier_split (r : StarkLensBridge.NonZk.AnchorOn
         (tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout) hV digest x p
   have hTok : ((Rec.tokenScheme
       (schemeOverOneHashFunction r.oracleCoding
-        (StarkLensBridge.NonZk.anchorSchemeOverTypedOracles r))
+        (SNARKLensBridge.NonZk.anchorSchemeOverTypedOracles r))
       r.keyCode r.coinBound r.buildInstance r.fallbackProof).V
       commitment (prompt, output) proof).QueryBound
       (1 + tVCAnchorFb r.queryLayout * (r.queryLayout.K + 1) + tVCAnchorOne r.queryLayout) := by
@@ -596,12 +596,12 @@ theorem queryBound_anchorOnly_verifier_split (r : StarkLensBridge.NonZk.AnchorOn
   exact queryBound_deterministicOf _ _ hTok
 
 /-- Coarser uniform anchor-only bound (`1 + tVCAnchor * (K + 1)`), corollary of the split bound. -/
-theorem queryBound_anchorOnly_verifier (r : StarkLensBridge.NonZk.AnchorOnlyCompilerInput)
+theorem queryBound_anchorOnly_verifier (r : SNARKLensBridge.NonZk.AnchorOnlyCompilerInput)
     (commitment : Commitment) (prompt output : List Token)
-    (proof : (StarkLensBridge.NonZk.anchorOnlyArgumentSystem r).Proof) :
-    (((StarkLensBridge.NonZk.anchorOnlyArgumentSystem r).verify
+    (proof : (SNARKLensBridge.NonZk.anchorOnlyArgumentSystem r).Proof) :
+    (((SNARKLensBridge.NonZk.anchorOnlyArgumentSystem r).verify
         commitment prompt output proof).toRandomized).QueryBound
-      (1 + StarkLensBridge.NonZk.tVCAnchor r.queryLayout * (r.queryLayout.K + 1)) := by
+      (1 + SNARKLensBridge.NonZk.tVCAnchor r.queryLayout * (r.queryLayout.K + 1)) := by
   refine queryBound_mono_det _ _ _ ?_
     (queryBound_anchorOnly_verifier_split r commitment prompt output proof)
   have hsum := tVCAnchorFb_add_tVCAnchorOne r.queryLayout
@@ -998,4 +998,4 @@ theorem verify_hash_query_bound_universal (Z : PublicFiles) (s : IntegerTransfor
   queryBound_mono_det _ _ _ (qVerOfFiles_le_universal Z)
     (verify_hash_query_bound_at Z s commitment prompt output proof)
 
-end StarkLensBridge.Batch
+end SNARKLensBridge.Batch

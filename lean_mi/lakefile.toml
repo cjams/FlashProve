@@ -1,6 +1,6 @@
-name = "starklens"
+name = "snarklens"
 version = "0.1.0"
-defaultTargets = ["StarkLens"]
+defaultTargets = ["SNARKLens"]
 
 [[lean_lib]]
-name = "StarkLens"
+name = "SNARKLens"

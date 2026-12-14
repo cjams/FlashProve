@@ -1,46 +1,46 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Link/GGroupWire.lean:
+SNARKLensBridge/Link/GGroupWire.lean:
 Mechanical wiring of `MI_TAP` `γ`-folded linear claims and `MI_STEER` factored rank-1 residual
 deltas (`"O"` post-attention & `"D"` post-FFN) into a FlashProve 4-layer group `G_g` over
 upstream `OnBytes.E`, PLUS exact closed-loop causal CAST `IntegerTransformer` semantics and
-complete `StarkLens.LimbInt8` (2×2 & 4×2) bit-exact matmul serving parity!
+complete `SNARKLens.LimbInt8` (2×2 & 4×2) bit-exact matmul serving parity!
 
 Key deliverables (zero `sorry`, zero custom axioms, zero `native_decide`):
 1. `gGroup_residual_line_eq_delta_OnBytesE`: proves `LINE("O"/"D")` subtraction
    `subE (subE xSteeredAtZ xOldAtZ) qAtZ` over `OnBytes.E` equals the 2D MLE of the integer
    residual delta `xSteered - xOld - q`.
    *Segment-offset note*: In `verifier/src/vf_layers_check.inc:396`, `ew = ewOf(sn)` evaluates
-   `eqTab(zj, lJ)` at segment indices `s.pos[0..d-1]` (matching `StarkLens/Steer.lean:81-83`).
-2. `gGroup_shared_zt_joint_soundness_OnBytesE`: discharges `StarkLens.Steer`'s shared-`zt`
+   `eqTab(zj, lJ)` at segment indices `s.pos[0..d-1]` (matching `SNARKLens/Steer.lean:81-83`).
+2. `gGroup_shared_zt_joint_soundness_OnBytesE`: discharges `SNARKLens.Steer`'s shared-`zt`
    closed-loop soundness (`steer_closed_loop_shared_zt_soundness_GoldilocksE`) directly over
    `OnBytes.E` from `G_g`'s 5-limb residual bounds (`LimbRanges.residual_diff_of_5limb_bounds`).
 3. `gGroup_multislot_superposition_OnBytesE`: summing `W` factored rank-1 steer evaluations over
    `OnBytes.E` equals the 2D MLE of the summed integer residual delta `steerTotalDelta W w u`.
-4. Complete `StarkLens.LimbInt8` matmul-level serving parity against upstream `IntegerTransformer`:
+4. Complete `SNARKLens.LimbInt8` matmul-level serving parity against upstream `IntegerTransformer`:
    - 2×2 `productLimbInt8_eq_upstream_product` (all 8 `IntegerTransformer.product` sites), AND
    - 4×2 `downSumLimbInt8_eq_upstream_downSum` (FFN `downSum` on `s ⊙ u × W_d`).
 5. **True Closed-Loop Causal CAST** (`ClosedLoopSteerSlot`, `closedLoopSteeredTrace`,
    `closedLoopSteeredModel`, `closedLoopSteeredTrace_benign_cast_eq_unsteered`,
    `closedLoopSteeredModel_benign_cast_eq_unsteered`):
-   each slot carries `hCausal : StarkLens.isCausal tapLayer tapSite steerLayer writeSite = true`
+   each slot carries `hCausal : SNARKLens.isCausal tapLayer tapSite steerLayer writeSite = true`
    and extracts its gating tap coordinates directly from the **running steered trace's own causal
    prefix** (`residAttnIn`, `attnOut`, `residMlpIn`). By causal layer induction, whenever every
    slot's readout on the **unsteered** `IntegerTransformer.trace` satisfies `c_t ≤ τ`, the
    closed-loop steered forward pass equals `IntegerTransformer.model` bit-for-bit!
    (Open-loop `steeredModel_benign_cast_eq_unsteered` is also retained for standalone composition.)
 -/
-import StarkLensBridge.Link.FieldIso
-import StarkLensBridge.Link.LimbRanges
+import SNARKLensBridge.Link.FieldIso
+import SNARKLensBridge.Link.LimbRanges
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
 set_option maxRecDepth 100000
 
-namespace StarkLensBridge.Link
+namespace SNARKLensBridge.Link
 
-open IntegerTransformer StarkLens OnBytes OnBytes.Slice
+open IntegerTransformer SNARKLens OnBytes OnBytes.Slice
 
 /-! ## 1. FlashProve 4-Layer Group `G_g` Wiring over `OnBytes.E` -/
 
@@ -64,7 +64,7 @@ def sameGGroup (groupSize tapLayer steerLayer : Nat) : Bool :=
 
 /-- `MI_TAP` `γ`-folded linear claim checked in `G_g` over `OnBytes.E`. -/
 abbrev gGroupTapClaimOnBytesE {R siteDim : Nat} (lt : Nat)
-    (basis : StarkLens.TapBasisInt R siteDim) (wire C_pub : Nat → Nat → Int)
+    (basis : SNARKLens.TapBasisInt R siteDim) (wire C_pub : Nat → Nat → Int)
     (γ : OnBytes.E) (zt : Fin lt → OnBytes.E) : Prop :=
   onBytesTapBasisLhs basis lt wire γ zt = onBytesTapRhs lt R C_pub γ zt
 
@@ -76,21 +76,21 @@ abbrev gGroupSteerLineOnBytesE (lt lJ d : Nat)
   OnBytes.subE (OnBytes.subE xSteeredAtZ xOldAtZ) qAtZ =
     onBytesSteerRank1Dense lt d w u zt (onBytesSteerEw lJ zj)
 
-private lemma sumField_sub_local {F : Type} [StarkLens.Field F] (f g : Nat → F) (n : Nat) :
-    StarkLens.sumField f n - StarkLens.sumField g n =
-      StarkLens.sumField (fun i => f i - g i) n := by
+private lemma sumField_sub_local {F : Type} [SNARKLens.Field F] (f g : Nat → F) (n : Nat) :
+    SNARKLens.sumField f n - SNARKLens.sumField g n =
+      SNARKLens.sumField (fun i => f i - g i) n := by
   induction n with
   | zero =>
-    simp only [StarkLens.sumField, StarkLens.Field.sub_eq_add_neg, StarkLens.Field.neg_zero,
-      StarkLens.Field.add_zero]
+    simp only [SNARKLens.sumField, SNARKLens.Field.sub_eq_add_neg, SNARKLens.Field.neg_zero,
+      SNARKLens.Field.add_zero]
   | succ k ih =>
-    simp only [StarkLens.sumField]
+    simp only [SNARKLens.sumField]
     rw [← ih]
-    simp only [StarkLens.Field.sub_eq_add_neg]
-    rw [StarkLens.Field.neg_add]
-    rw [StarkLens.Field.add_assoc, ← StarkLens.Field.add_assoc (f k) (-(StarkLens.sumField g k)),
-      StarkLens.Field.add_comm (f k) (-(StarkLens.sumField g k)), StarkLens.Field.add_assoc,
-      ← StarkLens.Field.add_assoc]
+    simp only [SNARKLens.Field.sub_eq_add_neg]
+    rw [SNARKLens.Field.neg_add]
+    rw [SNARKLens.Field.add_assoc, ← SNARKLens.Field.add_assoc (f k) (-(SNARKLens.sumField g k)),
+      SNARKLens.Field.add_comm (f k) (-(SNARKLens.sumField g k)), SNARKLens.Field.add_assoc,
+      ← SNARKLens.Field.add_assoc]
 
 private lemma sumOnBytesE_congr_local {f g : Nat → OnBytes.E} {n : Nat}
     (h : ∀ k, k < n → f k = g k) : sumOnBytesE f n = sumOnBytesE g n := by
@@ -102,18 +102,18 @@ private lemma sumOnBytesE_congr_local {f g : Nat → OnBytes.E} {n : Nat}
 
 private lemma toOnBytesE_steerDenseEval2D_sub (lt d : Nat)
     (A B : Nat → Nat → Int)
-    (zt : Fin lt → StarkLens.GoldilocksE) (ew : Nat → StarkLens.GoldilocksE) :
-    StarkLens.steerDenseEval2DInt lt d A zt ew - StarkLens.steerDenseEval2DInt lt d B zt ew =
-      StarkLens.steerDenseEval2DInt lt d (fun t j => A t j - B t j) zt ew := by
-  unfold StarkLens.steerDenseEval2DInt StarkLens.steerDenseEval2D
+    (zt : Fin lt → SNARKLens.GoldilocksE) (ew : Nat → SNARKLens.GoldilocksE) :
+    SNARKLens.steerDenseEval2DInt lt d A zt ew - SNARKLens.steerDenseEval2DInt lt d B zt ew =
+      SNARKLens.steerDenseEval2DInt lt d (fun t j => A t j - B t j) zt ew := by
+  unfold SNARKLens.steerDenseEval2DInt SNARKLens.steerDenseEval2D
   rw [sumField_sub_local]
-  apply StarkLens.sumField_congr
+  apply SNARKLens.sumField_congr
   intro j _
-  rw [← StarkLens.Field.left_distrib_sub, ← StarkLens.mle_sub]
+  rw [← SNARKLens.Field.left_distrib_sub, ← SNARKLens.mle_sub]
   congr 1
   congr 1
   funext x
-  exact (StarkLens.intToE_sub _ _).symm
+  exact (SNARKLens.intToE_sub _ _).symm
 
 /-- **Theorem 1 (`gGroup_residual_line_eq_delta_OnBytesE`):**
 Exact `OnBytes.E` linearity of `LINE("O"/"D")`: for canonical `zt, zj`, subtracting the 2D MLEs
@@ -130,14 +130,14 @@ theorem gGroup_residual_line_eq_delta_OnBytesE (lt lJ d : Nat)
                     (onBytesSteerDenseEval2D lt d xOld zt ew))
       (onBytesSteerDenseEval2D lt d q zt ew) =
     onBytesSteerDenseEval2D lt d (fun t j => xSteered t j - xOld t j - q t j) zt ew := by
-  let ztG : Fin lt → StarkLens.GoldilocksE := fun i => ofOnBytesE (zt i)
-  let zjG : Fin lJ → StarkLens.GoldilocksE := fun i => ofOnBytesE (zj i)
+  let ztG : Fin lt → SNARKLens.GoldilocksE := fun i => ofOnBytesE (zt i)
+  let zjG : Fin lJ → SNARKLens.GoldilocksE := fun i => ofOnBytesE (zj i)
   have hzt_eq : zt = fun i => toOnBytesE (ztG i) := by
     funext i; exact (toOnBytesE_ofOnBytesE (hzt i)).symm
   have hzj_eq : zj = fun i => toOnBytesE (zjG i) := by
     funext i; exact (toOnBytesE_ofOnBytesE (hzj i)).symm
   have hew_eq : onBytesSteerEw lJ (fun i => toOnBytesE (zjG i)) =
-      fun j => toOnBytesE (StarkLens.steerEw lJ zjG j) := by
+      fun j => toOnBytesE (SNARKLens.steerEw lJ zjG j) := by
     funext j; exact (toOnBytesE_steerEw lJ zjG j).symm
   dsimp only
   rw [hzt_eq, hzj_eq, hew_eq,
@@ -156,45 +156,45 @@ theorem gGroup_multislot_superposition_OnBytesE (lt lJ d W : Nat)
     (hzj : ∀ i, OnBytes.okE (zj i) = true) :
     let ew := onBytesSteerEw lJ zj
     sumOnBytesE (fun k => onBytesSteerRank1Dense lt d (w k) (u k) zt ew) W =
-      onBytesSteerDenseEval2D lt d (StarkLens.steerTotalDelta W w u) zt ew := by
-  let ztG : Fin lt → StarkLens.GoldilocksE := fun i => ofOnBytesE (zt i)
-  let zjG : Fin lJ → StarkLens.GoldilocksE := fun i => ofOnBytesE (zj i)
+      onBytesSteerDenseEval2D lt d (SNARKLens.steerTotalDelta W w u) zt ew := by
+  let ztG : Fin lt → SNARKLens.GoldilocksE := fun i => ofOnBytesE (zt i)
+  let zjG : Fin lJ → SNARKLens.GoldilocksE := fun i => ofOnBytesE (zj i)
   have hzt_eq : zt = fun i => toOnBytesE (ztG i) := by
     funext i; exact (toOnBytesE_ofOnBytesE (hzt i)).symm
   have hzj_eq : zj = fun i => toOnBytesE (zjG i) := by
     funext i; exact (toOnBytesE_ofOnBytesE (hzj i)).symm
   have hew_eq : onBytesSteerEw lJ (fun i => toOnBytesE (zjG i)) =
-      fun j => toOnBytesE (StarkLens.steerEw lJ zjG j) := by
+      fun j => toOnBytesE (SNARKLens.steerEw lJ zjG j) := by
     funext j; exact (toOnBytesE_steerEw lJ zjG j).symm
   dsimp only
   rw [hzt_eq, hzj_eq, hew_eq]
   have hsum : sumOnBytesE
       (fun k => onBytesSteerRank1Dense lt d (w k) (u k)
-        (fun i => toOnBytesE (ztG i)) (fun j => toOnBytesE (StarkLens.steerEw lJ zjG j))) W =
-      toOnBytesE (StarkLens.sumField
-        (fun k => StarkLens.steerRank1DenseInt lt d (w k) (u k) ztG (StarkLens.steerEw lJ zjG)) W) := by
+        (fun i => toOnBytesE (ztG i)) (fun j => toOnBytesE (SNARKLens.steerEw lJ zjG j))) W =
+      toOnBytesE (SNARKLens.sumField
+        (fun k => SNARKLens.steerRank1DenseInt lt d (w k) (u k) ztG (SNARKLens.steerEw lJ zjG)) W) := by
     rw [toOnBytesE_sumField]
     apply sumOnBytesE_congr_local
     intro k _
-    exact (toOnBytesE_steerRank1DenseInt lt d (w k) (u k) ztG (StarkLens.steerEw lJ zjG)).symm
+    exact (toOnBytesE_steerRank1DenseInt lt d (w k) (u k) ztG (SNARKLens.steerEw lJ zjG)).symm
   rw [hsum, ← toOnBytesE_steerDenseEval2DInt]
   apply congrArg toOnBytesE
-  unfold StarkLens.steerRank1DenseInt StarkLens.steerDenseEval2DInt StarkLens.steerTotalDelta
-  rw [StarkLens.steer_multislot_sum_eq_dense2D]
-  unfold StarkLens.steerDenseEval2D
-  apply StarkLens.sumField_congr
+  unfold SNARKLens.steerRank1DenseInt SNARKLens.steerDenseEval2DInt SNARKLens.steerTotalDelta
+  rw [SNARKLens.steer_multislot_sum_eq_dense2D]
+  unfold SNARKLens.steerDenseEval2D
+  apply SNARKLens.sumField_congr
   intro j _
   congr 1; congr 1; funext x
   dsimp only
-  rw [StarkLens.intToE_sumInt]
-  apply StarkLens.sumField_congr
+  rw [SNARKLens.intToE_sumInt]
+  apply SNARKLens.sumField_congr
   intro k _
-  unfold StarkLens.steerSlotDelta
-  exact (StarkLens.intToE_mul _ _).symm
+  unfold SNARKLens.steerSlotDelta
+  exact (SNARKLens.intToE_mul _ _).symm
 
 /-- **Theorem 3 (`gGroup_shared_zt_joint_soundness_OnBytesE`):**
 Mechanically wires `MI_TAP` + `MI_STEER` into a FlashProve 4-layer group `G_g` over `OnBytes.E`,
-discharging `StarkLens.steer_closed_loop_shared_zt_soundness_GoldilocksE` directly from `G_g`'s
+discharging `SNARKLens.steer_closed_loop_shared_zt_soundness_GoldilocksE` directly from `G_g`'s
 5-limb residual stream bounds (`|xSteered|, |xOld|, |q| ≤ MI_STEER_5LIMB_BOUND`)!
 If the prover's actual residual delta `xSteered - xOld - q` disagrees with the true steered delta
 at ANY `(t*, j*)`, then at most `max (lt + R - 1) (lt + lJ) * (p^3)^(lt + lJ)` (and hence at most
@@ -202,41 +202,41 @@ at ANY `(t*, j*)`, then at most `max (lt + R - 1) (lt + lJ) * (p^3)^(lt + lJ)` (
 `(p^3)^(lt + lJ + 1)` satisfy BOTH `gGroupTapClaimOnBytesE` and `gGroupSteerLineOnBytesE`! -/
 theorem gGroup_shared_zt_joint_soundness_OnBytesE
     (cfg : GGroupConfig) (siteDim R maxAbsWire maxAbsW maxAbsU shift : Nat)
-    (basis : StarkLens.TapBasisInt R siteDim)
+    (basis : SNARKLens.TapBasisInt R siteDim)
     (srcRow : Fin R)
-    (mode : StarkLens.SteerGateMode) (activeFn : Nat → Bool)
+    (mode : SNARKLens.SteerGateMode) (activeFn : Nat → Bool)
     (alpha threshold : Int)
     (wire C_pub : Nat → Nat → Int)
     (u : Nat → Int)
     (xSteered xOld q : Nat → Nat → Int)
-    (hcap_tap : StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ StarkLens.MI_TAP_MAX_BMAX)
+    (hcap_tap : SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ SNARKLens.MI_TAP_MAX_BMAX)
     (hbasis : basis.validBasis)
     (hw_wire : ∀ t : Fin (2 ^ cfg.lt), ∀ j, j < siteDim →
       -(maxAbsWire : Int) ≤ wire t.val j ∧ wire t.val j ≤ (maxAbsWire : Int))
     (hpub_tap : ∀ (t : Fin (2 ^ cfg.lt)) (m : Fin R),
-      -(StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : Int) ≤ C_pub t.val m.val ∧
-      C_pub t.val m.val ≤ (StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : Int))
+      -(SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : Int) ≤ C_pub t.val m.val ∧
+      C_pub t.val m.val ≤ (SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : Int))
     (halpha : -(maxAbsW : Int) ≤ alpha ∧ alpha ≤ (maxAbsW : Int))
     (hu : ∀ j : Fin cfg.d, -(maxAbsU : Int) ≤ u j.val ∧ u j.val ≤ (maxAbsU : Int))
-    (hcap_steer : maxAbsW * maxAbsU ≤ StarkLens.MI_STEER_MAX_DELTA)
+    (hcap_steer : maxAbsW * maxAbsU ≤ SNARKLens.MI_STEER_MAX_DELTA)
     (hxS : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ xSteered t.val j.val ∧
-      xSteered t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ xSteered t.val j.val ∧
+      xSteered t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int))
     (hxO : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld t.val j.val ∧
-      xOld t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld t.val j.val ∧
+      xOld t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int))
     (hq : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ q t.val j.val ∧
-      q t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ q t.val j.val ∧
+      q t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int))
     (hattack :
       let C_true_row : Nat → Int := fun t => basis.coordTrue wire t srcRow
       let w_true : Nat → Int := fun t =>
-        StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
+        SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
       ∃ (tStar : Fin (2 ^ cfg.lt)) (jStar : Fin cfg.d),
         xSteered tStar.val jStar.val - xOld tStar.val jStar.val - q tStar.val jStar.val ≠
-          StarkLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) :
+          SNARKLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) :
     let w_pub : Nat → Int := fun t =>
-      StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
+      SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
         (fun t' => C_pub t' srcRow.val) t
     countOnBytesSharedZtPred cfg.lt cfg.lJ (fun γ zt zj =>
       gGroupTapClaimOnBytesE cfg.lt basis wire C_pub γ zt ∧
@@ -245,7 +245,7 @@ theorem gGroup_shared_zt_joint_soundness_OnBytesE
         (onBytesSteerDenseEval2D cfg.lt cfg.d xOld zt (onBytesSteerEw cfg.lJ zj))
         (onBytesSteerDenseEval2D cfg.lt cfg.d q zt (onBytesSteerEw cfg.lJ zj))
         w_pub u zt zj) ≤
-      max (cfg.lt + R - 1) (cfg.lt + cfg.lJ) * (StarkLens.GOLDILOCKS_P ^ 3) ^ (cfg.lt + cfg.lJ) ∧
+      max (cfg.lt + R - 1) (cfg.lt + cfg.lJ) * (SNARKLens.GOLDILOCKS_P ^ 3) ^ (cfg.lt + cfg.lJ) ∧
     countOnBytesSharedZtPred cfg.lt cfg.lJ (fun γ zt zj =>
       gGroupTapClaimOnBytesE cfg.lt basis wire C_pub γ zt ∧
       gGroupSteerLineOnBytesE cfg.lt cfg.lJ cfg.d
@@ -253,17 +253,17 @@ theorem gGroup_shared_zt_joint_soundness_OnBytesE
         (onBytesSteerDenseEval2D cfg.lt cfg.d xOld zt (onBytesSteerEw cfg.lJ zj))
         (onBytesSteerDenseEval2D cfg.lt cfg.d q zt (onBytesSteerEw cfg.lJ zj))
         w_pub u zt zj) ≤
-      (2 * cfg.lt + cfg.lJ + R - 1) * (StarkLens.GOLDILOCKS_P ^ 3) ^ (cfg.lt + cfg.lJ) := by
+      (2 * cfg.lt + cfg.lJ + R - 1) * (SNARKLens.GOLDILOCKS_P ^ 3) ^ (cfg.lt + cfg.lJ) := by
   dsimp only
   let Delta_prov : Nat → Nat → Int := fun t j => xSteered t j - xOld t j - q t j
   have hprov_bd : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ≤ Delta_prov t.val j.val ∧
-      Delta_prov t.val j.val ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) := by
+      -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ≤ Delta_prov t.val j.val ∧
+      Delta_prov t.val j.val ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) := by
     intro t j
     have h := residual_diff_of_5limb_bounds (hxS t j) (hxO t j) (hq t j)
     exact ⟨h.1, h.2.1⟩
   let w_pub : Nat → Int := fun t =>
-    StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
+    SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
       (fun t' => C_pub t' srcRow.val) t
   have hcongr :
       countOnBytesSharedZtPred cfg.lt cfg.lJ (fun γ zt zj =>
@@ -306,47 +306,47 @@ theorem gGroup_shared_zt_joint_soundness_OnBytesE
 /-! ## 2. Exact `LimbInt8` Serving Parity with Upstream `IntegerTransformer.product` -/
 
 /-- Exact 2×2 balanced signed-byte Limb-INT8 row-matrix product matching `int_gemm_cuda.cu`
-(`StarkLens.LimbInt8`). -/
+(`SNARKLens.LimbInt8`). -/
 def productLimbInt8 (x : IntegerVector) (W : Matrix) (outputs : Nat) : IntegerVector :=
   let K := x.size
   tabulate outputs fun j =>
-    let x0 : Fin K → Int := fun k => StarkLens.wrapI8 (StarkLens.split2 (x.entry k.val)).1
-    let x1 : Fin K → Int := fun k => StarkLens.wrapI8 (StarkLens.split2 (x.entry k.val)).2
-    let w0 : Fin K → Int := fun k => StarkLens.wrapI8 (StarkLens.split2 ((W.entry k.val).entry j)).1
-    let w1 : Fin K → Int := fun k => StarkLens.wrapI8 (StarkLens.split2 ((W.entry k.val).entry j)).2
-    StarkLens.recombine2x2I64
-      (StarkLens.wrapI32 (StarkLens.dotInt x0 w0))
-      (StarkLens.wrapI32 (StarkLens.dotInt x0 w1))
-      (StarkLens.wrapI32 (StarkLens.dotInt x1 w0))
-      (StarkLens.wrapI32 (StarkLens.dotInt x1 w1)) 0
+    let x0 : Fin K → Int := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (x.entry k.val)).1
+    let x1 : Fin K → Int := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (x.entry k.val)).2
+    let w0 : Fin K → Int := fun k => SNARKLens.wrapI8 (SNARKLens.split2 ((W.entry k.val).entry j)).1
+    let w1 : Fin K → Int := fun k => SNARKLens.wrapI8 (SNARKLens.split2 ((W.entry k.val).entry j)).2
+    SNARKLens.recombine2x2I64
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w0))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w1))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w0))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w1)) 0
 
 private lemma sumOver_eq_sumInt (n : Nat) (f : Nat → Int) :
-    IntegerTransformer.sumOver n f = StarkLens.sumInt f n := by
+    IntegerTransformer.sumOver n f = SNARKLens.sumInt f n := by
   induction n with
   | zero => rfl
   | succ k ih =>
-    simp only [IntegerTransformer.sumOver, StarkLens.sumInt, ih]
+    simp only [IntegerTransformer.sumOver, SNARKLens.sumInt, ih]
 
 /-- **Theorem 4 (`productLimbInt8_eq_upstream_product`):**
-Bit-exact serving parity between `StarkLens.LimbInt8` 2×2 INT8-limb GEMM and upstream
+Bit-exact serving parity between `SNARKLens.LimbInt8` 2×2 INT8-limb GEMM and upstream
 `IntegerTransformer.product`! Whenever `x.size ≤ MAX_EXACT_K = 65536` and all entries of `x` and
 `W` lie in `[TWO_LIMB_MIN, TWO_LIMB_MAX]` (in particular, all 12-bit clamped activations
 `|x| ≤ 2047` and 13-bit weights `|w| ≤ 4095`), `productLimbInt8 x W outputs` is **bit-for-bit
 identical** to `IntegerTransformer.product x W outputs`! -/
 theorem productLimbInt8_eq_upstream_product (x : IntegerVector) (W : Matrix) (outputs : Nat)
-    (hK : x.size ≤ StarkLens.MAX_EXACT_K)
-    (hx : ∀ k, k < x.size → StarkLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ StarkLens.TWO_LIMB_MAX)
+    (hK : x.size ≤ SNARKLens.MAX_EXACT_K)
+    (hx : ∀ k, k < x.size → SNARKLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ SNARKLens.TWO_LIMB_MAX)
     (hw : ∀ k j, k < x.size → j < outputs →
-      StarkLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ StarkLens.TWO_LIMB_MAX) :
+      SNARKLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ SNARKLens.TWO_LIMB_MAX) :
     productLimbInt8 x W outputs = IntegerTransformer.product x W outputs := by
   unfold productLimbInt8 IntegerTransformer.product IntegerTransformer.tabulate
   dsimp only
   congr 1
   funext j
-  have hK131 : x.size ≤ StarkLens.MAX_I32_DOT_K := by
-    have : StarkLens.MAX_EXACT_K ≤ StarkLens.MAX_I32_DOT_K := by decide
+  have hK131 : x.size ≤ SNARKLens.MAX_I32_DOT_K := by
+    have : SNARKLens.MAX_EXACT_K ≤ SNARKLens.MAX_I32_DOT_K := by decide
     omega
-  have hmat := StarkLens.matmul_2x2_i64_exact hK131
+  have hmat := SNARKLens.matmul_2x2_i64_exact hK131
     (fun k : Fin x.size => x.entry k.val)
     (fun k : Fin x.size => (W.entry k.val).entry j.val)
     0
@@ -356,39 +356,39 @@ theorem productLimbInt8_eq_upstream_product (x : IntegerVector) (W : Matrix) (ou
   have heq := hmat.2.2.2.2.2
   rw [Int.add_zero] at heq
   rw [heq, sumOver_eq_sumInt]
-  unfold StarkLens.dotInt
-  apply StarkLens.sumInt_congr
+  unfold SNARKLens.dotInt
+  apply SNARKLens.sumInt_congr
   intro k hk
   simp [hk]
 
 /-- Exact 4×2 balanced signed-byte Limb-INT8 FFN `downSum` (`∑ j, (s[j] * u[j]) * Wd[j][k]`),
-matching `int_gemm_cuda.cu` (`StarkLens.LimbInt8.recombine4x2I64`). -/
+matching `int_gemm_cuda.cu` (`SNARKLens.LimbInt8.recombine4x2I64`). -/
 def downSumLimbInt8 (units : HiddenUnits) (down : Matrix) (k : Nat) : Int :=
   let K := units.up.size
   let x : Fin K → Int := fun j => units.activation.entry j.val * units.up.entry j.val
-  let x0 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split4 (x j)).1
-  let x1 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split4 (x j)).2.1
-  let x2 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split4 (x j)).2.2.1
-  let x3 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split4 (x j)).2.2.2
-  let w0 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split2 ((down.entry j.val).entry k)).1
-  let w1 : Fin K → Int := fun j => StarkLens.wrapI8 (StarkLens.split2 ((down.entry j.val).entry k)).2
-  StarkLens.recombine4x2I64
-    (StarkLens.wrapI32 (StarkLens.dotInt x0 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x0 w1))
-    (StarkLens.wrapI32 (StarkLens.dotInt x1 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x1 w1))
-    (StarkLens.wrapI32 (StarkLens.dotInt x2 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x2 w1))
-    (StarkLens.wrapI32 (StarkLens.dotInt x3 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x3 w1)) 0
+  let x0 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split4 (x j)).1
+  let x1 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split4 (x j)).2.1
+  let x2 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split4 (x j)).2.2.1
+  let x3 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split4 (x j)).2.2.2
+  let w0 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split2 ((down.entry j.val).entry k)).1
+  let w1 : Fin K → Int := fun j => SNARKLens.wrapI8 (SNARKLens.split2 ((down.entry j.val).entry k)).2
+  SNARKLens.recombine4x2I64
+    (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w1))
+    (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w1))
+    (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w1))
+    (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w1)) 0
 
 /-- **Theorem 4b (`downSumLimbInt8_eq_upstream_downSum`):**
-Bit-exact serving parity between `StarkLens.LimbInt8` 4×2 INT8-limb GEMM and upstream
+Bit-exact serving parity between `SNARKLens.LimbInt8` 4×2 INT8-limb GEMM and upstream
 `IntegerTransformer.downSum` (`IntegerModel/Model.lean:456-458`): whenever `units.up.size ≤ 65536`,
 every 4-limb product `s[j] * u[j]` lies in `[FOUR_LIMB_MIN, FOUR_LIMB_MAX]` (`b3 ∈ [-127, 127]`),
 and every 13-bit down-projection weight satisfies `|Wd[j][k]| ≤ 4095`, `downSumLimbInt8` equals
 `IntegerTransformer.downSum` bit-for-bit! -/
 theorem downSumLimbInt8_eq_upstream_downSum (units : HiddenUnits) (down : Matrix) (k : Nat)
-    (hK : units.up.size ≤ StarkLens.MAX_EXACT_K)
+    (hK : units.up.size ≤ SNARKLens.MAX_EXACT_K)
     (hx : ∀ j, j < units.up.size →
-      StarkLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
-      units.activation.entry j * units.up.entry j ≤ StarkLens.FOUR_LIMB_MAX)
+      SNARKLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
+      units.activation.entry j * units.up.entry j ≤ SNARKLens.FOUR_LIMB_MAX)
     (hw : ∀ j, j < units.up.size →
       -(4095 : Int) ≤ (down.entry j).entry k ∧ (down.entry j).entry k ≤ 4095) :
     downSumLimbInt8 units down k = IntegerTransformer.downSum units down k := by
@@ -401,8 +401,8 @@ theorem downSumLimbInt8_eq_upstream_downSum (units : HiddenUnits) (down : Matrix
     (fun j => hw j.val j.isLt)
   dsimp only at h4
   rw [h4, sumOver_eq_sumInt]
-  unfold StarkLens.dotInt
-  apply StarkLens.sumInt_congr
+  unfold SNARKLens.dotInt
+  apply SNARKLens.sumInt_congr
   intro j hj
   simp [hj]
 
@@ -411,8 +411,8 @@ theorem downSumLimbInt8_eq_upstream_downSum (units : HiddenUnits) (down : Matrix
 /-- One causal `MI_STEER` intervention scheduled at `(layer, writeSite)` (`"O"` or `"D"`). -/
 structure SteerIntervention where
   layer : Nat
-  writeSite : StarkLens.SteerWriteSite
-  mode : StarkLens.SteerGateMode
+  writeSite : SNARKLens.SteerWriteSite
+  mode : SNARKLens.SteerGateMode
   activeFn : Nat → Bool
   alpha : Int
   threshold : Int
@@ -423,14 +423,14 @@ structure SteerIntervention where
 
 /-- Exact integer residual delta contributed by one `SteerIntervention` at token `t`, feature `j`. -/
 def SteerIntervention.delta (slot : SteerIntervention) (t j : Nat) : Int :=
-  StarkLens.steerSlotDelta
-    (StarkLens.steerEvalGate slot.mode (slot.activeFn t) slot.alpha slot.threshold
+  SNARKLens.steerSlotDelta
+    (SNARKLens.steerEvalGate slot.mode (slot.activeFn t) slot.alpha slot.threshold
       slot.shift slot.maxAbsW slot.tapCoords t)
     (slot.steerVec j)
 
 /-- Sum of integer residual deltas across all interventions in `sched` targeting `(layer, site)`. -/
 def scheduleDeltaAt (sched : List SteerIntervention) (layer : Nat)
-    (site : StarkLens.SteerWriteSite) (t j : Nat) : Int :=
+    (site : SNARKLens.SteerWriteSite) (t j : Nat) : Int :=
   match sched with
   | [] => 0
   | slot :: rest =>
@@ -502,7 +502,7 @@ def IsBenignCast (T : Nat) (slot : SteerIntervention) : Prop :=
 
 private lemma scheduleDeltaAt_zero_of_benign (T : Nat) (sched : List SteerIntervention)
     (hbenign : ∀ slot ∈ sched, IsBenignCast T slot)
-    (l : Nat) (site : StarkLens.SteerWriteSite) (t j : Nat) (ht : t < T) :
+    (l : Nat) (site : SNARKLens.SteerWriteSite) (t j : Nat) (ht : t < T) :
     scheduleDeltaAt sched l site t j = 0 := by
   induction sched with
   | nil => rfl
@@ -515,10 +515,10 @@ private lemma scheduleDeltaAt_zero_of_benign (T : Nat) (sched : List SteerInterv
       unfold SteerIntervention.delta
       rcases hslot with ⟨hmode, hc⟩ | ⟨hmode, hc⟩
       · rw [hmode]
-        exact (StarkLens.steer_benign_zero_condGt slot.activeFn slot.alpha slot.threshold
+        exact (SNARKLens.steer_benign_zero_condGt slot.activeFn slot.alpha slot.threshold
           slot.shift slot.maxAbsW slot.tapCoords slot.steerVec hc t j).2
       · rw [hmode]
-        exact (StarkLens.steer_benign_zero_condSpanMax T slot.activeFn slot.alpha slot.threshold
+        exact (SNARKLens.steer_benign_zero_condSpanMax T slot.activeFn slot.alpha slot.threshold
           slot.shift slot.maxAbsW slot.tapCoords slot.steerVec hc t ht j).2
     rw [hdelta0]
     split_ifs <;> rfl
@@ -672,7 +672,7 @@ upstream tap coordinate satisfies `c_t ≤ τ`:
 1. The steered `IntegerTransformer` forward pass is **bit-for-bit identical** to the unsteered
    upstream `IntegerTransformer.model` (`steeredModel ... = IntegerTransformer.model ...`), AND
 2. Every 2-limb integer matrix multiplication in the forward pass (`K ≤ MAX_EXACT_K = 65536`)
-   is **bit-for-bit identical** to `StarkLens.LimbInt8` (`productLimbInt8 = IntegerTransformer.product`)! -/
+   is **bit-for-bit identical** to `SNARKLens.LimbInt8` (`productLimbInt8 = IntegerTransformer.product`)! -/
 theorem steeredModel_benign_cast_eq_unsteered
     (s : Settings) (tables : Tables) (weights : Weights)
     (sched : List SteerIntervention) (prompt : Array Nat)
@@ -680,10 +680,10 @@ theorem steeredModel_benign_cast_eq_unsteered
     steeredModel s tables weights sched prompt =
       IntegerTransformer.model s tables weights prompt ∧
     (∀ (x : IntegerVector) (W : Matrix) (outputs : Nat),
-      x.size ≤ StarkLens.MAX_EXACT_K →
-      (∀ k, k < x.size → StarkLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ StarkLens.TWO_LIMB_MAX) →
+      x.size ≤ SNARKLens.MAX_EXACT_K →
+      (∀ k, k < x.size → SNARKLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ SNARKLens.TWO_LIMB_MAX) →
       (∀ k j, k < x.size → j < outputs →
-        StarkLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ StarkLens.TWO_LIMB_MAX) →
+        SNARKLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ SNARKLens.TWO_LIMB_MAX) →
       productLimbInt8 x W outputs = IntegerTransformer.product x W outputs) := by
   refine ⟨?_, fun x W outputs hK hx hw => productLimbInt8_eq_upstream_product x W outputs hK hx hw⟩
   unfold steeredModel IntegerTransformer.model
@@ -703,9 +703,9 @@ theorem steeredModel_empty_eq_unsteered
 - `.residAttnIn` (0): `a` = `(layer.attention.norm.entry t).out.entry j`
 - `.residMlpIn`  (1): `m` = `(layer.feedForward.entry t).norm.out.entry j`
 - `.attnOut`     (2): `o` = `(layer.attention.mixed.entry t).entry j`
-(unwired MLP sites return `0` and are excluded by `StarkLens.isCausal = true`). -/
+(unwired MLP sites return `0` and are excluded by `SNARKLens.isCausal = true`). -/
 def extractTapWireFromLayers (layers : Array Layer) (l : Nat)
-    (site : StarkLens.TapSiteId) (t j : Nat) : Int :=
+    (site : SNARKLens.TapSiteId) (t j : Nat) : Int :=
   match site with
   | .residAttnIn => ((layers.entry l).attention.norm.entry t).out.entry j
   | .residMlpIn  => ((layers.entry l).feedForward.entry t).norm.out.entry j
@@ -718,7 +718,7 @@ def extractTapWireFromLayers (layers : Array Layer) (l : Nat)
 - same-layer `curAttn` (`residAttnIn` `a`, `attnOut` `o`) and optional `curFfnNorm` (`residMlpIn` `m`). -/
 def extractCausalTapWire (below : Array Layer) (curLayer : Nat)
     (curAttn : Attention) (curFfnNorm : Option (Array Norm))
-    (tapLayer : Nat) (tapSite : StarkLens.TapSiteId) (t j : Nat) : Int :=
+    (tapLayer : Nat) (tapSite : SNARKLens.TapSiteId) (t j : Nat) : Int :=
   if tapLayer < curLayer then
     extractTapWireFromLayers below tapLayer tapSite t j
   else if tapLayer = curLayer then
@@ -742,17 +742,17 @@ def evalTapCoordOnWire (tapDim : Nat) (tapVec : Nat → Int)
 /-- **Closed-Loop Causal `MI_STEER` Slot (`ClosedLoopSteerSlot`):**
 Unlike open-loop `SteerIntervention`, this carries NO exogenous `tapCoords`! Instead it specifies
 the upstream causal source `(tapLayer, tapSite, tapDim, tapVec)` with an explicit proof
-`hCausal : StarkLens.isCausal tapLayer tapSite steerLayer writeSite = true`, and reads its gating
+`hCausal : SNARKLens.isCausal tapLayer tapSite steerLayer writeSite = true`, and reads its gating
 coordinates directly from the running steered trace's own intermediate activations! -/
 structure ClosedLoopSteerSlot where
   tapLayer : Nat
-  tapSite : StarkLens.TapSiteId
+  tapSite : SNARKLens.TapSiteId
   tapDim : Nat
   tapVec : Nat → Int
   steerLayer : Nat
-  writeSite : StarkLens.SteerWriteSite
-  hCausal : StarkLens.isCausal tapLayer tapSite steerLayer writeSite = true
-  mode : StarkLens.SteerGateMode
+  writeSite : SNARKLens.SteerWriteSite
+  hCausal : SNARKLens.isCausal tapLayer tapSite steerLayer writeSite = true
+  mode : SNARKLens.SteerGateMode
   activeFn : Nat → Bool
   alpha : Int
   threshold : Int
@@ -767,8 +767,8 @@ def ClosedLoopSteerSlot.deltaAt (slot : ClosedLoopSteerSlot)
     (t j : Nat) : Int :=
   let wire := extractCausalTapWire below curLayer curAttn curFfnNorm slot.tapLayer slot.tapSite
   let coords := evalTapCoordOnWire slot.tapDim slot.tapVec wire
-  StarkLens.steerSlotDelta
-    (StarkLens.steerEvalGate slot.mode (slot.activeFn t) slot.alpha slot.threshold
+  SNARKLens.steerSlotDelta
+    (SNARKLens.steerEvalGate slot.mode (slot.activeFn t) slot.alpha slot.threshold
       slot.shift slot.maxAbsW coords t)
     (slot.steerVec j)
 
@@ -776,7 +776,7 @@ def ClosedLoopSteerSlot.deltaAt (slot : ClosedLoopSteerSlot)
 def closedLoopScheduleDeltaAt (sched : List ClosedLoopSteerSlot)
     (below : Array Layer) (curLayer : Nat)
     (curAttn : Attention) (curFfnNorm : Option (Array Norm))
-    (site : StarkLens.SteerWriteSite) (t j : Nat) : Int :=
+    (site : SNARKLens.SteerWriteSite) (t j : Nat) : Int :=
   match sched with
   | [] => 0
   | slot :: rest =>
@@ -878,14 +878,14 @@ private lemma firstLayers_entry_succ_self (s : Settings) (tables : Tables) (weig
   rw [entry_inside _ l hlt]
   simp [Array.getElem_push, hsz]
 
-private lemma isCausal_cases {tapLayer steerLayer : Nat} {tapSite : StarkLens.TapSiteId}
-    {writeSite : StarkLens.SteerWriteSite}
-    (hc : StarkLens.isCausal tapLayer tapSite steerLayer writeSite = true) :
+private lemma isCausal_cases {tapLayer steerLayer : Nat} {tapSite : SNARKLens.TapSiteId}
+    {writeSite : SNARKLens.SteerWriteSite}
+    (hc : SNARKLens.isCausal tapLayer tapSite steerLayer writeSite = true) :
     tapLayer < steerLayer ∨
     (tapLayer = steerLayer ∧
       (tapSite = .residAttnIn ∨ tapSite = .attnOut ∨
         (tapSite = .residMlpIn ∧ writeSite = .postFfn))) := by
-  unfold StarkLens.isCausal at hc
+  unfold SNARKLens.isCausal at hc
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hc
   rcases hc.2 with hlt | ⟨heq, hmatch⟩
   · exact Or.inl hlt
@@ -976,7 +976,7 @@ private lemma closedLoopDelta_zero_of_wire_eq (T : Nat) (tr : Trace)
     (sched : List ClosedLoopSteerSlot)
     (below : Array Layer) (curLayer : Nat)
     (curAttn : Attention) (curFfnNorm : Option (Array Norm))
-    (site : StarkLens.SteerWriteSite)
+    (site : SNARKLens.SteerWriteSite)
     (hT : tr.embedded.size = T)
     (hbenign : ∀ slot ∈ sched, IsBenignCastOnTrace tr slot)
     (hwire : ∀ slot ∈ sched, slot.steerLayer = curLayer → slot.writeSite = site →
@@ -1001,11 +1001,11 @@ private lemma closedLoopDelta_zero_of_wire_eq (T : Nat) (tr : Trace)
       dsimp only at hslot
       rcases hslot with ⟨hmode, hc⟩ | ⟨hmode, hc⟩
       · rw [hmode]
-        exact (StarkLens.steer_benign_zero_condGt slot.activeFn slot.alpha slot.threshold
+        exact (SNARKLens.steer_benign_zero_condGt slot.activeFn slot.alpha slot.threshold
           slot.shift slot.maxAbsW _ slot.steerVec hc t j).2
       · rw [hmode]
         rw [hT] at hc
-        exact (StarkLens.steer_benign_zero_condSpanMax T slot.activeFn slot.alpha slot.threshold
+        exact (SNARKLens.steer_benign_zero_condSpanMax T slot.activeFn slot.alpha slot.threshold
           slot.shift slot.maxAbsW _ slot.steerVec hc t ht j).2
     · rfl
 
@@ -1124,16 +1124,16 @@ theorem closedLoopSteeredModel_benign_cast_eq_unsteered
     closedLoopSteeredModel s tables weights sched prompt =
       IntegerTransformer.model s tables weights prompt ∧
     (∀ (x : IntegerVector) (W : Matrix) (outputs : Nat),
-      x.size ≤ StarkLens.MAX_EXACT_K →
-      (∀ k, k < x.size → StarkLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ StarkLens.TWO_LIMB_MAX) →
+      x.size ≤ SNARKLens.MAX_EXACT_K →
+      (∀ k, k < x.size → SNARKLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ SNARKLens.TWO_LIMB_MAX) →
       (∀ k j, k < x.size → j < outputs →
-        StarkLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ StarkLens.TWO_LIMB_MAX) →
+        SNARKLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ SNARKLens.TWO_LIMB_MAX) →
       productLimbInt8 x W outputs = IntegerTransformer.product x W outputs) ∧
     (∀ (units : HiddenUnits) (down : Matrix) (k : Nat),
-      units.up.size ≤ StarkLens.MAX_EXACT_K →
+      units.up.size ≤ SNARKLens.MAX_EXACT_K →
       (∀ j, j < units.up.size →
-        StarkLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
-        units.activation.entry j * units.up.entry j ≤ StarkLens.FOUR_LIMB_MAX) →
+        SNARKLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
+        units.activation.entry j * units.up.entry j ≤ SNARKLens.FOUR_LIMB_MAX) →
       (∀ j, j < units.up.size →
         -(4095 : Int) ≤ (down.entry j).entry k ∧ (down.entry j).entry k ≤ 4095) →
       downSumLimbInt8 units down k = IntegerTransformer.downSum units down k) := by
@@ -1143,4 +1143,4 @@ theorem closedLoopSteeredModel_benign_cast_eq_unsteered
   unfold closedLoopSteeredModel IntegerTransformer.model
   rw [closedLoopSteeredTrace_benign_cast_eq_unsteered s tables weights sched prompt hbenign]
 
-end StarkLensBridge.Link
+end SNARKLensBridge.Link

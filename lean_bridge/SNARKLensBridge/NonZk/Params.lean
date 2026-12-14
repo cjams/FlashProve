@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/NonZk/Params.lean:
+SNARKLensBridge/NonZk/Params.lean:
 Formal model of FlashProve `non_zk 1` policy parameters, byte-level parsing, and fail-closed gates.
 
 Matches the exact C++ `non_zk` diff (`main..non-zk-assured`):
@@ -23,7 +23,7 @@ import Fmt.Rules1Laws
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
 
-namespace StarkLensBridge.NonZk
+namespace SNARKLensBridge.NonZk
 
 open OnBytes.Params
 
@@ -500,4 +500,4 @@ theorem non_zk_policy_bytes_domain_separation {f₁ f₂ : ByteArray}
   cases h₂
   rcases hDiff with h | h <;> exact h rfl
 
-end StarkLensBridge.NonZk
+end SNARKLensBridge.NonZk

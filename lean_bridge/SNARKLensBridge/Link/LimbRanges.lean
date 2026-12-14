@@ -1,12 +1,12 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Link/LimbRanges.lean:
+SNARKLensBridge/Link/LimbRanges.lean:
 Mechanically bridges upstream FlashProve's 2-limb & 5-limb integer tensor range laws
-(`IntegerModel/Model.lean`, `IntegerModel/Readable/Facts.lean`) and `StarkLens.LimbInt8`
+(`IntegerModel/Model.lean`, `IntegerModel/Readable/Facts.lean`) and `SNARKLens.LimbInt8`
 (`TWO_LIMB_MIN/MAX`, `FOUR_LIMB_MIN/MAX`, `matmul_2x2_i64_exact`, `matmul_4x2_i64_exact_cap65536`)
-into the exact `B_max` no-wrap hypotheses required by `StarkLens.Tap` (`2 * B_max < p`) and
-`StarkLens.Steer` (256-slot cumulative residual injection `256 * 2^28 = 2^36 < 547,599,908,735`),
+into the exact `B_max` no-wrap hypotheses required by `SNARKLens.Tap` (`2 * B_max < p`) and
+`SNARKLens.Steer` (256-slot cumulative residual injection `256 * 2^28 = 2^36 < 547,599,908,735`),
 with concrete certifications for Llama-3-8B (`d = 4096, f = 14336, L = 32, K = 256`) and
 70B-class (`d = 8192, f = 28672, L = 80, K = 256`) models!
 
@@ -14,31 +14,31 @@ Zero `sorry`, zero custom axioms, zero `native_decide`.
 -/
 import IntegerModel.Model
 import IntegerModel.Readable.Facts
-import StarkLens.Tap
-import StarkLens.Steer
-import StarkLens.LimbInt8
+import SNARKLens.Tap
+import SNARKLens.Steer
+import SNARKLens.LimbInt8
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
 
-namespace StarkLensBridge.Link
+namespace SNARKLensBridge.Link
 
-open IntegerTransformer StarkLens
+open IntegerTransformer SNARKLens
 
 /-! ## 1. Upstream Clamped Activation & Attention Wire Bounds (`|a|, |m|, |o| ≤ 2047`) -/
 
-/-- Exact identity between upstream `IntegerTransformer.activationBound` and StarkLens's wired
+/-- Exact identity between upstream `IntegerTransformer.activationBound` and SNARKLens's wired
 `MI_TAP` site bounds (`0: a`, `1: m`, `2: o`) and `MI_MAX_ABS_A`. -/
 theorem upstream_activationBound_eq_tap :
-    IntegerTransformer.activationBound = (StarkLens.TapSiteId.residAttnIn.defaultMaxAbsWire : Int) ∧
-    IntegerTransformer.activationBound = (StarkLens.TapSiteId.residMlpIn.defaultMaxAbsWire : Int) ∧
-    IntegerTransformer.activationBound = (StarkLens.TapSiteId.attnOut.defaultMaxAbsWire : Int) ∧
-    IntegerTransformer.activationBound = (StarkLens.MI_MAX_ABS_A : Int) := by
+    IntegerTransformer.activationBound = (SNARKLens.TapSiteId.residAttnIn.defaultMaxAbsWire : Int) ∧
+    IntegerTransformer.activationBound = (SNARKLens.TapSiteId.residMlpIn.defaultMaxAbsWire : Int) ∧
+    IntegerTransformer.activationBound = (SNARKLens.TapSiteId.attnOut.defaultMaxAbsWire : Int) ∧
+    IntegerTransformer.activationBound = (SNARKLens.MI_MAX_ABS_A : Int) := by
   decide
 
 /-- **Theorem 1 (`rmsNorm_out_abs_le_2047`):**
 Every entry of upstream `IntegerTransformer.rmsNorm`'s output (both pre-attention `a` and pre-FFN
-`m`) is strictly bounded in `[-2047, 2047]`, mechanically discharging `StarkLens.Tap`'s `hw`
+`m`) is strictly bounded in `[-2047, 2047]`, mechanically discharging `SNARKLens.Tap`'s `hw`
 hypothesis for sites `0 (residAttnIn)` and `1 (residMlpIn)`! -/
 theorem rmsNorm_out_abs_le_2047 (bits shift : Nat) (eps : Int) (x : IntegerVector) (j : Nat) :
     -(2047 : Int) ≤ (rmsNorm bits shift eps x).out.entry j ∧
@@ -267,7 +267,7 @@ theorem attendHead_out_abs_le_2047 (s : Settings) (p : LayerSettings) (tables : 
 Directly on upstream `IntegerTransformer.attention` (`IntegerModel/Model.lean:413-422`):
 under `wellFormed s tables weights = true`, EVERY entry of `(attention s p tables w x).mixed`
 (MI_TAP site `2: attnOut / o`) lies strictly in `[-2047, 2047]`, mechanically discharging
-`StarkLens.Tap`'s `hw` hypothesis with ZERO free-function abstractions! -/
+`SNARKLens.Tap`'s `hw` hypothesis with ZERO free-function abstractions! -/
 theorem attention_mixed_abs_le_2047 (s : Settings) (p : LayerSettings) (tables : Tables)
     (weights : Weights) (w : LayerWeights) (x : Matrix)
     (hwf : wellFormed s tables weights = true) (i j : Nat) :
@@ -345,11 +345,11 @@ For ANY `G_g`-wired tap site (`0: a`, `1: m`, `2: o` where `max_abs_wire = 2047`
 dimension `siteDim ≤ MI_TAP_MAX_DIM = 32768`, and any basis bound `S_v ≤ MI_TAP_MAX_ABS_V = 32767`:
 `tapBMax siteDim S_v 2047 ≤ MI_TAP_MAX_BMAX = 2^48` AND `2 * tapBMax siteDim S_v 2047 < GOLDILOCKS_P`! -/
 theorem upstream_wired_site_tap_nowrap {siteDim S_v : Nat}
-    (hd : siteDim ≤ StarkLens.MI_TAP_MAX_DIM)
-    (hv : S_v ≤ StarkLens.MI_TAP_MAX_ABS_V) :
-    StarkLens.tapBMax siteDim S_v 2047 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-    2 * StarkLens.tapBMax siteDim S_v 2047 < StarkLens.GOLDILOCKS_P :=
-  StarkLens.tap_bmax_nowrap_of_dims hd hv (by decide)
+    (hd : siteDim ≤ SNARKLens.MI_TAP_MAX_DIM)
+    (hv : S_v ≤ SNARKLens.MI_TAP_MAX_ABS_V) :
+    SNARKLens.tapBMax siteDim S_v 2047 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+    2 * SNARKLens.tapBMax siteDim S_v 2047 < SNARKLens.GOLDILOCKS_P :=
+  SNARKLens.tap_bmax_nowrap_of_dims hd hv (by decide)
 
 /-! ## 2. Upstream Condition 8, 5-Limb Residual Bounds, & 256-Slot Steer Injection -/
 
@@ -363,32 +363,32 @@ unguarded 5-byte balanced base-256 (`551,911,719,040` when top limb `b_4 = -128`
   difference `x_steered - x_old - q` satisfies `2 * 3 * 551,911,719,040 < GOLDILOCKS_P`
   (zero Goldilocks field wrap!). -/
 theorem five_limb_residual_lt_condition8 :
-    (StarkLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
+    (SNARKLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
     (2 ^ 39 : Int) < 551911719040 ∧
-    2 * (2 ^ 39 : Nat) < StarkLens.GOLDILOCKS_P ∧
-    2 * (3 * 2 ^ 39 : Nat) < StarkLens.GOLDILOCKS_P ∧
-    2 * (3 * 551911719040 : Nat) < StarkLens.GOLDILOCKS_P ∧
-    StarkLens.FOUR_LIMB_MAX = (StarkLens.MI_STEER_4LIMB_BOUND : Int) := by
+    2 * (2 ^ 39 : Nat) < SNARKLens.GOLDILOCKS_P ∧
+    2 * (3 * 2 ^ 39 : Nat) < SNARKLens.GOLDILOCKS_P ∧
+    2 * (3 * 551911719040 : Nat) < SNARKLens.GOLDILOCKS_P ∧
+    SNARKLens.FOUR_LIMB_MAX = (SNARKLens.MI_STEER_4LIMB_BOUND : Int) := by
   decide
 
 /-- **Theorem 5 (`residual_diff_of_5limb_bounds`):**
 If `x_steered`, `x_old`, and `q` each obey the 5-limb balanced base-256 residual stream bound
 (`|·| ≤ 547,599,908,735`), then the implied residual delta `Delta_prov = x_steered - x_old - q`
 satisfies `|Delta_prov| ≤ MI_STEER_RESIDUAL_DIFF_BOUND` (discharging `hprov_bd` in
-`StarkLens.Steer`) and `2 * MI_STEER_RESIDUAL_DIFF_BOUND < GOLDILOCKS_P`! -/
+`SNARKLens.Steer`) and `2 * MI_STEER_RESIDUAL_DIFF_BOUND < GOLDILOCKS_P`! -/
 theorem residual_diff_of_5limb_bounds {xSteered xOld q : Int}
-    (hs : -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ xSteered ∧
-          xSteered ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int))
-    (ho : -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld ∧
-          xOld ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int))
-    (hq : -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ q ∧
-          q ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int)) :
-    -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ≤ xSteered - xOld - q ∧
-    xSteered - xOld - q ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ∧
-    2 * StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND < StarkLens.GOLDILOCKS_P := by
-  have hdef : (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) =
-      3 * (StarkLens.MI_STEER_5LIMB_BOUND : Int) := by decide
-  have hnw : 2 * StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND < StarkLens.GOLDILOCKS_P := by decide
+    (hs : -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ xSteered ∧
+          xSteered ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int))
+    (ho : -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld ∧
+          xOld ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int))
+    (hq : -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ q ∧
+          q ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int)) :
+    -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ≤ xSteered - xOld - q ∧
+    xSteered - xOld - q ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) ∧
+    2 * SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND < SNARKLens.GOLDILOCKS_P := by
+  have hdef : (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : Int) =
+      3 * (SNARKLens.MI_STEER_5LIMB_BOUND : Int) := by decide
+  have hnw : 2 * SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND < SNARKLens.GOLDILOCKS_P := by decide
   omega
 
 /-- **Theorem 6 (`cumulative_256_slot_steer_fits_5limb`):**
@@ -396,95 +396,95 @@ Adding up to `W ≤ 256` maximal `MI_STEER` slots (each `|Delta_k| ≤ 2^28`, to
 to any 4-limb residual `x_old` and 4-limb block output `q` ALWAYS stays strictly inside the
 5-limb residual bound `547,599,908,735 < 2^39` with >7× headroom! -/
 theorem cumulative_256_slot_steer_fits_5limb {xOld q deltaTotal : Int}
-    (ho : -(StarkLens.MI_STEER_4LIMB_BOUND : Int) ≤ xOld ∧
-          xOld ≤ (StarkLens.MI_STEER_4LIMB_BOUND : Int))
-    (hq : -(StarkLens.MI_STEER_4LIMB_BOUND : Int) ≤ q ∧
-          q ≤ (StarkLens.MI_STEER_4LIMB_BOUND : Int))
-    (hd : -(StarkLens.MI_STEER_MAX_TOTAL_DELTA : Int) ≤ deltaTotal ∧
-          deltaTotal ≤ (StarkLens.MI_STEER_MAX_TOTAL_DELTA : Int)) :
-    256 * StarkLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
-    2 ^ 36 < StarkLens.MI_STEER_5LIMB_BOUND ∧
-    -(StarkLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld + q + deltaTotal ∧
-    xOld + q + deltaTotal ≤ (StarkLens.MI_STEER_5LIMB_BOUND : Int) ∧
+    (ho : -(SNARKLens.MI_STEER_4LIMB_BOUND : Int) ≤ xOld ∧
+          xOld ≤ (SNARKLens.MI_STEER_4LIMB_BOUND : Int))
+    (hq : -(SNARKLens.MI_STEER_4LIMB_BOUND : Int) ≤ q ∧
+          q ≤ (SNARKLens.MI_STEER_4LIMB_BOUND : Int))
+    (hd : -(SNARKLens.MI_STEER_MAX_TOTAL_DELTA : Int) ≤ deltaTotal ∧
+          deltaTotal ≤ (SNARKLens.MI_STEER_MAX_TOTAL_DELTA : Int)) :
+    256 * SNARKLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
+    2 ^ 36 < SNARKLens.MI_STEER_5LIMB_BOUND ∧
+    -(SNARKLens.MI_STEER_5LIMB_BOUND : Int) ≤ xOld + q + deltaTotal ∧
+    xOld + q + deltaTotal ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : Int) ∧
     -(2 ^ 39 : Int) < xOld + q + deltaTotal ∧
     xOld + q + deltaTotal < (2 ^ 39 : Int) := by
   have hconst :
-      256 * StarkLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
-      2 ^ 36 < StarkLens.MI_STEER_5LIMB_BOUND ∧
-      2 * StarkLens.MI_STEER_4LIMB_BOUND + StarkLens.MI_STEER_MAX_TOTAL_DELTA <
-        StarkLens.MI_STEER_5LIMB_BOUND ∧
-      (StarkLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 := by
+      256 * SNARKLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
+      2 ^ 36 < SNARKLens.MI_STEER_5LIMB_BOUND ∧
+      2 * SNARKLens.MI_STEER_4LIMB_BOUND + SNARKLens.MI_STEER_MAX_TOTAL_DELTA <
+        SNARKLens.MI_STEER_5LIMB_BOUND ∧
+      (SNARKLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 := by
     decide
   refine ⟨hconst.1, hconst.2.1, ?_, ?_, ?_, ?_⟩ <;> omega
 
-/-! ## 3. Exact `StarkLens.LimbInt8` Serving-Parity Bridge -/
+/-! ## 3. Exact `SNARKLens.LimbInt8` Serving-Parity Bridge -/
 
 /-- Upstream 12-bit clamped activations (`|a| ≤ 2047`) and 13-bit weights (`|w| ≤ 4095`) fit
-strictly inside `StarkLens.LimbInt8`'s 2-limb code contract `[TWO_LIMB_MIN, TWO_LIMB_MAX]`. -/
+strictly inside `SNARKLens.LimbInt8`'s 2-limb code contract `[TWO_LIMB_MIN, TWO_LIMB_MAX]`. -/
 theorem two_limb_contains_upstream_bounds :
-    StarkLens.TWO_LIMB_MIN ≤ -(2047 : Int) ∧ (2047 : Int) ≤ StarkLens.TWO_LIMB_MAX ∧
-    StarkLens.TWO_LIMB_MIN ≤ -(4095 : Int) ∧ (4095 : Int) ≤ StarkLens.TWO_LIMB_MAX ∧
-    StarkLens.TWO_LIMB_MIN = -32768 ∧ StarkLens.TWO_LIMB_MAX = 32639 := by
+    SNARKLens.TWO_LIMB_MIN ≤ -(2047 : Int) ∧ (2047 : Int) ≤ SNARKLens.TWO_LIMB_MAX ∧
+    SNARKLens.TWO_LIMB_MIN ≤ -(4095 : Int) ∧ (4095 : Int) ≤ SNARKLens.TWO_LIMB_MAX ∧
+    SNARKLens.TWO_LIMB_MIN = -32768 ∧ SNARKLens.TWO_LIMB_MAX = 32639 := by
   decide
 
 /-- **Theorem 7 (`limbInt8_2x2_exact_on_upstream_clamped`):**
 Mechanically links upstream 12-bit clamped activations (`|x_k| ≤ 2047`, from `rmsNorm_out_abs_le_2047`
 or `attendHead_out_entry_abs_le_2047`) and 13-bit integer weights (`|w_k| ≤ 4095`) into
-`StarkLens.matmul_2x2_i64_exact`: for every inner dimension `K ≤ MAX_EXACT_K = 65536`,
+`SNARKLens.matmul_2x2_i64_exact`: for every inner dimension `K ≤ MAX_EXACT_K = 65536`,
 all 4 limb `Int32` dot products stay in `inI32`, all `Int64` recombination steps stay in `inI64`,
 and the Limb-INT8 GEMM equals `dotInt x w` bit-for-bit! -/
-theorem limbInt8_2x2_exact_on_upstream_clamped {K : Nat} (hK : K ≤ StarkLens.MAX_EXACT_K)
+theorem limbInt8_2x2_exact_on_upstream_clamped {K : Nat} (hK : K ≤ SNARKLens.MAX_EXACT_K)
     (x w : Fin K → Int)
     (hx : ∀ k, -(2047 : Int) ≤ x k ∧ x k ≤ 2047)
     (hw : ∀ k, -(4095 : Int) ≤ w k ∧ w k ≤ 4095) :
-    let x0 := fun k => StarkLens.wrapI8 (StarkLens.split2 (x k)).1
-    let x1 := fun k => StarkLens.wrapI8 (StarkLens.split2 (x k)).2
-    let w0 := fun k => StarkLens.wrapI8 (StarkLens.split2 (w k)).1
-    let w1 := fun k => StarkLens.wrapI8 (StarkLens.split2 (w k)).2
-    let a00 := StarkLens.dotInt x0 w0
-    let a01 := StarkLens.dotInt x0 w1
-    let a10 := StarkLens.dotInt x1 w0
-    let a11 := StarkLens.dotInt x1 w1
-    StarkLens.inI32 a00 ∧ StarkLens.inI32 a01 ∧ StarkLens.inI32 a10 ∧ StarkLens.inI32 a11 ∧
-    StarkLens.recombine2x2I64NoOverflow (StarkLens.wrapI32 a00) (StarkLens.wrapI32 a01)
-      (StarkLens.wrapI32 a10) (StarkLens.wrapI32 a11) 0 ∧
-    StarkLens.recombine2x2I64 (StarkLens.wrapI32 a00) (StarkLens.wrapI32 a01)
-      (StarkLens.wrapI32 a10) (StarkLens.wrapI32 a11) 0 =
-      StarkLens.dotInt x w := by
-  have hK131 : K ≤ StarkLens.MAX_I32_DOT_K := by
-    have hcap : StarkLens.MAX_EXACT_K ≤ StarkLens.MAX_I32_DOT_K := by decide
+    let x0 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (x k)).1
+    let x1 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (x k)).2
+    let w0 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (w k)).1
+    let w1 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (w k)).2
+    let a00 := SNARKLens.dotInt x0 w0
+    let a01 := SNARKLens.dotInt x0 w1
+    let a10 := SNARKLens.dotInt x1 w0
+    let a11 := SNARKLens.dotInt x1 w1
+    SNARKLens.inI32 a00 ∧ SNARKLens.inI32 a01 ∧ SNARKLens.inI32 a10 ∧ SNARKLens.inI32 a11 ∧
+    SNARKLens.recombine2x2I64NoOverflow (SNARKLens.wrapI32 a00) (SNARKLens.wrapI32 a01)
+      (SNARKLens.wrapI32 a10) (SNARKLens.wrapI32 a11) 0 ∧
+    SNARKLens.recombine2x2I64 (SNARKLens.wrapI32 a00) (SNARKLens.wrapI32 a01)
+      (SNARKLens.wrapI32 a10) (SNARKLens.wrapI32 a11) 0 =
+      SNARKLens.dotInt x w := by
+  have hK131 : K ≤ SNARKLens.MAX_I32_DOT_K := by
+    have hcap : SNARKLens.MAX_EXACT_K ≤ SNARKLens.MAX_I32_DOT_K := by decide
     omega
-  have hx2 : ∀ k, StarkLens.TWO_LIMB_MIN ≤ x k ∧ x k ≤ StarkLens.TWO_LIMB_MAX := by
+  have hx2 : ∀ k, SNARKLens.TWO_LIMB_MIN ≤ x k ∧ x k ≤ SNARKLens.TWO_LIMB_MAX := by
     intro k; have := hx k; have := two_limb_contains_upstream_bounds; omega
-  have hw2 : ∀ k, StarkLens.TWO_LIMB_MIN ≤ w k ∧ w k ≤ StarkLens.TWO_LIMB_MAX := by
+  have hw2 : ∀ k, SNARKLens.TWO_LIMB_MIN ≤ w k ∧ w k ≤ SNARKLens.TWO_LIMB_MAX := by
     intro k; have := hw k; have := two_limb_contains_upstream_bounds; omega
-  have h := StarkLens.matmul_2x2_i64_exact hK131 x w 0 hx2 hw2 (by decide)
+  have h := SNARKLens.matmul_2x2_i64_exact hK131 x w 0 hx2 hw2 (by decide)
   simpa using h
 
 /-- **Theorem 8 (`limbInt8_4x2_exact_on_downSum_product`):**
 Bridges 4-limb balanced base-256 FFN `downSum` intermediate products `s[j] * u[j]`
 (`FOUR_LIMB_MIN ≤ x_k ≤ FOUR_LIMB_MAX`, enforcing `b3 ∈ [-127, 127]` — note `IntegerModel/Model.lean:456-458`
 computes `downSum` on `s ⊙ u × W_d`, NOT on the residual stream) and 13-bit down-projection weights
-(`|w_k| ≤ 4095`) into `StarkLens.matmul_4x2_i64_exact_cap65536`! -/
-theorem limbInt8_4x2_exact_on_downSum_product {K : Nat} (hK : K ≤ StarkLens.MAX_EXACT_K)
+(`|w_k| ≤ 4095`) into `SNARKLens.matmul_4x2_i64_exact_cap65536`! -/
+theorem limbInt8_4x2_exact_on_downSum_product {K : Nat} (hK : K ≤ SNARKLens.MAX_EXACT_K)
     (x w : Fin K → Int)
-    (hx : ∀ k, StarkLens.FOUR_LIMB_MIN ≤ x k ∧ x k ≤ StarkLens.FOUR_LIMB_MAX)
+    (hx : ∀ k, SNARKLens.FOUR_LIMB_MIN ≤ x k ∧ x k ≤ SNARKLens.FOUR_LIMB_MAX)
     (hw : ∀ k, -(4095 : Int) ≤ w k ∧ w k ≤ 4095) :
-    let x0 := fun k => StarkLens.wrapI8 (StarkLens.split4 (x k)).1
-    let x1 := fun k => StarkLens.wrapI8 (StarkLens.split4 (x k)).2.1
-    let x2 := fun k => StarkLens.wrapI8 (StarkLens.split4 (x k)).2.2.1
-    let x3 := fun k => StarkLens.wrapI8 (StarkLens.split4 (x k)).2.2.2
-    let w0 := fun k => StarkLens.wrapI8 (StarkLens.split2 (w k)).1
-    let w1 := fun k => StarkLens.wrapI8 (StarkLens.split2 (w k)).2
-    StarkLens.recombine4x2I64
-      (StarkLens.wrapI32 (StarkLens.dotInt x0 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x0 w1))
-      (StarkLens.wrapI32 (StarkLens.dotInt x1 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x1 w1))
-      (StarkLens.wrapI32 (StarkLens.dotInt x2 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x2 w1))
-      (StarkLens.wrapI32 (StarkLens.dotInt x3 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x3 w1)) 0 =
-      StarkLens.dotInt x w := by
-  have hw2 : ∀ k, StarkLens.TWO_LIMB_MIN ≤ w k ∧ w k ≤ StarkLens.TWO_LIMB_MAX := by
+    let x0 := fun k => SNARKLens.wrapI8 (SNARKLens.split4 (x k)).1
+    let x1 := fun k => SNARKLens.wrapI8 (SNARKLens.split4 (x k)).2.1
+    let x2 := fun k => SNARKLens.wrapI8 (SNARKLens.split4 (x k)).2.2.1
+    let x3 := fun k => SNARKLens.wrapI8 (SNARKLens.split4 (x k)).2.2.2
+    let w0 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (w k)).1
+    let w1 := fun k => SNARKLens.wrapI8 (SNARKLens.split2 (w k)).2
+    SNARKLens.recombine4x2I64
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w1))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w1))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w1))
+      (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w1)) 0 =
+      SNARKLens.dotInt x w := by
+  have hw2 : ∀ k, SNARKLens.TWO_LIMB_MIN ≤ w k ∧ w k ≤ SNARKLens.TWO_LIMB_MAX := by
     intro k; have := hw k; have := two_limb_contains_upstream_bounds; omega
-  have h := StarkLens.matmul_4x2_i64_exact_cap65536 hK x w 0 hx hw2 (by decide)
+  have h := SNARKLens.matmul_4x2_i64_exact_cap65536 hK x w 0 hx hw2 (by decide)
   simpa using h.2.2.2.2.2.2.2.2.2.2.1
 
 /-! ## 4. Concrete Model Certifications: Llama-3-8B & 70B-Class -/
@@ -496,26 +496,26 @@ certifies `MI_TAP` no-wrap on both residual (`d = 4096`, `|wire| ≤ 2047`) and 
 and 256-slot cumulative `MI_STEER` injection inside the 5-limb bound `547,599,908,735 < 2^39`! -/
 theorem llama3_8b_limb_ranges_cert :
     -- Residual & attention sites (d = 4096, max_abs_wire = 2047, max S_v = 32767)
-    4096 ≤ StarkLens.MI_TAP_MAX_DIM ∧
-    StarkLens.tapBMax 4096 32767 2047 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-    2 * StarkLens.tapBMax 4096 32767 2047 < StarkLens.GOLDILOCKS_P ∧
+    4096 ≤ SNARKLens.MI_TAP_MAX_DIM ∧
+    SNARKLens.tapBMax 4096 32767 2047 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+    2 * SNARKLens.tapBMax 4096 32767 2047 < SNARKLens.GOLDILOCKS_P ∧
     -- MLP sites (f = 14336, max_abs_wire = 4095, max S_v = 32767)
-    14336 ≤ StarkLens.MI_TAP_MAX_DIM ∧
-    StarkLens.tapBMax 14336 32767 4095 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-    2 * StarkLens.tapBMax 14336 32767 4095 < StarkLens.GOLDILOCKS_P ∧
+    14336 ≤ SNARKLens.MI_TAP_MAX_DIM ∧
+    SNARKLens.tapBMax 14336 32767 4095 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+    2 * SNARKLens.tapBMax 14336 32767 4095 < SNARKLens.GOLDILOCKS_P ∧
     -- Exact Limb-INT8 GEMM inner dimensions
-    4096 ≤ StarkLens.MAX_EXACT_K ∧
-    14336 ≤ StarkLens.MAX_EXACT_K ∧
+    4096 ≤ SNARKLens.MAX_EXACT_K ∧
+    14336 ≤ SNARKLens.MAX_EXACT_K ∧
     -- 32 layers = 8 four-layer groups (L = 32)
     32 = 8 * 4 ∧
     -- 256-slot cumulative MI_STEER residual injection fits in 5-limb bound < 2^39
-    256 ≤ StarkLens.MI_STEER_MAX_SLOTS ∧
-    256 * StarkLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
-    2 ^ 36 < StarkLens.MI_STEER_5LIMB_BOUND ∧
-    2 * StarkLens.MI_STEER_4LIMB_BOUND + 256 * StarkLens.MI_STEER_MAX_DELTA <
-      StarkLens.MI_STEER_5LIMB_BOUND ∧
-    (StarkLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
-    2 * StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND < StarkLens.GOLDILOCKS_P := by
+    256 ≤ SNARKLens.MI_STEER_MAX_SLOTS ∧
+    256 * SNARKLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
+    2 ^ 36 < SNARKLens.MI_STEER_5LIMB_BOUND ∧
+    2 * SNARKLens.MI_STEER_4LIMB_BOUND + 256 * SNARKLens.MI_STEER_MAX_DELTA <
+      SNARKLens.MI_STEER_5LIMB_BOUND ∧
+    (SNARKLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
+    2 * SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND < SNARKLens.GOLDILOCKS_P := by
   decide
 
 /-- **Certified 70B-Class Limb & No-Wrap Bounds**
@@ -525,26 +525,26 @@ certifies `MI_TAP` no-wrap on both residual (`d = 8192`, `|wire| ≤ 2047`) and 
 80 layers (`20 × 4`-layer groups), and 256-slot cumulative `MI_STEER` injection inside `547,599,908,735`! -/
 theorem llama70b_limb_ranges_cert :
     -- Residual & attention sites (d = 8192, max_abs_wire = 2047, max S_v = 32767)
-    8192 ≤ StarkLens.MI_TAP_MAX_DIM ∧
-    StarkLens.tapBMax 8192 32767 2047 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-    2 * StarkLens.tapBMax 8192 32767 2047 < StarkLens.GOLDILOCKS_P ∧
+    8192 ≤ SNARKLens.MI_TAP_MAX_DIM ∧
+    SNARKLens.tapBMax 8192 32767 2047 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+    2 * SNARKLens.tapBMax 8192 32767 2047 < SNARKLens.GOLDILOCKS_P ∧
     -- MLP sites (f = 28672, max_abs_wire = 4095, max S_v = 32767)
-    28672 ≤ StarkLens.MI_TAP_MAX_DIM ∧
-    StarkLens.tapBMax 28672 32767 4095 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-    2 * StarkLens.tapBMax 28672 32767 4095 < StarkLens.GOLDILOCKS_P ∧
+    28672 ≤ SNARKLens.MI_TAP_MAX_DIM ∧
+    SNARKLens.tapBMax 28672 32767 4095 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+    2 * SNARKLens.tapBMax 28672 32767 4095 < SNARKLens.GOLDILOCKS_P ∧
     -- Exact Limb-INT8 GEMM inner dimensions
-    8192 ≤ StarkLens.MAX_EXACT_K ∧
-    28672 ≤ StarkLens.MAX_EXACT_K ∧
+    8192 ≤ SNARKLens.MAX_EXACT_K ∧
+    28672 ≤ SNARKLens.MAX_EXACT_K ∧
     -- 80 layers = 20 four-layer groups (L = 80)
     80 = 20 * 4 ∧
     -- 256-slot cumulative MI_STEER residual injection fits in 5-limb bound < 2^39
-    256 ≤ StarkLens.MI_STEER_MAX_SLOTS ∧
-    256 * StarkLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
-    2 ^ 36 < StarkLens.MI_STEER_5LIMB_BOUND ∧
-    2 * StarkLens.MI_STEER_4LIMB_BOUND + 256 * StarkLens.MI_STEER_MAX_DELTA <
-      StarkLens.MI_STEER_5LIMB_BOUND ∧
-    (StarkLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
-    2 * StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND < StarkLens.GOLDILOCKS_P := by
+    256 ≤ SNARKLens.MI_STEER_MAX_SLOTS ∧
+    256 * SNARKLens.MI_STEER_MAX_DELTA = 2 ^ 36 ∧
+    2 ^ 36 < SNARKLens.MI_STEER_5LIMB_BOUND ∧
+    2 * SNARKLens.MI_STEER_4LIMB_BOUND + 256 * SNARKLens.MI_STEER_MAX_DELTA <
+      SNARKLens.MI_STEER_5LIMB_BOUND ∧
+    (SNARKLens.MI_STEER_5LIMB_BOUND : Int) < 2 ^ 39 ∧
+    2 * SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND < SNARKLens.GOLDILOCKS_P := by
   decide
 
-end StarkLensBridge.Link
+end SNARKLensBridge.Link

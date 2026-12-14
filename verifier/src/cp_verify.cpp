@@ -1292,7 +1292,7 @@ struct CallInputs {
   vector<string> miDirectionSpecs; // -mi-direction <file>:<tau_max|off>:<tau_mean|off> (mi_bank)
   vector<string> miJSpacePaths;    // -mi-jspace <file.jbasis> (mi_jspace)
   string miJSpaceCoordsPath;       // -mi-jspace-coords <file.jspace> (mi_jspace)
-  vector<string> miTapPaths;       // -mi-tap <file.tapbasis> (mi_tap)
+  vector<string> miTapPaths;       // -mi-tap <file.tap> (mi_tap)
   string miTapCoordsPath;          // -mi-tap-coords <file.tap> (mi_tap)
   vector<string> miSteerPaths;     // -mi-steer <file.steer> (mi_steer, non_zk 1 only)
 };
@@ -3351,7 +3351,7 @@ static int cpUsage(const string &fault) {
       "    [-policy <kind>,<C>,<theta>,<cap>,<s>,<sh>]\n"
       "    [-mi-direction <file.bin>:<tau_max|off>:<tau_mean|off> ...]\n"
       "    [-mi-jspace <file.jbasis> ...] [-mi-jspace-coords <file.jspace>]\n"
-      "    [-mi-tap <file.tapbasis> ...] [-mi-tap-coords <file.tap>] [-allow-non-zk]\n"
+      "    [-mi-tap <file.tap> ...] [-mi-tap-coords <file.tapout>] [-allow-non-zk]\n"
       "  one call checks ivk's key.bin, the entry ivk/leaf/<k>.bin that the proof names, and the proof\n"
       "  -id: the commitment's ID, which names the key's table and the three files of the config folder together. Take it\n"
       "    from where the commitment is published, or from whoever vouches for the model, before you send your request,\n"
@@ -3397,8 +3397,8 @@ static int cpUsage(const string &fault) {
       "    the rejected files: use it to find out which check failed, and trust or copy nothing in it\n"
       "  -mi-jspace <file.jbasis>: repeatable (up to policy mi_jspace slots) FPJS low-rank projection basis file\n"
       "  -mi-jspace-coords <file.jspace>: required when policy.txt has mi_jspace; FPJC public integer coordinates file\n"
-      "  -mi-tap <file.tapbasis>: repeatable (up to policy mi_tap slots) SLTP linear tap basis file\n"
-      "  -mi-tap-coords <file.tap>: required when policy.txt has mi_tap; SLTC public integer coordinates file\n"
+      "  -mi-tap <file.tap>: repeatable (up to policy mi_tap slots) SLTP linear tap spec file\n"
+      "  -mi-tap-coords <file.tapout>: required when policy.txt has mi_tap; SLTC public integer readout file\n"
       "  -mi-steer <file.steer>: repeatable (up to policy mi_steer slots) SLST activation steering spec file (non_zk 1 only)\n"
       "  -allow-non-zk: explicitly allow verifying a non_zk 1 soundness-only commitment/proof (weights and activations are NOT hidden)\n"
       "  last line and status:\n"

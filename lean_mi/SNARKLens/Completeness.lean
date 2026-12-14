@@ -1,11 +1,11 @@
-import StarkLens.Constants
-import StarkLens.NoWrap
+import SNARKLens.Constants
+import SNARKLens.NoWrap
 
 /-!
 # Theorem 4: Honest Witness Completeness (`honest_witness_completeness`)
 
 Defines `miFillSlotWitness` mirroring `mi_fill_slot_witness` in
-`/home/cjams/dev/legilimen/FlashProve/prover/mi/plan_rounds.h:602-647` bit-for-bit,
+`FlashProve/prover/mi/plan_rounds.h:602-647` bit-for-bit,
 and proves that for ANY honest scores satisfying the no-overflow bounds and enabled
 integer thresholds (`check_max` and/or `check_mean`, including negative thresholds and
 `check_max = false, check_mean = true`):
@@ -16,7 +16,7 @@ integer thresholds (`check_max` and/or `check_mean`, including negative threshol
    holds identically over `Int` and over Goldilocks `F_p` (`ModP` / `Fp.ofInt`).
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-- Configuration of one MI slot mirroring `struct MISlot` (`plan_rounds.h:128-135`). -/
 structure MISlotSpec where
@@ -424,4 +424,4 @@ theorem honest_witness_completeness
   · intro hcm
     exact ⟨hmean_eq hcm, congrArg Fp.ofInt (hmean_eq hcm)⟩
 
-end StarkLens
+end SNARKLens

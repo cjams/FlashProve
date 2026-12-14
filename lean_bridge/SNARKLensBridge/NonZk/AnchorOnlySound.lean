@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/NonZk/AnchorOnlySound.lean:
+SNARKLensBridge/NonZk/AnchorOnlySound.lean:
 1. 2-Domino Anchor-Only Compiler Soundness for FlashProve `non_zk 1` (`stages=key,request`,
    no `leaf/<k>.bin`, `tableH = first` in `verifier/src/cp_verify.cpp:2456,2600`).
    - Collapses the 3-stage domino chain (`keySound → entrySound → proofSound`) to 2 dominoes
@@ -24,7 +24,7 @@ Scope & Honesty Note:
   `Johnson/Top/InnerCompiledVerifier.lean`). Concrete instantiation on a full `non_zk 1`
   (`salt = 0, r = 0`) FlashProve `Description` is deferred to Phase 3 (upstream `theDescription`
   hardcodes ZK `salt = 40, r > 0`); concrete joint satisfiability (non-vacuity) of all hypotheses
-  is verified by explicit instantiation in `StarkLensBridge/AxiomAudit.lean`.
+  is verified by explicit instantiation in `SNARKLensBridge/AxiomAudit.lean`.
 - `nonzk_not_index_private` proves the 1-query index-privacy break on the deterministic
   `nonZkZeroSaltScheme` (`C b = H(leaf_b)`, `V = true`), formalizing why zero-salt/zero-blinding
   commitments cannot satisfy `ZKCP.HasIndexPrivacy`.
@@ -40,7 +40,7 @@ set_option relaxedAutoImplicit false
 
 noncomputable section
 
-namespace StarkLensBridge.NonZk
+namespace SNARKLensBridge.NonZk
 
 open _root_.Compile TypedOracleCompiler.Iop Rom Prob
 open TypedOracleCompiler.Compile.Batch TypedOracleCompiler.Compile.Batch.Cms
@@ -1036,4 +1036,4 @@ theorem nonzk_not_index_private (lam : ℕ) (leaf0 leaf1 : ZKCP.Str) (hne : leaf
 
 end NonZkNotIndexPrivate
 
-end StarkLensBridge.NonZk
+end SNARKLensBridge.NonZk

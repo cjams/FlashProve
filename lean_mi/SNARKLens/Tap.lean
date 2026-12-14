@@ -1,10 +1,10 @@
-import StarkLens.Constants
-import StarkLens.NoWrap
-import StarkLens.Polynomials
-import StarkLens.Booleanity
-import StarkLens.CrossLink
-import StarkLens.GoldilocksField
-import StarkLens.JSpace
+import SNARKLens.Constants
+import SNARKLens.NoWrap
+import SNARKLens.Polynomials
+import SNARKLens.Booleanity
+import SNARKLens.CrossLink
+import SNARKLens.GoldilocksField
+import SNARKLens.JSpace
 
 /-!
 # Formal Verification of `MI_TAP` (Model-Agnostic Multi-Site Linear Tap)
@@ -61,7 +61,7 @@ The theorems in this module assume the following runtime checks enforced by `cp_
   `BoundMIRequest::is_bound_in` (`"SLTAP"` absorbed into `requestH` prior to `γ` derivation).
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-! ### `MI_TAP` Protocol Constants & Enums (mirroring `prover/mi/plan_rounds.h`) -/
 
@@ -2071,4 +2071,4 @@ theorem tapVerifySlot_complete_sparse
   rw [array_getD_inbounds indices m.val 0 hm_sz]
   rfl
 
-end StarkLens
+end SNARKLens

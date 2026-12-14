@@ -1,13 +1,13 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Link/TranscriptBinding.lean:
-Exact StarkLens BLAKE2b 16-byte `HashLabel` (`(tag.word, index)` under `Domain::STATEMENT`),
+SNARKLensBridge/Link/TranscriptBinding.lean:
+Exact SNARKLens BLAKE2b 16-byte `HashLabel` (`(tag.word, index)` under `Domain::STATEMENT`),
 `SLTAP` (`9 + 108 K_tap` B) and `SLSTEER` (`11 + 48 K_steer` B) flat byte framing injectivity,
 and mechanical commit-before-challenge discharge via upstream `PV.MFull.apartI`
 (`Johnson/Top/Fire/Code/Dec/MOneD.lean:59`), upstream `BcsAtA`
 (`Johnson/TypedOracleCompiler/RecCompile/CmsAns.lean:206`), and Phase 2 `BcsAtAnchor`
-(`StarkLensBridge/NonZk/AnchorOnlySound.lean:276`).
+(`SNARKLensBridge/NonZk/AnchorOnlySound.lean:276`).
 
 Exact C++/Python/FORMAT.md BLAKE2b label wire encoding (`blocks/hash/hash.h:8-15,95-102,249-253,441-451`,
 `docs/format/FORMAT.md` R3.1, `prover/mi/plan_rounds.h:745,1124,1200,1783,2609`, `mi_twin_ref.py:463`):
@@ -15,36 +15,36 @@ Exact C++/Python/FORMAT.md BLAKE2b label wire encoding (`blocks/hash/hash.h:8-15
   - Word 0 (`tag.word : UInt64`): `d.code | (tree << 16)` (for `Domain::STATEMENT`, `tree = 0 < 2^16`,
     so Word 0 is ALWAYS `168 = 0x00000000000000a8`).
   - Word 1 (`index : UInt64`): `index < 2^63` (`index_in_bounds` in `blocks/hash/hash.h`).
-- All 5 StarkLens calls invoke `Hasher(Tag(Domain::STATEMENT), MI_*_HASH_IDX)` with 48-bit ASCII
+- All 5 SNARKLens calls invoke `Hasher(Tag(Domain::STATEMENT), MI_*_HASH_IDX)` with 48-bit ASCII
   indices (`0x534c____0001 < 2^63`, strictly disjoint from all non-`statement` domains, all leaf
   hashes, all upstream `< 2^46` statement indices, `"FPNZSEED"` `0x46504e5a53454544`, all 3
   `MI_JSPACE_*` indices, and legacy `0x4d490001`).
 
 Wire-format note (Phase 4c NOTE-1):
-`FlashProve/lean_mi/StarkLens/Steer.lean:122` defines `MI_STEER_HASH_SPEC := 0x5354455200000001`,
+`FlashProve/lean_mi/SNARKLens/Steer.lean:122` defines `MI_STEER_HASH_SPEC := 0x5354455200000001`,
 whereas the live C++/Rust verifier (`prover/mi/plan_rounds.h:154`) uses
 `MI_STEER_SPEC_HASH_IDX := 0x534c53540001` (`"SLST\0\1"`). This module uses the exact live
 C++/Rust wire indices (`0x534c____0001`) throughout without editing `lean_mi/`.
 
 Zero `sorry`, zero custom axioms, zero impossible global-injectivity assumptions on finite digests.
 -/
-import StarkLensBridge.NonZk.ZeroSaltCoding
-import StarkLensBridge.NonZk.AnchorOnlySound
+import SNARKLensBridge.NonZk.ZeroSaltCoding
+import SNARKLensBridge.NonZk.AnchorOnlySound
 import Johnson.TypedOracleCompiler.RecCompile.CmsAns
-import StarkLens.Tap
-import StarkLens.Steer
+import SNARKLens.Tap
+import SNARKLens.Steer
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
 
-namespace StarkLensBridge.Link
+namespace SNARKLensBridge.Link
 
-open StarkLensBridge.NonZk
+open SNARKLensBridge.NonZk
 open _root_.Compile TypedOracleCompiler.Iop Rom
 open TypedOracleCompiler.Compile.Batch TypedOracleCompiler.Compile.Batch.Cms
 open _root_.Iop hiding BatchProtocol GrW WireRB RoundsQueryLayout ProtocolQueryLayout QueryLayout
 
-/-! ## 1. Exact StarkLens BLAKE2b `Domain::STATEMENT` Indices (`plan_rounds.h:120,138-140,154`) -/
+/-! ## 1. Exact SNARKLens BLAKE2b `Domain::STATEMENT` Indices (`plan_rounds.h:120,138-140,154`) -/
 
 /-- `MI_REQ_HASH_IDX = 0x534c52510001` (`"SLRQ\0\1"`): requestH finality digest (`plan_rounds.h:120`). -/
 def MI_REQ_HASH_IDX : Nat := 0x534c52510001
@@ -60,11 +60,11 @@ def MI_TAP_GAMMA_HASH_IDX : Nat := 0x534c54470001
 
 /-- `MI_STEER_SPEC_HASH_IDX = 0x534c53540001` (`"SLST\0\1"`): canonical `SLST` steer spec digest (`plan_rounds.h:154`).
 Note (Phase 4c NOTE-1): C++/Rust uses `0x534c53540001 < 2^48` (distinct from legacy 64-bit
-`StarkLens.MI_STEER_HASH_SPEC = 0x5354455200000001` in `lean_mi/StarkLens/Steer.lean:122`). -/
+`SNARKLens.MI_STEER_HASH_SPEC = 0x5354455200000001` in `lean_mi/SNARKLens/Steer.lean:122`). -/
 def MI_STEER_SPEC_HASH_IDX : Nat := 0x534c53540001
 
-/-- Enumeration of all 5 StarkLens BLAKE2b `Domain::STATEMENT` sub-indices. -/
-inductive StarkLensStmtTag where
+/-- Enumeration of all 5 SNARKLens BLAKE2b `Domain::STATEMENT` sub-indices. -/
+inductive SNARKLensStmtTag where
   | slrq     -- 0x534c52510001 ("SLRQ\0\1")
   | sltp     -- 0x534c54500001 ("SLTP\0\1")
   | sltc     -- 0x534c54430001 ("SLTC\0\1")
@@ -145,64 +145,64 @@ def leafLabel (d : HashDomain) (tree symbols saltBytes idx : Nat) : HashLabel :=
   ⟨leafTagWord d tree symbols saltBytes, UInt64.ofNat idx⟩
 
 /-- 63-bit index field (`< 2^63`) passed as Word 1 (`index`) to `Hasher(Tag(Domain::STATEMENT), idx)`. -/
-def StarkLensStmtTag.idx : StarkLensStmtTag → Nat
+def SNARKLensStmtTag.idx : SNARKLensStmtTag → Nat
   | .slrq     => MI_REQ_HASH_IDX
   | .sltp     => MI_TAP_BASIS_HASH_IDX
   | .sltc     => MI_TAP_COORDS_HASH_IDX
   | .sltgamma => MI_TAP_GAMMA_HASH_IDX
   | .slst     => MI_STEER_SPEC_HASH_IDX
 
-/-- Exact 16-byte FlashProve BLAKE2b label for each StarkLens call
+/-- Exact 16-byte FlashProve BLAKE2b label for each SNARKLens call
 (`Hasher(Tag(Domain::STATEMENT), t.idx)` in `prover/mi/plan_rounds.h:745,1124,1200,1783,2609`):
 - Word 0 (`tagWord`) = `nonLeafTagWord .statement 0 = 168` (`tree = 0 < 2^16`)
 - Word 1 (`index`)   = `UInt64.ofNat t.idx` (`t.idx < 2^63`). -/
-def StarkLensStmtTag.label (t : StarkLensStmtTag) : HashLabel :=
+def SNARKLensStmtTag.label (t : SNARKLensStmtTag) : HashLabel :=
   nonLeafLabel .statement 0 t.idx
 
-/-- Every StarkLens `Domain::STATEMENT` index satisfies C++ `index_in_bounds` (`idx < 2^63`, `plan_rounds.h:259`). -/
-theorem StarkLensStmtTag.idx_lt_2_pow_63 (t : StarkLensStmtTag) : t.idx < 2 ^ 63 := by
+/-- Every SNARKLens `Domain::STATEMENT` index satisfies C++ `index_in_bounds` (`idx < 2^63`, `plan_rounds.h:259`). -/
+theorem SNARKLensStmtTag.idx_lt_2_pow_63 (t : SNARKLensStmtTag) : t.idx < 2 ^ 63 := by
   cases t <;> decide
 
-/-- Every StarkLens `Domain::STATEMENT` index lies in the ASCII `"SL.."` namespace `≥ 2^46`. -/
-theorem StarkLensStmtTag.idx_ge_2_pow_46 (t : StarkLensStmtTag) : 2 ^ 46 ≤ t.idx := by
+/-- Every SNARKLens `Domain::STATEMENT` index lies in the ASCII `"SL.."` namespace `≥ 2^46`. -/
+theorem SNARKLensStmtTag.idx_ge_2_pow_46 (t : SNARKLensStmtTag) : 2 ^ 46 ≤ t.idx := by
   cases t <;> decide
 
-/-- **Theorem 1 (`StarkLensStmtTag.idx_injective`):**
-All 5 StarkLens `Domain::STATEMENT` indices (`SLRQ`, `SLTP`, `SLTC`, `SLTGAMMA`, `SLST`) are
+/-- **Theorem 1 (`SNARKLensStmtTag.idx_injective`):**
+All 5 SNARKLens `Domain::STATEMENT` indices (`SLRQ`, `SLTP`, `SLTC`, `SLTGAMMA`, `SLST`) are
 pairwise distinct. -/
-theorem StarkLensStmtTag.idx_injective : Function.Injective StarkLensStmtTag.idx := by
+theorem SNARKLensStmtTag.idx_injective : Function.Injective SNARKLensStmtTag.idx := by
   intro a b h
   cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
 
-/-- **Theorem 2 (`StarkLensStmtTag.label_injective`):**
-All 5 StarkLens 16-byte BLAKE2b `HashLabel` values `(168, t.idx)` are pairwise distinct. -/
-theorem StarkLensStmtTag.label_injective : Function.Injective StarkLensStmtTag.label := by
+/-- **Theorem 2 (`SNARKLensStmtTag.label_injective`):**
+All 5 SNARKLens 16-byte BLAKE2b `HashLabel` values `(168, t.idx)` are pairwise distinct. -/
+theorem SNARKLensStmtTag.label_injective : Function.Injective SNARKLensStmtTag.label := by
   intro a b h
   have hidx := congrArg (fun l => l.index.toNat) h
-  unfold StarkLensStmtTag.label nonLeafLabel at hidx
+  unfold SNARKLensStmtTag.label nonLeafLabel at hidx
   dsimp only at hidx
   have ha64 : a.idx < 2 ^ 64 := Nat.lt_trans a.idx_lt_2_pow_63 (by decide)
   have hb64 : b.idx < 2 ^ 64 := Nat.lt_trans b.idx_lt_2_pow_63 (by decide)
   rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt ha64, Nat.mod_eq_of_lt hb64] at hidx
-  exact StarkLensStmtTag.idx_injective hidx
+  exact SNARKLensStmtTag.idx_injective hidx
 
-/-- **Theorem 2b (`StarkLensStmtTag.toBytes16_injective`):**
-The 16-byte little-endian wire labels `t.label.toBytes16` of all 5 StarkLens tags are pairwise distinct. -/
-theorem StarkLensStmtTag.toBytes16_injective :
-    Function.Injective (fun t : StarkLensStmtTag => t.label.toBytes16) :=
-  fun _ _ h => StarkLensStmtTag.label_injective (HashLabel.toBytes16_injective h)
+/-- **Theorem 2b (`SNARKLensStmtTag.toBytes16_injective`):**
+The 16-byte little-endian wire labels `t.label.toBytes16` of all 5 SNARKLens tags are pairwise distinct. -/
+theorem SNARKLensStmtTag.toBytes16_injective :
+    Function.Injective (fun t : SNARKLensStmtTag => t.label.toBytes16) :=
+  fun _ _ h => SNARKLensStmtTag.label_injective (HashLabel.toBytes16_injective h)
 
 /-- **Theorem 3 (`starkLens_label_ne_other_domain`):**
-Every StarkLens 16-byte `Domain::STATEMENT` label is strictly disjoint from EVERY upstream FlashProve
+Every SNARKLens 16-byte `Domain::STATEMENT` label is strictly disjoint from EVERY upstream FlashProve
 non-`statement` domain (`chainStart`, `chainQuery`, `leafMain`, `treeNode`, `parameters`,
 `testCoins`, `run`, `leafBinding`, `leafStoredMain`, `coinInputs`, `reserved`, `bindingNode`,
 `publishedId`) for arbitrary `tree < 2^48` and arbitrary 64-bit `idx : Nat`! -/
-theorem starkLens_label_ne_other_domain (t : StarkLensStmtTag) {d : HashDomain}
+theorem starkLens_label_ne_other_domain (t : SNARKLensStmtTag) {d : HashDomain}
     (hd : d ≠ .statement) {tree : Nat} (ht : tree < 2 ^ 48) (idx : Nat) :
     t.label ≠ nonLeafLabel d tree idx := by
   intro h
   have hnat := congrArg (fun l => l.tagWord.toNat) h
-  unfold StarkLensStmtTag.label nonLeafLabel at hnat
+  unfold SNARKLensStmtTag.label nonLeafLabel at hnat
   dsimp only at hnat
   rw [nonLeafTagWord_toNat (by decide : (0 : Nat) < 2 ^ 48), nonLeafTagWord_toNat ht] at hnat
   have hc1 : HashDomain.statement.code < 2 ^ 16 := HashDomain.statement.code_lt_65536
@@ -211,15 +211,15 @@ theorem starkLens_label_ne_other_domain (t : StarkLensStmtTag) {d : HashDomain}
   exact hd (HashDomain.code_injective hcode).symm
 
 /-- **Theorem 4 (`starkLens_label_ne_any_leaf`):**
-Every StarkLens 16-byte `Domain::STATEMENT` label is strictly disjoint from EVERY FlashProve leaf
+Every SNARKLens 16-byte `Domain::STATEMENT` label is strictly disjoint from EVERY FlashProve leaf
 label (`leafMain`, `leafBinding`, `leafStoredMain`) at ANY salt (`salt = 0` or salted ZK) and ANY `idx`! -/
-theorem starkLens_label_ne_any_leaf (t : StarkLensStmtTag) {d : HashDomain}
+theorem starkLens_label_ne_any_leaf (t : SNARKLensStmtTag) {d : HashDomain}
     (hLeaf : d.isLeaf = true) {tree symbols saltBytes : Nat}
     (ht : tree < 2 ^ 16) (hs : symbols < 2 ^ 24) (hsb : saltBytes / 8 < 2 ^ 8) (idx : Nat) :
     t.label ≠ leafLabel d tree symbols saltBytes idx := by
   intro h
   have hnat := congrArg (fun l => l.tagWord.toNat) h
-  unfold StarkLensStmtTag.label nonLeafLabel leafLabel at hnat
+  unfold SNARKLensStmtTag.label nonLeafLabel leafLabel at hnat
   dsimp only at hnat
   rw [nonLeafTagWord_toNat (by decide : (0 : Nat) < 2 ^ 48), leafTagWord_toNat ht hs hsb] at hnat
   have hc1 : HashDomain.statement.code < 2 ^ 16 := HashDomain.statement.code_lt_65536
@@ -230,14 +230,14 @@ theorem starkLens_label_ne_any_leaf (t : StarkLensStmtTag) {d : HashDomain}
   cases hLeaf
 
 /-- **Theorem 5 (`starkLens_label_ne_upstream_stmt`):**
-Every StarkLens 16-byte `Domain::STATEMENT` label is strictly disjoint from ALL upstream FlashProve
+Every SNARKLens 16-byte `Domain::STATEMENT` label is strictly disjoint from ALL upstream FlashProve
 `Domain::STATEMENT` calls whose sub-index lies below `2^46` (at ANY `tree < 2^16`)! -/
-theorem starkLens_label_ne_upstream_stmt (t : StarkLensStmtTag) {tree idx : Nat}
+theorem starkLens_label_ne_upstream_stmt (t : SNARKLensStmtTag) {tree idx : Nat}
     (hidx : idx < 2 ^ 46) :
     t.label ≠ nonLeafLabel .statement tree idx := by
   intro h
   have hnat := congrArg (fun l => l.index.toNat) h
-  unfold StarkLensStmtTag.label nonLeafLabel at hnat
+  unfold SNARKLensStmtTag.label nonLeafLabel at hnat
   dsimp only at hnat
   have ha64 : t.idx < 2 ^ 64 := Nat.lt_trans t.idx_lt_2_pow_63 (by decide)
   have hb64 : idx < 2 ^ 64 := by omega
@@ -245,7 +245,7 @@ theorem starkLens_label_ne_upstream_stmt (t : StarkLensStmtTag) {tree idx : Nat}
   have hge := t.idx_ge_2_pow_46
   omega
 
-/-- All other in-repo `Domain::STATEMENT` indices used by the FlashProve fork outside StarkLens:
+/-- All other in-repo `Domain::STATEMENT` indices used by the FlashProve fork outside SNARKLens:
 - `"FPNZSEED"` (`0x46504e5a53454544`, `hf_commit.cu:277` — `non_zk` deterministic seed derivation)
 - `MI_JSPACE_BASIS_HASH_IDX` (`0x46504a530001`, `plan_rounds.h:118`)
 - `MI_JSPACE_COORDS_HASH_IDX` (`0x46504a430001`, `plan_rounds.h:119`)
@@ -270,14 +270,14 @@ theorem ForkOtherStmtIdx.idx_lt_2_pow_63 (o : ForkOtherStmtIdx) : o.idx < 2 ^ 63
   cases o <;> decide
 
 /-- **Theorem 5b (`starkLens_label_ne_fork_stmt`):**
-Every StarkLens 16-byte `Domain::STATEMENT` label is strictly disjoint from ALL 5 other in-repo
+Every SNARKLens 16-byte `Domain::STATEMENT` label is strictly disjoint from ALL 5 other in-repo
 `Domain::STATEMENT` indices (`"FPNZSEED"`, `MI_JSPACE_{BASIS,COORDS,GAMMA}`, and legacy `0x4d490001`),
 including those `≥ 2^46`! -/
-theorem starkLens_label_ne_fork_stmt (t : StarkLensStmtTag) (o : ForkOtherStmtIdx) (tree : Nat) :
+theorem starkLens_label_ne_fork_stmt (t : SNARKLensStmtTag) (o : ForkOtherStmtIdx) (tree : Nat) :
     t.label ≠ nonLeafLabel .statement tree o.idx := by
   intro h
   have hnat := congrArg (fun l => l.index.toNat) h
-  unfold StarkLensStmtTag.label nonLeafLabel at hnat
+  unfold SNARKLensStmtTag.label nonLeafLabel at hnat
   dsimp only at hnat
   have ha64 : t.idx < 2 ^ 64 := Nat.lt_trans t.idx_lt_2_pow_63 (by decide)
   have hb64 : o.idx < 2 ^ 64 := Nat.lt_trans o.idx_lt_2_pow_63 (by decide)
@@ -502,7 +502,7 @@ theorem encodeSlsteerFrame_injective {s₁ s₂ : List SteerSlotRecord}
   rw [UInt32.toNat_ofNat', UInt32.toNat_ofNat', Nat.mod_eq_of_lt h₁, Nat.mod_eq_of_lt h₂] at hu
   exact flatMap_fixed_injective encodeSteerSlot 48 encodeSteerSlot_length encodeSteerSlot_injective hu hbody
 
-/-- Combined StarkLens MI request-binding tail (`plan_rounds.h:2191-2235`):
+/-- Combined SNARKLens MI request-binding tail (`plan_rounds.h:2191-2235`):
 appends `SLTAP` frame when `taps ≠ []` and `SLSTEER` frame when `steers ≠ []`. -/
 def encodeMiBindingTail (taps : List TapSlotRecord) (steers : List SteerSlotRecord) : List UInt8 :=
   (if taps.isEmpty then [] else encodeSltapFrame taps) ++
@@ -625,14 +625,14 @@ theorem encodeMiBindingTail_injective
 
 /-! ## 3. Mechanical Commit-Before-Challenge Discharge via `PV.MFull.apartI` & `BcsAtA` / `BcsAtAnchor` -/
 
-/-- Extended StarkLens request instance combining upstream `ReqAt Inst.Model.ppref` with
+/-- Extended SNARKLens request instance combining upstream `ReqAt Inst.Model.ppref` with
 canonical `MI_TAP` (`SLTAP`) and `MI_STEER` (`SLSTEER`) slot bindings. -/
-abbrev StarkLensRequestInstance : Type :=
+abbrev SNARKLensRequestInstance : Type :=
   OnBytes.Flat.ReqAt Inst.Model.ppref × List TapSlotRecord × List SteerSlotRecord
 
 /-- **Flat byte concatenation** of the fixed-length request header (`requestH` / `4 * NH` bytes in
-`chain_frame.cuh:244-262`) with the StarkLens MI binding tail (`SLTAP || SLSTEER`, scoped to pure
-StarkLens mode where legacy `mi_layer`/`mi_bank` `enabled = false` and `jspace_slots_policy = 0`). -/
+`chain_frame.cuh:244-262`) with the SNARKLens MI binding tail (`SLTAP || SLSTEER`, scoped to pure
+SNARKLens mode where legacy `mi_layer`/`mi_bank` `enabled = false` and `jspace_slots_policy = 0`). -/
 def requestHeaderBytesWithMi (hdr : List UInt8)
     (taps : List TapSlotRecord) (steers : List SteerSlotRecord) : List UInt8 :=
   hdr ++ encodeMiBindingTail taps steers
@@ -657,23 +657,23 @@ theorem requestHeaderBytesWithMi_injective
 /-- Extended request-item serialization flat-concatenating `encodeMiBindingTail` directly onto
 upstream `PV.MFull.spI`'s header item `base.1` (2-tuple `(flatHeaderWithMi, requestBytes)`,
 matching `chain_frame.cuh:244-262`!). -/
-def spIStarkLens (it : OnBytes.Flat.ReqAt Inst.Model.ppref → ByteArray)
-    (x : StarkLensRequestInstance) : List UInt8 × ByteArray :=
+def spISNARKLens (it : OnBytes.Flat.ReqAt Inst.Model.ppref → ByteArray)
+    (x : SNARKLensRequestInstance) : List UInt8 × ByteArray :=
   let base := PV.MFull.spI it x.1
   (requestHeaderBytesWithMi base.1.toList x.2.1 x.2.2, base.2)
 
-/-- **Theorem 9 (`apartI_starklens`):**
+/-- **Theorem 9 (`apartI_snarklens`):**
 Mechanically extends upstream `PV.MFull.apartI` (`Johnson/Top/Fire/Code/Dec/MOneD.lean:59`)
-to StarkLens requests with **flat byte concatenation** onto the header item `it x.1`:
-`spIStarkLens it` is strictly injective across `(baseReq, tapSlots, steerSlots)`! -/
-theorem apartI_starklens
+to SNARKLens requests with **flat byte concatenation** onto the header item `it x.1`:
+`spISNARKLens it` is strictly injective across `(baseReq, tapSlots, steerSlots)`! -/
+theorem apartI_snarklens
     (it : OnBytes.Flat.ReqAt Inst.Model.ppref → ByteArray)
-    (x y : StarkLensRequestInstance)
+    (x y : SNARKLensRequestInstance)
     (hx : PV.OkOwn.okOwnF x.1 = true) (hy : PV.OkOwn.okOwnF y.1 = true)
     (hxt : x.2.1.length < 2 ^ 32) (hyt : y.2.1.length < 2 ^ 32)
     (hxs : x.2.2.length < 2 ^ 32) (hys : y.2.2.length < 2 ^ 32)
-    (e : spIStarkLens it x = spIStarkLens it y) : x = y := by
-  unfold spIStarkLens at e
+    (e : spISNARKLens it x = spISNARKLens it y) : x = y := by
+  unfold spISNARKLens at e
   have hreq : (PV.MFull.spI it x.1).2 = (PV.MFull.spI it y.1).2 := (Prod.mk.inj e).2
   have hbase : PV.MFull.spI (fun _ => ByteArray.empty) x.1 =
       PV.MFull.spI (fun _ => ByteArray.empty) y.1 := Prod.ext rfl hreq
@@ -687,7 +687,7 @@ theorem apartI_starklens
 
 /-- **Collision-Extraction Preimage Binding (`digest_preimage_binding_or_collision`):**
 Non-vacuous ROM binding on finite digests (`Bytes32` / `Iop.Dig 256`, ZERO global injectivity
-assumed!): for any hash oracle `H : List UInt8 → Bytes32`, if two canonical StarkLens payloads
+assumed!): for any hash oracle `H : List UInt8 → Bytes32`, if two canonical SNARKLens payloads
 (`SLTP`, `SLTC`, or `SLST`) produce equal bound digests inside a verified `SLTAP`/`SLSTEER` frame,
 then EITHER the payloads are byte-for-byte identical OR they exhibit an explicit `H`-collision! -/
 theorem digest_preimage_binding_or_collision
@@ -699,10 +699,10 @@ theorem digest_preimage_binding_or_collision
   · exact Or.inr ⟨h, hEq⟩
 
 /-- **Theorem 10 (`commit_before_challenge_bcsAtA`):**
-Mechanically discharges StarkLens's commit-before-challenge hypothesis via upstream
+Mechanically discharges SNARKLens's commit-before-challenge hypothesis via upstream
 `TypedOracleCompiler.Compile.Batch.Cms.BcsAtA` (`CmsAns.lean:206`):
 outside the rare `Bad` trace event (`pr ≤ t * εs + 2*(t+1)^2 / 2^lam`), whenever an online
-proof carrying StarkLens instance `x` is accepted on trace `tr` satisfying `SeedsFirstAll`:
+proof carrying SNARKLens instance `x` is accepted on trace `tr` satisfying `SeedsFirstAll`:
 1. The anchor root's out-of-domain seed is collision-free (`¬ L.hasCollisionAt`),
 2. If the anchor decodes to index `i`, then `Rt i x` holds for the EXACT instance `x` committed
    in the round-0 `Head.f1` query prior to all Fiat–Shamir challenges (`γ`, `ztF`, `zj`), AND
@@ -774,4 +774,4 @@ theorem commit_before_challenge_bcsAtAnchor
     subst hii
     exact ⟨hnc, hri'⟩
 
-end StarkLensBridge.Link
+end SNARKLensBridge.Link

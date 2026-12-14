@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/NonZk/ZeroBlindingRS.lean:
+SNARKLensBridge/NonZk/ZeroBlindingRS.lean:
 Formal verification of Reed-Solomon proximity and list-decoding soundness under zero
 blinding tails (`r = 0`, `non_zk 1`).
 
@@ -46,7 +46,7 @@ set_option relaxedAutoImplicit false
 
 noncomputable section
 
-namespace StarkLensBridge.NonZk
+namespace SNARKLensBridge.NonZk
 
 open Cb Prob Blocks
 
@@ -402,4 +402,4 @@ theorem foldErr_ix_zero_blinding (C : Fmt.M1.Code) {J : Type} [Fintype J]
   simpa [dropBlinding] using
     Cb.Bridge.foldErr_ix (dropBlinding C) X e' ha hk' hr' hG he hle hM' hJ' f rec hc
 
-end StarkLensBridge.NonZk
+end SNARKLensBridge.NonZk

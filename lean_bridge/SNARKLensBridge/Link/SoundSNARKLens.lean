@@ -1,21 +1,21 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Link/SoundStarkLens.lean:
-**Phase 3 Tier C1 Top-Level Composed Soundness Theorems for StarkLens.**
+SNARKLensBridge/Link/SoundSNARKLens.lean:
+**Phase 3 Tier C1 Top-Level Composed Soundness Theorems for SNARKLens.**
 
 Mechanically wires:
 1. Upstream FlashProve (`VerifierAndGoals.AtTheName.sound_of_verify_at` in `FlashProve/lean/`),
 2. Phase 2 2-stage `non_zk 1` anchor-only & tight `M`-request batch soundness
-   (`StarkLensBridge.NonZk.sound_of_verify_nonzk_anchor_at`,
-    `StarkLensBridge.Batch.soundManyProofs_tight_inScope_of_verify_at`,
-    `StarkLensBridge.Batch.batch_m_shared_chain_sound`),
+   (`SNARKLensBridge.NonZk.sound_of_verify_nonzk_anchor_at`,
+    `SNARKLensBridge.Batch.soundManyProofs_tight_inScope_of_verify_at`,
+    `SNARKLensBridge.Batch.batch_m_shared_chain_sound`),
 3. Phase 3 mechanical linkage modules:
-   - `Link.FieldIso`: full field isomorphism `StarkLens.GoldilocksE ≃ OnBytes.E` + Schwartz–Zippel transfer,
+   - `Link.FieldIso`: full field isomorphism `SNARKLens.GoldilocksE ≃ OnBytes.E` + Schwartz–Zippel transfer,
    - `Link.TranscriptBinding`: exact BLAKE2b `Domain::STATEMENT` disjointness, `SLTAP`/`SLSTEER`
      byte-frame injectivity, and commit-before-challenge via upstream `PV.MFull.apartI` & `BcsAtA`/`BcsAtAnchor`,
    - `Link.LimbRanges`: upstream 2-limb (`≤ 2047`) & 5-limb (`≤ 547,599,908,735`) range laws →
-     `StarkLens.Tap` / `StarkLens.Steer` / `StarkLens.LimbInt8` no-wrap preconditions,
+     `SNARKLens.Tap` / `SNARKLens.Steer` / `SNARKLens.LimbInt8` no-wrap preconditions,
    - `Link.GGroupWire`: 4-layer group `G_g` wiring (`MI_TAP` + `MI_STEER` shared-`z_t` over `OnBytes.E`)
      + CAST benign zero-intervention identity (`steeredModel_benign_cast_eq_unsteered`)
      + bit-exact `LimbInt8` serving parity (`productLimbInt8_eq_upstream_product`).
@@ -29,33 +29,33 @@ Key exports:
   `tap_cheating_fraction_le_miTapSlotError`,
   `steer_cheating_fraction_le_miSteerSlotError`,
   `closedLoop_cheating_fraction_le_miSharedZtSlotError`.
-- **Headline Theorem 1 (`sound_of_verify_starklens_at`)**:
+- **Headline Theorem 1 (`sound_of_verify_snarklens_at`)**:
   End-to-end Tier C1 composed soundness theorem combining Phase 2's 2-stage `non_zk 1` anchor-only
   & tight `M`-request shared-chain binding with `Link.{FieldIso, TranscriptBinding, LimbRanges, GGroupWire}`
-  and `StarkLens.{Tap, Steer, LimbInt8}` at aggregate error
+  and `SNARKLens.{Tap, Steer, LimbInt8}` at aggregate error
   `starkLensAnchorTotalError r εs εId tC tP M K_tap K_steer lt lJ R`.
-- **Headline Theorem 2 (`sound_of_verify_starklens_upstream_at`)**:
+- **Headline Theorem 2 (`sound_of_verify_snarklens_upstream_at`)**:
   Direct mechanical composition with upstream `VerifierAndGoals.AtTheName.sound_of_verify_at`
   (zero extra compiler hypotheses — only `(Z, pp, scope, read, exact)`!) and Phase 2's tight
   `soundManyProofs_tight_inScope_of_verify_at` (`qVerInScope = 1,623,938,924 ≈ 2^{30.60}`)
   at aggregate error `starkLensUpstreamTotalError t M K_tap K_steer lt lJ R`.
 
 Scope & Honesty Note:
-- `sound_of_verify_starklens_at` inherits the exact parametricity of Phase 2's
+- `sound_of_verify_snarklens_at` inherits the exact parametricity of Phase 2's
   `sound_of_verify_nonzk_anchor_at` & `batch_m_shared_chain_sound` over `r : AnchorOnlyCompilerInput`
   (with concrete `non_zk 1` `Description` instantiation deferred to future work; joint non-vacuity
-  of ALL hypotheses is explicitly witnessed in `StarkLensBridge/AxiomAudit.lean`).
-- `sound_of_verify_starklens_upstream_at` has **ZERO** abstract compiler-input parameters: it directly
+  of ALL hypotheses is explicitly witnessed in `SNARKLensBridge/AxiomAudit.lean`).
+- `sound_of_verify_snarklens_upstream_at` has **ZERO** abstract compiler-input parameters: it directly
   discharges upstream `VerifierAndGoals.AtTheName.sound_of_verify_at` on the real FlashProve verifier
   `theDescription` at `Z`!
 - Zero `sorry`, zero custom axioms, zero `native_decide`/`bv_decide`, zero vacuous injectivity assumptions.
 -/
 import Johnson.Goal.Skeleton.SoundOfVerifyAt
-import StarkLensBridge.Batch.BatchMSound
-import StarkLensBridge.Link.FieldIso
-import StarkLensBridge.Link.TranscriptBinding
-import StarkLensBridge.Link.LimbRanges
-import StarkLensBridge.Link.GGroupWire
+import SNARKLensBridge.Batch.BatchMSound
+import SNARKLensBridge.Link.FieldIso
+import SNARKLensBridge.Link.TranscriptBinding
+import SNARKLensBridge.Link.LimbRanges
+import SNARKLensBridge.Link.GGroupWire
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
@@ -63,22 +63,22 @@ set_option maxRecDepth 100000
 
 noncomputable section
 
-namespace StarkLensBridge.Link
+namespace SNARKLensBridge.Link
 
 open scoped ENNReal
 open VerifierAndGoals VerifierAndGoals.AtTheName
 open VerifiableInference VerifiableInference.OnPublicFiles
 open _root_.Compile TypedOracleCompiler.Iop TypedOracleCompiler.Compile.Batch TypedOracleCompiler.Compile.Batch.Cms Rom
 open _root_.Iop hiding BatchProtocol GrW WireRB RoundsQueryLayout ProtocolQueryLayout QueryLayout
-open StarkLensBridge.NonZk StarkLensBridge.Batch
+open SNARKLensBridge.NonZk SNARKLensBridge.Batch
 
 /-! ## 1. Explicit `ℝ≥0∞` Soundness-Error Accounting over `OnBytes.E` -/
 
 /-- Cardinality of the canonical cubic Goldilocks extension `OnBytes.E` (`p^3 > 2^{191}`). -/
-def goldilocksExtSize : ℕ := StarkLens.GOLDILOCKS_P ^ 3
+def goldilocksExtSize : ℕ := SNARKLens.GOLDILOCKS_P ^ 3
 
 theorem goldilocksExtSize_pos : 0 < goldilocksExtSize := by
-  unfold goldilocksExtSize StarkLens.GOLDILOCKS_P
+  unfold goldilocksExtSize SNARKLens.GOLDILOCKS_P
   decide
 
 theorem goldilocksExtSize_ne_zero_ennreal : (goldilocksExtSize : ℝ≥0∞) ≠ 0 := by
@@ -105,12 +105,12 @@ def miSharedZtSlotError (lt lJ R : ℕ) : ℝ≥0∞ :=
 def miAggregateError (K_tap K_steer lt lJ R : ℕ) : ℝ≥0∞ :=
   (K_tap : ℝ≥0∞) * miTapSlotError lt R + (K_steer : ℝ≥0∞) * miSteerSlotError lt lJ
 
-/-- Exact agreement between `miAggregateError` and `StarkLens.steerUnionBoundErrorNum / p^3`. -/
+/-- Exact agreement between `miAggregateError` and `SNARKLens.steerUnionBoundErrorNum / p^3`. -/
 theorem miAggregateError_eq_unionNum (K_tap K_steer lt lJ R : ℕ) :
     miAggregateError K_tap K_steer lt lJ R =
-      (StarkLens.steerUnionBoundErrorNum K_tap K_steer lt lJ R : ℝ≥0∞) /
+      (SNARKLens.steerUnionBoundErrorNum K_tap K_steer lt lJ R : ℝ≥0∞) /
         (goldilocksExtSize : ℝ≥0∞) := by
-  unfold miAggregateError miTapSlotError miSteerSlotError StarkLens.steerUnionBoundErrorNum
+  unfold miAggregateError miTapSlotError miSteerSlotError SNARKLens.steerUnionBoundErrorNum
   simp only [div_eq_mul_inv, ← mul_assoc, ← add_mul]
   push_cast
   rfl
@@ -161,7 +161,7 @@ theorem miAggregateError_llama3_8b_lt :
     miAggregateError 4 4 8 12 130 < ((2 ^ 181 : ℕ) : ℝ≥0∞)⁻¹ := by
   rw [miAggregateError_eq_unionNum]
   apply div_goldilocksExtSize_lt_inv_pow2
-  unfold StarkLens.steerUnionBoundErrorNum goldilocksExtSize StarkLens.GOLDILOCKS_P
+  unfold SNARKLens.steerUnionBoundErrorNum goldilocksExtSize SNARKLens.GOLDILOCKS_P
   decide
 
 /-- **Concrete Security Certificate (70B-class full 256-slot saturation, `K_tap = 256, K_steer = 256, lt = 12, lJ = 15, R = 1024`):**
@@ -171,10 +171,10 @@ theorem miAggregateError_70b_256_lt :
     miAggregateError 256 256 12 15 1024 < ((2 ^ 173 : ℕ) : ℝ≥0∞)⁻¹ := by
   rw [miAggregateError_eq_unionNum]
   apply div_goldilocksExtSize_lt_inv_pow2
-  unfold StarkLens.steerUnionBoundErrorNum goldilocksExtSize StarkLens.GOLDILOCKS_P
+  unfold SNARKLens.steerUnionBoundErrorNum goldilocksExtSize SNARKLens.GOLDILOCKS_P
   decide
 
-/-- **Total Aggregate Soundness Error (2-Stage `non_zk 1` Anchor-Only StarkLens):**
+/-- **Total Aggregate Soundness Error (2-Stage `non_zk 1` Anchor-Only SNARKLens):**
 Base 2-stage FlashProve ROM error (with tight `M`-proof query bound `qVerAnchor r`, trace factor `3`,
 and ZERO factor-`M` penalty) PLUS the union bound over `K_tap` & `K_steer` slots over `OnBytes.E`. -/
 def starkLensAnchorTotalError (r : AnchorOnlyCompilerInput)
@@ -183,7 +183,7 @@ def starkLensAnchorTotalError (r : AnchorOnlyCompilerInput)
   anchorOnlySoundnessError r εs εId ((tC + tP) + M * qVerAnchor r) +
     miAggregateError K_tap K_steer lt lJ R
 
-/-- **Total Aggregate Soundness Error (Upstream FlashProve `verify` + StarkLens):**
+/-- **Total Aggregate Soundness Error (Upstream FlashProve `verify` + SNARKLens):**
 Upstream FlashProve `soundnessErrorInQueries` (at Phase 2's tight `qVerInScope = 1,623,938,924 ≈ 2^{30.60}`
 with ZERO factor-`M` penalty) PLUS the union bound over `K_tap` & `K_steer` slots over `OnBytes.E`. -/
 def starkLensUpstreamTotalError (t M K_tap K_steer lt lJ R : ℕ) : ℝ≥0∞ :=
@@ -221,15 +221,15 @@ challenges `(γ, z_t)` passing the `MI_TAP` claim is `≤ miTapSlotError lt R`. 
 theorem tap_cheating_fraction_le_miTapSlotError
     (lt siteDim R maxAbsV maxAbsWire : ℕ)
     (V wire C_pub : ℕ → ℕ → ℤ)
-    (hcap : StarkLens.tapBMax siteDim maxAbsV maxAbsWire ≤ StarkLens.MI_TAP_MAX_BMAX)
+    (hcap : SNARKLens.tapBMax siteDim maxAbsV maxAbsWire ≤ SNARKLens.MI_TAP_MAX_BMAX)
     (hV : ∀ m : Fin R, ∀ j, j < siteDim → -(maxAbsV : ℤ) ≤ V m.val j ∧ V m.val j ≤ (maxAbsV : ℤ))
     (hw : ∀ t : Fin (2 ^ lt), ∀ j, j < siteDim →
       -(maxAbsWire : ℤ) ≤ wire t.val j ∧ wire t.val j ≤ (maxAbsWire : ℤ))
     (hpub : ∀ (t : Fin (2 ^ lt)) (m : Fin R),
-      -(StarkLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
-      C_pub t.val m.val ≤ (StarkLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ))
+      -(SNARKLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
+      C_pub t.val m.val ≤ (SNARKLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ))
     (hforge : ∃ (tStar : Fin (2 ^ lt)) (mStar : Fin R),
-      C_pub tStar.val mStar.val ≠ StarkLens.tapCoordTrueDense siteDim V wire tStar.val mStar.val) :
+      C_pub tStar.val mStar.val ≠ SNARKLens.tapCoordTrueDense siteDim V wire tStar.val mStar.val) :
     (countOnBytesPairGammaFirst lt (fun γ zt =>
         onBytesTapDenseLhs lt siteDim R V wire γ zt = onBytesTapRhs lt R C_pub γ zt) : ℝ≥0∞) /
       ((goldilocksExtSize ^ (lt + 1) : ℕ) : ℝ≥0∞) ≤
@@ -245,16 +245,16 @@ theorem steer_cheating_fraction_le_miSteerSlotError
     (lt lJ d : ℕ) (hd : d ≤ 2 ^ lJ) (hpos : 1 ≤ lt + lJ)
     (Delta_prov Delta_true : ℕ → ℕ → ℤ)
     (hprov : ∀ (t : Fin (2 ^ lt)) (j : Fin d),
-      -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_prov t.val j.val ∧
-      Delta_prov t.val j.val ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ))
+      -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_prov t.val j.val ∧
+      Delta_prov t.val j.val ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ))
     (htrue : ∀ (t : Fin (2 ^ lt)) (j : Fin d),
-      -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_true t.val j.val ∧
-      Delta_true t.val j.val ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ))
+      -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_true t.val j.val ∧
+      Delta_true t.val j.val ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ))
     (hforge : ∃ (tStar : Fin (2 ^ lt)) (jStar : Fin d),
       Delta_prov tStar.val jStar.val ≠ Delta_true tStar.val jStar.val) :
     (countOnBytesTuplePred (lt + lJ) (fun z : Fin (lt + lJ) → OnBytes.E =>
-        let zt := StarkLens.vecSplitRight (a := lJ) (b := lt) z
-        let ew := onBytesSteerEw lJ (StarkLens.vecSplitLeft (a := lJ) (b := lt) z)
+        let zt := SNARKLens.vecSplitRight (a := lJ) (b := lt) z
+        let ew := onBytesSteerEw lJ (SNARKLens.vecSplitLeft (a := lJ) (b := lt) z)
         onBytesSteerDenseEval2D lt d Delta_prov zt ew =
         onBytesSteerDenseEval2D lt d Delta_true zt ew) : ℝ≥0∞) /
       ((goldilocksExtSize ^ (lt + lJ) : ℕ) : ℝ≥0∞) ≤
@@ -270,41 +270,41 @@ canonical `OnBytes.E` triples `(γ, z_t, z_j)` passing BOTH `gGroupTapClaimOnByt
 `gGroupSteerLineOnBytesE` is `≤ miSharedZtSlotError cfg.lt cfg.lJ R`! -/
 theorem closedLoop_cheating_fraction_le_miSharedZtSlotError
     (cfg : GGroupConfig) (siteDim R maxAbsWire maxAbsW maxAbsU shift : ℕ)
-    (basis : StarkLens.TapBasisInt R siteDim)
+    (basis : SNARKLens.TapBasisInt R siteDim)
     (srcRow : Fin R)
-    (mode : StarkLens.SteerGateMode) (activeFn : ℕ → Bool)
+    (mode : SNARKLens.SteerGateMode) (activeFn : ℕ → Bool)
     (alpha threshold : ℤ)
     (wire C_pub : ℕ → ℕ → ℤ)
     (u : ℕ → ℤ)
     (xSteered xOld q : ℕ → ℕ → ℤ)
-    (hcap_tap : StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ StarkLens.MI_TAP_MAX_BMAX)
+    (hcap_tap : SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ SNARKLens.MI_TAP_MAX_BMAX)
     (hbasis : basis.validBasis)
     (hw_wire : ∀ t : Fin (2 ^ cfg.lt), ∀ j, j < siteDim →
       -(maxAbsWire : ℤ) ≤ wire t.val j ∧ wire t.val j ≤ (maxAbsWire : ℤ))
     (hpub_tap : ∀ (t : Fin (2 ^ cfg.lt)) (m : Fin R),
-      -(StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
-      C_pub t.val m.val ≤ (StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ))
+      -(SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
+      C_pub t.val m.val ≤ (SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ))
     (halpha : -(maxAbsW : ℤ) ≤ alpha ∧ alpha ≤ (maxAbsW : ℤ))
     (hu : ∀ j : Fin cfg.d, -(maxAbsU : ℤ) ≤ u j.val ∧ u j.val ≤ (maxAbsU : ℤ))
-    (hcap_steer : maxAbsW * maxAbsU ≤ StarkLens.MI_STEER_MAX_DELTA)
+    (hcap_steer : maxAbsW * maxAbsU ≤ SNARKLens.MI_STEER_MAX_DELTA)
     (hxS : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xSteered t.val j.val ∧
-      xSteered t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xSteered t.val j.val ∧
+      xSteered t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ))
     (hxO : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xOld t.val j.val ∧
-      xOld t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xOld t.val j.val ∧
+      xOld t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ))
     (hq : ∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-      -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ q t.val j.val ∧
-      q t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ))
+      -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ q t.val j.val ∧
+      q t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ))
     (hattack :
       let C_true_row : ℕ → ℤ := fun t => basis.coordTrue wire t srcRow
       let w_true : ℕ → ℤ := fun t =>
-        StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
+        SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
       ∃ (tStar : Fin (2 ^ cfg.lt)) (jStar : Fin cfg.d),
         xSteered tStar.val jStar.val - xOld tStar.val jStar.val - q tStar.val jStar.val ≠
-          StarkLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) :
+          SNARKLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) :
     let w_pub : ℕ → ℤ := fun t =>
-      StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
+      SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
         (fun t' => C_pub t' srcRow.val) t
     (countOnBytesSharedZtPred cfg.lt cfg.lJ (fun γ zt zj =>
         gGroupTapClaimOnBytesE cfg.lt basis wire C_pub γ zt ∧
@@ -320,15 +320,15 @@ theorem closedLoop_cheating_fraction_le_miSharedZtSlotError
     hcap_tap hbasis hw_wire hpub_tap halpha hu hcap_steer hxS hxO hq hattack).1
   exact cheating_fraction_le_of_count_le hcnt
 
-/-! ## 3. Complete StarkLens MI Guarantees Bundle (`StarkLensMiGuarantees`) -/
+/-! ## 3. Complete SNARKLens MI Guarantees Bundle (`SNARKLensMiGuarantees`) -/
 
-/-- Complete StarkLens MI soundness & serving-parity bundle over `OnBytes.E`:
-1. **Exact 16-byte BLAKE2b `HashLabel` & flat-frame separation**: all 5 StarkLens
+/-- Complete SNARKLens MI soundness & serving-parity bundle over `OnBytes.E`:
+1. **Exact 16-byte BLAKE2b `HashLabel` & flat-frame separation**: all 5 SNARKLens
    `Domain::STATEMENT` labels `(168, t.idx)` and their 16-byte LE wire encodings `toBytes16` are
    pairwise disjoint, disjoint from every non-`statement` domain, every leaf hash, every upstream
    statement index `< 2^46`, and all 5 other fork statement indices (`"FPNZSEED"`, `MI_JSPACE_*`,
    legacy `0x4d490001`); flat header+MI byte concatenation `requestHeaderBytesWithMi` and
-   `spIStarkLens` (`apartI_starklens`) are strictly injective.
+   `spISNARKLens` (`apartI_snarklens`) are strictly injective.
 2. **All 3 `OnBytes.E` Schwartz–Zippel soundness bounds directly included**:
    - `tapSoundOnBytesE`: `MI_TAP` dense cheating fraction `≤ miTapSlotError lt R`,
    - `steerSoundOnBytesE`: `MI_STEER` residual delta cheating fraction `≤ miSteerSlotError lt lJ`,
@@ -338,23 +338,23 @@ theorem closedLoop_cheating_fraction_le_miSharedZtSlotError
    - `closedLoopBenignCastIdentity`: `closedLoopSteeredModel = IntegerTransformer.model` bit-for-bit,
    - `limbInt8Parity2x2`: `productLimbInt8 = IntegerTransformer.product` bit-for-bit,
    - `limbInt8Parity4x2`: `downSumLimbInt8 = IntegerTransformer.downSum` bit-for-bit! -/
-structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
-  /-- Pairwise 16-byte `HashLabel` disjointness for all 5 StarkLens `Domain::STATEMENT` tags. -/
-  labelDisjoint : Function.Injective StarkLensStmtTag.label
+structure SNARKLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
+  /-- Pairwise 16-byte `HashLabel` disjointness for all 5 SNARKLens `Domain::STATEMENT` tags. -/
+  labelDisjoint : Function.Injective SNARKLensStmtTag.label
   /-- Pairwise 16-byte LE wire-encoding disjointness (`HashLabel.toBytes16`). -/
-  toBytes16Disjoint : Function.Injective (fun t : StarkLensStmtTag => t.label.toBytes16)
-  /-- StarkLens 16-byte labels never collide with non-statement FlashProve domains. -/
-  domainSep : ∀ (t : StarkLensStmtTag) (d : HashDomain) (tree idx : ℕ),
+  toBytes16Disjoint : Function.Injective (fun t : SNARKLensStmtTag => t.label.toBytes16)
+  /-- SNARKLens 16-byte labels never collide with non-statement FlashProve domains. -/
+  domainSep : ∀ (t : SNARKLensStmtTag) (d : HashDomain) (tree idx : ℕ),
     d ≠ .statement → tree < 2 ^ 48 → t.label ≠ nonLeafLabel d tree idx
-  /-- StarkLens 16-byte labels never collide with any FlashProve leaf label (any salt). -/
-  leafSep : ∀ (t : StarkLensStmtTag) (d : HashDomain) (tree symbols saltBytes idx : ℕ),
+  /-- SNARKLens 16-byte labels never collide with any FlashProve leaf label (any salt). -/
+  leafSep : ∀ (t : SNARKLensStmtTag) (d : HashDomain) (tree symbols saltBytes idx : ℕ),
     d.isLeaf = true → tree < 2 ^ 16 → symbols < 2 ^ 24 → saltBytes / 8 < 2 ^ 8 →
     t.label ≠ leafLabel d tree symbols saltBytes idx
-  /-- StarkLens 16-byte labels never collide with upstream statement indices `< 2^46`. -/
-  upstreamStmtSep : ∀ (t : StarkLensStmtTag) (tree idx : ℕ),
+  /-- SNARKLens 16-byte labels never collide with upstream statement indices `< 2^46`. -/
+  upstreamStmtSep : ∀ (t : SNARKLensStmtTag) (tree idx : ℕ),
     idx < 2 ^ 46 → t.label ≠ nonLeafLabel .statement tree idx
-  /-- StarkLens 16-byte labels never collide with `"FPNZSEED"`, `MI_JSPACE_*`, or `0x4d490001`. -/
-  forkStmtSep : ∀ (t : StarkLensStmtTag) (o : ForkOtherStmtIdx) (tree : ℕ),
+  /-- SNARKLens 16-byte labels never collide with `"FPNZSEED"`, `MI_JSPACE_*`, or `0x4d490001`. -/
+  forkStmtSep : ∀ (t : SNARKLensStmtTag) (o : ForkOtherStmtIdx) (tree : ℕ),
     t.label ≠ nonLeafLabel .statement tree o.idx
   /-- Flat header+MI byte concatenation injectivity (`chain_frame.cuh:244-262`). -/
   flatHeaderMiInjective : ∀ (hdr₁ hdr₂ : List UInt8)
@@ -364,25 +364,25 @@ structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
     s1.length < 2 ^ 32 → s2.length < 2 ^ 32 →
     requestHeaderBytesWithMi hdr₁ t1 s1 = requestHeaderBytesWithMi hdr₂ t2 s2 →
     hdr₁ = hdr₂ ∧ t1 = t2 ∧ s1 = s2
-  /-- Extended `PV.MFull.apartI` injectivity for StarkLens requests (`apartI_starklens`). -/
-  apartIStarkLens : ∀ (it : OnBytes.Flat.ReqAt Inst.Model.ppref → ByteArray)
-    (x y : StarkLensRequestInstance),
+  /-- Extended `PV.MFull.apartI` injectivity for SNARKLens requests (`apartI_snarklens`). -/
+  apartISNARKLens : ∀ (it : OnBytes.Flat.ReqAt Inst.Model.ppref → ByteArray)
+    (x y : SNARKLensRequestInstance),
     PV.OkOwn.okOwnF x.1 = true → PV.OkOwn.okOwnF y.1 = true →
     x.2.1.length < 2 ^ 32 → y.2.1.length < 2 ^ 32 →
     x.2.2.length < 2 ^ 32 → y.2.2.length < 2 ^ 32 →
-    spIStarkLens it x = spIStarkLens it y → x = y
+    spISNARKLens it x = spISNARKLens it y → x = y
   /-- **Schwartz–Zippel Bound 1 (`MI_TAP` dense over `OnBytes.E`)** at `(lt, R)`. -/
   tapSoundOnBytesE :
     ∀ (siteDim maxAbsV maxAbsWire : ℕ) (V wire C_pub : ℕ → ℕ → ℤ),
-      StarkLens.tapBMax siteDim maxAbsV maxAbsWire ≤ StarkLens.MI_TAP_MAX_BMAX →
+      SNARKLens.tapBMax siteDim maxAbsV maxAbsWire ≤ SNARKLens.MI_TAP_MAX_BMAX →
       (∀ m : Fin R, ∀ j, j < siteDim → -(maxAbsV : ℤ) ≤ V m.val j ∧ V m.val j ≤ (maxAbsV : ℤ)) →
       (∀ t : Fin (2 ^ lt), ∀ j, j < siteDim →
         -(maxAbsWire : ℤ) ≤ wire t.val j ∧ wire t.val j ≤ (maxAbsWire : ℤ)) →
       (∀ (t : Fin (2 ^ lt)) (m : Fin R),
-        -(StarkLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
-        C_pub t.val m.val ≤ (StarkLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ)) →
+        -(SNARKLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
+        C_pub t.val m.val ≤ (SNARKLens.tapBMax siteDim maxAbsV maxAbsWire : ℤ)) →
       (∃ (tStar : Fin (2 ^ lt)) (mStar : Fin R),
-        C_pub tStar.val mStar.val ≠ StarkLens.tapCoordTrueDense siteDim V wire tStar.val mStar.val) →
+        C_pub tStar.val mStar.val ≠ SNARKLens.tapCoordTrueDense siteDim V wire tStar.val mStar.val) →
       (countOnBytesPairGammaFirst lt (fun γ zt =>
           onBytesTapDenseLhs lt siteDim R V wire γ zt = onBytesTapRhs lt R C_pub γ zt) : ℝ≥0∞) /
         ((goldilocksExtSize ^ (lt + 1) : ℕ) : ℝ≥0∞) ≤
@@ -392,16 +392,16 @@ structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
     ∀ (d : ℕ), d ≤ 2 ^ lJ → 1 ≤ lt + lJ →
       ∀ (Delta_prov Delta_true : ℕ → ℕ → ℤ),
         (∀ (t : Fin (2 ^ lt)) (j : Fin d),
-          -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_prov t.val j.val ∧
-          Delta_prov t.val j.val ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ)) →
+          -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_prov t.val j.val ∧
+          Delta_prov t.val j.val ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ)) →
         (∀ (t : Fin (2 ^ lt)) (j : Fin d),
-          -(StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_true t.val j.val ∧
-          Delta_true t.val j.val ≤ (StarkLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ)) →
+          -(SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ) ≤ Delta_true t.val j.val ∧
+          Delta_true t.val j.val ≤ (SNARKLens.MI_STEER_RESIDUAL_DIFF_BOUND : ℤ)) →
         (∃ (tStar : Fin (2 ^ lt)) (jStar : Fin d),
           Delta_prov tStar.val jStar.val ≠ Delta_true tStar.val jStar.val) →
         (countOnBytesTuplePred (lt + lJ) (fun z : Fin (lt + lJ) → OnBytes.E =>
-            let zt := StarkLens.vecSplitRight (a := lJ) (b := lt) z
-            let ew := onBytesSteerEw lJ (StarkLens.vecSplitLeft (a := lJ) (b := lt) z)
+            let zt := SNARKLens.vecSplitRight (a := lJ) (b := lt) z
+            let ew := onBytesSteerEw lJ (SNARKLens.vecSplitLeft (a := lJ) (b := lt) z)
             onBytesSteerDenseEval2D lt d Delta_prov zt ew =
             onBytesSteerDenseEval2D lt d Delta_true zt ew) : ℝ≥0∞) /
           ((goldilocksExtSize ^ (lt + lJ) : ℕ) : ℝ≥0∞) ≤
@@ -410,37 +410,37 @@ structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
   closedLoopSoundOnBytesE :
     ∀ (cfg : GGroupConfig), cfg.lt = lt → cfg.lJ = lJ →
       ∀ (siteDim maxAbsWire maxAbsW maxAbsU shift : ℕ)
-        (basis : StarkLens.TapBasisInt R siteDim) (srcRow : Fin R)
-        (mode : StarkLens.SteerGateMode) (activeFn : ℕ → Bool)
+        (basis : SNARKLens.TapBasisInt R siteDim) (srcRow : Fin R)
+        (mode : SNARKLens.SteerGateMode) (activeFn : ℕ → Bool)
         (alpha threshold : ℤ) (wire C_pub : ℕ → ℕ → ℤ)
         (u : ℕ → ℤ) (xSteered xOld q : ℕ → ℕ → ℤ),
-        StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ StarkLens.MI_TAP_MAX_BMAX →
+        SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire ≤ SNARKLens.MI_TAP_MAX_BMAX →
         basis.validBasis →
         (∀ t : Fin (2 ^ cfg.lt), ∀ j, j < siteDim →
           -(maxAbsWire : ℤ) ≤ wire t.val j ∧ wire t.val j ≤ (maxAbsWire : ℤ)) →
         (∀ (t : Fin (2 ^ cfg.lt)) (m : Fin R),
-          -(StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
-          C_pub t.val m.val ≤ (StarkLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ)) →
+          -(SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ) ≤ C_pub t.val m.val ∧
+          C_pub t.val m.val ≤ (SNARKLens.tapBMax siteDim basis.effMaxAbsV maxAbsWire : ℤ)) →
         (-(maxAbsW : ℤ) ≤ alpha ∧ alpha ≤ (maxAbsW : ℤ)) →
         (∀ j : Fin cfg.d, -(maxAbsU : ℤ) ≤ u j.val ∧ u j.val ≤ (maxAbsU : ℤ)) →
-        maxAbsW * maxAbsU ≤ StarkLens.MI_STEER_MAX_DELTA →
+        maxAbsW * maxAbsU ≤ SNARKLens.MI_STEER_MAX_DELTA →
         (∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-          -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xSteered t.val j.val ∧
-          xSteered t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ)) →
+          -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xSteered t.val j.val ∧
+          xSteered t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ)) →
         (∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-          -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xOld t.val j.val ∧
-          xOld t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ)) →
+          -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ xOld t.val j.val ∧
+          xOld t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ)) →
         (∀ (t : Fin (2 ^ cfg.lt)) (j : Fin cfg.d),
-          -(StarkLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ q t.val j.val ∧
-          q t.val j.val ≤ (StarkLens.MI_STEER_5LIMB_BOUND : ℤ)) →
+          -(SNARKLens.MI_STEER_5LIMB_BOUND : ℤ) ≤ q t.val j.val ∧
+          q t.val j.val ≤ (SNARKLens.MI_STEER_5LIMB_BOUND : ℤ)) →
         (let C_true_row : ℕ → ℤ := fun t => basis.coordTrue wire t srcRow
          let w_true : ℕ → ℤ := fun t =>
-           StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
+           SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW C_true_row t
          ∃ (tStar : Fin (2 ^ cfg.lt)) (jStar : Fin cfg.d),
            xSteered tStar.val jStar.val - xOld tStar.val jStar.val - q tStar.val jStar.val ≠
-             StarkLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) →
+             SNARKLens.steerSlotDelta (w_true tStar.val) (u jStar.val)) →
         let w_pub : ℕ → ℤ := fun t =>
-          StarkLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
+          SNARKLens.steerEvalGate mode (activeFn t) alpha threshold shift maxAbsW
             (fun t' => C_pub t' srcRow.val) t
         (countOnBytesSharedZtPred cfg.lt cfg.lJ (fun γ zt zj =>
             gGroupTapClaimOnBytesE cfg.lt basis wire C_pub γ zt ∧
@@ -454,9 +454,9 @@ structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
   /-- Per-slot `MI_TAP` + `MI_STEER` closed-loop error fits inside `miAggregateError`. -/
   closedLoopInAggregate : 1 ≤ K_tap → 1 ≤ K_steer →
     miSharedZtSlotError lt lJ R ≤ miAggregateError K_tap K_steer lt lJ R
-  /-- Exact equality between `miAggregateError` and `StarkLens.steerUnionBoundErrorNum / p^3`. -/
+  /-- Exact equality between `miAggregateError` and `SNARKLens.steerUnionBoundErrorNum / p^3`. -/
   aggregateEqUnion : miAggregateError K_tap K_steer lt lJ R =
-    (StarkLens.steerUnionBoundErrorNum K_tap K_steer lt lJ R : ℝ≥0∞) /
+    (SNARKLens.steerUnionBoundErrorNum K_tap K_steer lt lJ R : ℝ≥0∞) /
       (goldilocksExtSize : ℝ≥0∞)
   /-- **TRUE Closed-Loop Causal CAST Identity** on upstream `IntegerTransformer.model`. -/
   closedLoopBenignCastIdentity :
@@ -470,36 +470,36 @@ structure StarkLensMiGuarantees (K_tap K_steer lt lJ R : ℕ) : Prop where
   /-- Bit-exact 2×2 `LimbInt8` serving parity (`productLimbInt8 = IntegerTransformer.product`). -/
   limbInt8Parity2x2 :
     ∀ (x : IntegerTransformer.IntegerVector) (W : IntegerTransformer.Matrix) (outputs : ℕ),
-      x.size ≤ StarkLens.MAX_EXACT_K →
-      (∀ k, k < x.size → StarkLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ StarkLens.TWO_LIMB_MAX) →
+      x.size ≤ SNARKLens.MAX_EXACT_K →
+      (∀ k, k < x.size → SNARKLens.TWO_LIMB_MIN ≤ x.entry k ∧ x.entry k ≤ SNARKLens.TWO_LIMB_MAX) →
       (∀ k j, k < x.size → j < outputs →
-        StarkLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ StarkLens.TWO_LIMB_MAX) →
+        SNARKLens.TWO_LIMB_MIN ≤ (W.entry k).entry j ∧ (W.entry k).entry j ≤ SNARKLens.TWO_LIMB_MAX) →
       productLimbInt8 x W outputs = IntegerTransformer.product x W outputs
   /-- Bit-exact 4×2 `LimbInt8` serving parity (`downSumLimbInt8 = IntegerTransformer.downSum`). -/
   limbInt8Parity4x2 :
     ∀ (units : IntegerTransformer.HiddenUnits) (down : IntegerTransformer.Matrix) (k : ℕ),
-      units.up.size ≤ StarkLens.MAX_EXACT_K →
+      units.up.size ≤ SNARKLens.MAX_EXACT_K →
       (∀ j, j < units.up.size →
-        StarkLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
-        units.activation.entry j * units.up.entry j ≤ StarkLens.FOUR_LIMB_MAX) →
+        SNARKLens.FOUR_LIMB_MIN ≤ units.activation.entry j * units.up.entry j ∧
+        units.activation.entry j * units.up.entry j ≤ SNARKLens.FOUR_LIMB_MAX) →
       (∀ j, j < units.up.size →
         -(4095 : ℤ) ≤ (down.entry j).entry k ∧ (down.entry j).entry k ≤ 4095) →
       downSumLimbInt8 units down k = IntegerTransformer.downSum units down k
 
-/-- Discharge `StarkLensMiGuarantees` mechanically from `FieldIso`, `TranscriptBinding`,
-`LimbRanges`, `GGroupWire`, and `SoundStarkLens` with ZERO extra hypotheses! -/
+/-- Discharge `SNARKLensMiGuarantees` mechanically from `FieldIso`, `TranscriptBinding`,
+`LimbRanges`, `GGroupWire`, and `SoundSNARKLens` with ZERO extra hypotheses! -/
 theorem starkLensMiGuarantees_holds (K_tap K_steer lt lJ R : ℕ) :
-    StarkLensMiGuarantees K_tap K_steer lt lJ R where
-  labelDisjoint := StarkLensStmtTag.label_injective
-  toBytes16Disjoint := StarkLensStmtTag.toBytes16_injective
+    SNARKLensMiGuarantees K_tap K_steer lt lJ R where
+  labelDisjoint := SNARKLensStmtTag.label_injective
+  toBytes16Disjoint := SNARKLensStmtTag.toBytes16_injective
   domainSep := fun t _ _ idx hd ht => starkLens_label_ne_other_domain t hd ht idx
   leafSep := fun t _ _ _ _ idx hL ht hs hsb => starkLens_label_ne_any_leaf t hL ht hs hsb idx
   upstreamStmtSep := fun t _ _ h => starkLens_label_ne_upstream_stmt t h
   forkStmtSep := fun t o tree => starkLens_label_ne_fork_stmt t o tree
   flatHeaderMiInjective := fun _ _ _ _ _ _ hlen ht1 ht2 hs1 hs2 h =>
     requestHeaderBytesWithMi_injective hlen ht1 ht2 hs1 hs2 h
-  apartIStarkLens := fun it x y hx hy hxt hyt hxs hys e =>
-    apartI_starklens it x y hx hy hxt hyt hxs hys e
+  apartISNARKLens := fun it x y hx hy hxt hyt hxs hys e =>
+    apartI_snarklens it x y hx hy hxt hyt hxs hys e
   tapSoundOnBytesE := fun siteDim maxAbsV maxAbsWire V wire C_pub hcap hV hw hpub hforge =>
     tap_cheating_fraction_le_miTapSlotError lt siteDim R maxAbsV maxAbsWire V wire C_pub
       hcap hV hw hpub hforge
@@ -523,15 +523,15 @@ theorem starkLensMiGuarantees_holds (K_tap K_steer lt lJ R : ℕ) :
   limbInt8Parity4x2 := fun units down k hK hx hw =>
     downSumLimbInt8_eq_upstream_downSum units down k hK hx hw
 
-/-! ## 4. Coupled Joint-Experiment Soundness (`StarkLensJointVerifierContract` — Phase 5 Interface) -/
+/-! ## 4. Coupled Joint-Experiment Soundness (`SNARKLensJointVerifierContract` — Phase 5 Interface) -/
 
-/-- **Explicit Phase 5 Verifier Refinement Interface (`StarkLensJointVerifierContract`):**
+/-- **Explicit Phase 5 Verifier Refinement Interface (`SNARKLensJointVerifierContract`):**
 Couples a 2-stage anchor-only FlashProve compiler input `r` and shared transformer `Settings s`
 with ONE single joint probability space (`exp : PMF Ω`) over which:
 1. `(lt, lJ, K_tap, K_steer)` are **parameter-locked** to `s` (`2^lt = s.positions`,
    `s.width ≤ 2^lJ`, `K_tap ≤ 256`, `K_steer ≤ 256`),
 2. Commit-before-challenge holds via `BcsAtAnchor` on `r` (mechanically discharged by
-   `commit_before_challenge_bcsAtAnchor` inside `sound_of_verify_starklens_coupled`!),
+   `commit_before_challenge_bcsAtAnchor` inside `sound_of_verify_snarklens_coupled`!),
 3. `badBase : Set Ω` (base FlashProve 2-stage soundness failure), `badTapSlot k : Set Ω`
    (forged `MI_TAP` slot `k` passing on the extracted trace), and `badSteerSlot k : Set Ω`
    (forged `MI_STEER` slot `k` passing on the extracted trace) all live in the **SAME** joint
@@ -539,8 +539,8 @@ with ONE single joint probability space (`exp : PMF Ω`) over which:
 
 *Phase 5 Refinement Target*: Discharging this contract from the Aeneas-extracted Rust/C++ extended
 verifier (`cp_verify.cpp` / `fp-verify-rs`) binds the concrete verifier's transcript execution
-directly into `sound_of_verify_starklens_coupled` below. -/
-structure StarkLensJointVerifierContract
+directly into `sound_of_verify_snarklens_coupled` below. -/
+structure SNARKLensJointVerifierContract
     (r : AnchorOnlyCompilerInput)
     (εs : ℝ≥0∞) (εId : ℕ → ℝ≥0∞)
     (tC tP M K_tap K_steer lt lJ R : ℕ)
@@ -549,8 +549,8 @@ structure StarkLensJointVerifierContract
   settings : IntegerTransformer.Settings
   hPositions : 2 ^ lt = settings.positions
   hWidth : settings.width ≤ 2 ^ lJ
-  hTapSlots : K_tap ≤ StarkLens.MI_TAP_MAX_SLOTS
-  hSteerSlots : K_steer ≤ StarkLens.MI_STEER_MAX_SLOTS
+  hTapSlots : K_tap ≤ SNARKLens.MI_TAP_MAX_SLOTS
+  hSteerSlots : K_steer ≤ SNARKLens.MI_STEER_MAX_SLOTS
   /-- Active commit-before-challenge hypothesis (`BcsAtAnchor`) on `r`'s 2-stage anchor compiler. -/
   hBcsAnchor : BcsAtAnchor r.queryLayout r.seedQueries r.answerCode r.fixedSample Rt εs
   /-- Joint experiment sample space and distribution (`PMF Ω`). -/
@@ -573,10 +573,10 @@ structure StarkLensJointVerifierContract
 /-- The **joint cheating event** in ONE single experiment `c.exp`: EITHER the base FlashProve
 proof fails (`badBase`), OR ANY of the `K_tap` tap slots cheats, OR ANY of the `K_steer` steer
 slots cheats! -/
-def StarkLensJointVerifierContract.jointBadEvent
+def SNARKLensJointVerifierContract.jointBadEvent
     {r : AnchorOnlyCompilerInput} {εs : ℝ≥0∞} {εId : ℕ → ℝ≥0∞}
     {tC tP M K_tap K_steer lt lJ R : ℕ} {Rt : r.Index → r.Instance → Prop}
-    (c : StarkLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R Rt) : Set c.Ω :=
+    (c : SNARKLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R Rt) : Set c.Ω :=
   c.badBase ∪ (⋃ k : Fin K_tap, c.badTapSlot k) ∪ (⋃ k : Fin K_steer, c.badSteerSlot k)
 
 /-- **Genuine Probabilistic Union Bound Over One Joint Experiment (`pr_jointBadEvent_le`):**
@@ -586,10 +586,10 @@ Uses `Prob.pr_union_le` and `Prob.pr_iUnion_le` (PMF measure subadditivity) to p
 theorem pr_jointBadEvent_le
     {r : AnchorOnlyCompilerInput} {εs : ℝ≥0∞} {εId : ℕ → ℝ≥0∞}
     {tC tP M K_tap K_steer lt lJ R : ℕ} {Rt : r.Index → r.Instance → Prop}
-    (c : StarkLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R Rt) :
+    (c : SNARKLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R Rt) :
     Prob.pr c.exp c.jointBadEvent ≤
       starkLensAnchorTotalError r εs εId tC tP M K_tap K_steer lt lJ R := by
-  unfold StarkLensJointVerifierContract.jointBadEvent starkLensAnchorTotalError miAggregateError
+  unfold SNARKLensJointVerifierContract.jointBadEvent starkLensAnchorTotalError miAggregateError
   have h1 : Prob.pr c.exp
         (c.badBase ∪ (⋃ k : Fin K_tap, c.badTapSlot k) ∪ (⋃ k : Fin K_steer, c.badSteerSlot k)) ≤
       Prob.pr c.exp (c.badBase ∪ (⋃ k : Fin K_tap, c.badTapSlot k)) +
@@ -631,11 +631,11 @@ theorem pr_jointBadEvent_le
           ((K_tap : ℝ≥0∞) * miTapSlotError lt R + (K_steer : ℝ≥0∞) * miSteerSlotError lt lJ) :=
         add_assoc _ _ _
 
-/-- **TIER C1 HEADLINE THEOREM 1 (`sound_of_verify_starklens_coupled`):**
-**Genuinely Coupled Joint-Experiment Soundness Theorem for StarkLens (`non_zk 1` 2-Stage
+/-- **TIER C1 HEADLINE THEOREM 1 (`sound_of_verify_snarklens_coupled`):**
+**Genuinely Coupled Joint-Experiment Soundness Theorem for SNARKLens (`non_zk 1` 2-Stage
 Anchor-Only + Tight `M`-Request Batch + Commit-Before-Challenge + `MI_TAP` + `MI_STEER` + `LimbInt8`).**
 
-Given a `StarkLensJointVerifierContract` coupling `r`, shared `Settings s`, `BcsAtAnchor`, and ONE
+Given a `SNARKLensJointVerifierContract` coupling `r`, shared `Settings s`, `BcsAtAnchor`, and ONE
 joint experiment `c.exp`:
 1. **Actual `PMF` Union Bound over `c.exp`**:
    `Prob.pr c.exp c.jointBadEvent ≤ starkLensAnchorTotalError r εs εId tC tP M K_tap K_steer lt lJ R`
@@ -645,10 +645,10 @@ joint experiment `c.exp`:
    and `¬ hasCollisionAt ∧ Rt i x` for every accepted online proof),
 3. **Base 2-Stage `VerifiableInference.Sound` + Tight `M`-Request `ZKCP.HasSessionAugmentedBinding`**
    (with `batchSizeFits M depthReq = true`, trace factor `3`, zero `entrySound`, zero factor-`M` penalty),
-4. **Complete `StarkLensMiGuarantees K_tap K_steer lt lJ R`** (all 3 `OnBytes.E` SZ theorems, exact
-   16-byte `HashLabel` & flat-header injectivity, `apartI_starklens`, TRUE closed-loop causal CAST
+4. **Complete `SNARKLensMiGuarantees K_tap K_steer lt lJ R`** (all 3 `OnBytes.E` SZ theorems, exact
+   16-byte `HashLabel` & flat-header injectivity, `apartI_snarklens`, TRUE closed-loop causal CAST
    identity, and 2×2 + 4×2 `LimbInt8` serving parity)! -/
-theorem sound_of_verify_starklens_coupled
+theorem sound_of_verify_snarklens_coupled
     (r : AnchorOnlyCompilerInput)
     (depthReq M : ℕ) (hDepth : r.queryLayout.depthReq = depthReq)
     (hMpos : 0 < M) (hMle : M ≤ r.protocol.maxBatchSize)
@@ -681,7 +681,7 @@ theorem sound_of_verify_starklens_coupled
     (hSound : ∀ i (x' : List Token × List Token) a x,
       r.buildInstance x' a = some x → (∃ w, Rno i x w) →
       (anchorOnlyArgumentSystem r).IsModelOutput i x'.1 x'.2)
-    (c : StarkLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R
+    (c : SNARKLensJointVerifierContract r εs εId tC tP M K_tap K_steer lt lJ R
       (fun i x => ∃ w, Rno i x w)) :
     -- (1) Genuine PMF union bound over ONE joint experiment c.exp
     Prob.pr c.exp c.jointBadEvent ≤
@@ -712,8 +712,8 @@ theorem sound_of_verify_starklens_coupled
       (anchorOnlyArgumentSystem r).uploadRelation
       (anchorOnlyArgumentSystem r).uploadArgument
       (fun tC' tP' N => anchorOnlySoundnessError r εs εId ((tC' + tP') + N * qVerAnchor r)) ∧
-    -- (4) Complete StarkLens MI guarantees (3 OnBytes.E SZ bounds, 16B labels, closed-loop CAST, LimbInt8)
-    StarkLensMiGuarantees K_tap K_steer lt lJ R := by
+    -- (4) Complete SNARKLens MI guarantees (3 OnBytes.E SZ bounds, 16B labels, closed-loop CAST, LimbInt8)
+    SNARKLensMiGuarantees K_tap K_steer lt lJ R := by
   have hBase := sound_of_verify_nonzk_anchor_at r Wn Rno wit εT εB εs εId ext x₀
     hS_T hS_B hSd hbT hbB hlT hlB hcT hco hW hCommit hSound
   have hBatch := batch_m_shared_chain_sound r depthReq M hDepth hMpos hMle Wn Rno wit
@@ -723,14 +723,14 @@ theorem sound_of_verify_starklens_coupled
   exact ⟨pr_jointBadEvent_le c, hBcsOut, hBase, hBatch.1, hBatch.2,
     starkLensMiGuarantees_holds K_tap K_steer lt lJ R⟩
 
-/-- **TIER C1 HEADLINE THEOREM 2 (`sound_of_verify_starklens_at`):**
-**Base 2-Stage `non_zk 1` + Complete `StarkLensMiGuarantees` Composition Package.**
+/-- **TIER C1 HEADLINE THEOREM 2 (`sound_of_verify_snarklens_at`):**
+**Base 2-Stage `non_zk 1` + Complete `SNARKLensMiGuarantees` Composition Package.**
 Packages Phase 2's 2-stage anchor-only soundness & tight `M`-request shared-chain binding
-alongside `StarkLensMiGuarantees K_tap K_steer lt lJ R` (carrying all 3 `OnBytes.E` SZ bounds,
-16-byte `HashLabel` & flat-header injectivity, `apartI_starklens`, closed-loop CAST, and 2×2+4×2
+alongside `SNARKLensMiGuarantees K_tap K_steer lt lJ R` (carrying all 3 `OnBytes.E` SZ bounds,
+16-byte `HashLabel` & flat-header injectivity, `apartI_snarklens`, closed-loop CAST, and 2×2+4×2
 `LimbInt8` parity). For the coupled joint-experiment `PMF` union bound + `BcsAtAnchor` discharge,
-see `sound_of_verify_starklens_coupled` above. -/
-theorem sound_of_verify_starklens_at
+see `sound_of_verify_snarklens_coupled` above. -/
+theorem sound_of_verify_snarklens_at
     (r : AnchorOnlyCompilerInput)
     (depthReq M : ℕ) (hDepth : r.queryLayout.depthReq = depthReq)
     (hMpos : 0 < M) (hMle : M ≤ r.protocol.maxBatchSize)
@@ -770,26 +770,26 @@ theorem sound_of_verify_starklens_at
       (anchorOnlyArgumentSystem r).uploadRelation
       (anchorOnlyArgumentSystem r).uploadArgument
       (fun tC tP N => anchorOnlySoundnessError r εs εId ((tC + tP) + N * qVerAnchor r)) ∧
-    StarkLensMiGuarantees K_tap K_steer lt lJ R := by
+    SNARKLensMiGuarantees K_tap K_steer lt lJ R := by
   have hBase := sound_of_verify_nonzk_anchor_at r Wn Rno wit εT εB εs εId ext x₀
     hS_T hS_B hSd hbT hbB hlT hlB hcT hco hW hCommit hSound
   have hBatch := batch_m_shared_chain_sound r depthReq M hDepth hMpos hMle Wn Rno wit
     εT εB εs εId ext x₀ hS_T hS_B hSd hbT hbB hlT hlB hcT hco hW hCommit hSound
   exact ⟨hBase, hBatch.1, hBatch.2, starkLensMiGuarantees_holds K_tap K_steer lt lJ R⟩
 
-/-- **TIER C1 UPSTREAM-BASE BRIDGE (`sound_of_verify_starklens_upstream_at`):**
-**Upstream FlashProve `sound_of_verify_at` + Tight Batch-`M` + `StarkLensMiGuarantees` Bridge
+/-- **TIER C1 UPSTREAM-BASE BRIDGE (`sound_of_verify_snarklens_upstream_at`):**
+**Upstream FlashProve `sound_of_verify_at` + Tight Batch-`M` + `SNARKLensMiGuarantees` Bridge
 (Pending Phase 5 Verifier Refinement).**
 
 *Explicit Scope & Honesty Note*:
 `VerifierAndGoals.theDescription` is the **unmodified upstream FlashProve verifier** (which checks
 base inference, NOT `MI_TAP`/`MI_STEER` extensions). This theorem pairs upstream FlashProve's
 zero-extra-hypothesis soundness (`sound_of_verify_at`) and Phase 2's tight `M`-proof soundness at
-`qVerInScope = 1,623,938,924 ≈ 2^{30.60}` with `StarkLensMiGuarantees K_tap K_steer lt lJ R`.
+`qVerInScope = 1,623,938,924 ≈ 2^{30.60}` with `SNARKLensMiGuarantees K_tap K_steer lt lJ R`.
 Coupling the extended C++/Rust verifier (`cp_verify.cpp` / `fp-verify-rs`) into a single joint
-experiment is formalized by `StarkLensJointVerifierContract` and `sound_of_verify_starklens_coupled`
+experiment is formalized by `SNARKLensJointVerifierContract` and `sound_of_verify_snarklens_coupled`
 above (Phase 5 Aeneas refinement target). -/
-theorem sound_of_verify_starklens_upstream_at
+theorem sound_of_verify_snarklens_upstream_at
     (Z : VerifierAndGoals.PublicFiles) (pp : Inst.Model.ScalesAndPolicy)
     (scope : InScope Z = true) (read : readFiles Z = .ok pp)
     (exact : pp.pol = Inst.Model.AcceptancePolicy.exact)
@@ -804,10 +804,10 @@ theorem sound_of_verify_starklens_upstream_at
       (systemOfRecord (atSecondHashFunction theDescription) Z (settingsOfRead pp)).uploadRelation
       (systemOfRecord (atSecondHashFunction theDescription) Z (settingsOfRead pp)).uploadArgument
       (fun tC tP M => VerifierAndGoals.soundnessErrorInQueries (tC + (tP + M * qVerInScope)) 1) ∧
-    StarkLensMiGuarantees K_tap K_steer lt lJ R :=
+    SNARKLensMiGuarantees K_tap K_steer lt lJ R :=
   ⟨VerifierAndGoals.AtTheName.sound_of_verify_at Z pp scope read exact,
    soundManyProofs_tight_inScope_of_verify_at Z pp scope read exact,
    sessionAugmented_tight_inScope_of_verify_at Z pp scope read exact,
    starkLensMiGuarantees_holds K_tap K_steer lt lJ R⟩
 
-end StarkLensBridge.Link
+end SNARKLensBridge.Link

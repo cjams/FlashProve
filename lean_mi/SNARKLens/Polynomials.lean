@@ -10,7 +10,7 @@ Zero external dependencies (pure Lean 4 core). Provides:
   satisfy `mle n f z = 0` out of `|F|^n` total points.
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-! ### Field & FiniteField Typeclasses -/
 
@@ -960,4 +960,4 @@ theorem multilinear_schwartz_zippel {F : Type} [FiniteField F] :
       simp only [Nat.add_sub_cancel]
       omega
 
-end StarkLens
+end SNARKLens

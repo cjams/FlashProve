@@ -1,7 +1,7 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/Batch/BatchMSound.lean:
+SNARKLensBridge/Batch/BatchMSound.lean:
 Tight `M`-request batch soundness (zero factor-`M` union-bound penalty) and parameterized
 batch-depth (`M ≤ 2^depthReq`, covering `M = 1, 8, 16, 64, 256`) shared-chain binding over a
 single `non_zk 1` anchor key.
@@ -38,7 +38,7 @@ Key theorems proved (zero `sorry`, zero custom axioms):
 -/
 import Johnson.Goal.Skeleton.SoundOfVerifyForms
 import Johnson.Desc.K14.Law.LedgerAtFreeHead
-import StarkLensBridge.Batch.VerifierQueryBound
+import SNARKLensBridge.Batch.VerifierQueryBound
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
@@ -46,13 +46,13 @@ set_option maxRecDepth 100000
 
 noncomputable section
 
-namespace StarkLensBridge.Batch
+namespace SNARKLensBridge.Batch
 
 open VerifiableInference VerifiableInference.OnPublicFiles VerifierAndGoals
 open VerifierAndGoals.AtTheName
 open TypedOracleCompiler.Iop TypedOracleCompiler.Compile.Batch TypedOracleCompiler.Compile.Batch.Cms
 open _root_.Iop hiding BatchProtocol GrW WireRB RoundsQueryLayout ProtocolQueryLayout QueryLayout
-open StarkLensBridge.NonZk
+open SNARKLensBridge.NonZk
 open scoped ENNReal
 
 /-! ## 1. Tight `M`-Proof Soundness on Upstream `verify` (Closes `GAPS.md` §70(c)!) -/
@@ -513,4 +513,4 @@ theorem k14_shared_chain_up_to_64
 
 end K14Link
 
-end StarkLensBridge.Batch
+end SNARKLensBridge.Batch

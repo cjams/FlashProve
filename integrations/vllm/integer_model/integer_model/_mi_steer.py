@@ -5,7 +5,7 @@
 
 Matches the locked FlashProve C++/CUDA `MI_TAP` and `MI_STEER` protocol specs
 byte-for-byte:
-  - `SLTP` (`.tapbasis`) binary parser & exact integer coordinate readout (`a`, `m`, `o`, `s`, `u`).
+  - `SLTP` (`.tap`) binary parser & exact integer coordinate readout (`a`, `m`, `o`, `s`, `u`).
   - `SLST` (`.steer`) 76-byte binary parser & serializer, BLAKE2b-256 `steer_digest`
     (`domain=168`, `index=0x534c53540001`).
   - Strict causality validation (`mi_steer_check_causal`).
@@ -140,7 +140,7 @@ def parse_tap_basis(
     model_dq: int | None = None,
     model_f: int | None = None,
 ) -> TapBasisSpec:
-    """Parse and strictly validate a canonical `SLTP` (`.tapbasis`) file or bytes."""
+    """Parse and strictly validate a canonical `SLTP` (`.tap`) file or bytes."""
     source_path: str | None = None
     if isinstance(source, (str, Path)):
         p = Path(source)

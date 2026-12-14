@@ -1202,7 +1202,7 @@ inline Digest mi_compute_tap_coords_digest(const std::vector<int64_t> &C) {
   return h.finish();
 }
 
-// Parses SLTP (.tapbasis):
+// Parses SLTP (.tap):
 //   "SLTP" (4B) | u32 ver==1 | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim |
 //   u32 rows R | u32 max_abs_v | u32 max_abs_wire | u8 row_kinds[R] | f32 row_scales[R] |
 //   payload (i32[R * site_dim] if DENSE, u32[R] strictly increasing if SPARSE).
@@ -1391,7 +1391,7 @@ inline bool mi_tap_basis_write(const std::string &path, const MITapBasis &b, std
   return true;
 }
 
-// Serializes SLTC (<req>.tap):
+// Serializes SLTC (<req>.tapout):
 //   "SLTC" (4B) | u32 ver==1 | u32 n_slots
 //   Per slot s = 0..n_slots-1 (76B header):
 //     u32 active | u32 layer | u32 site_id | u32 repr_kind | u32 site_dim | u32 rows R |

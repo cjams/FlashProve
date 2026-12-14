@@ -1,6 +1,6 @@
-name = "starklensBridge"
+name = "snarklensBridge"
 version = "0.1.0"
-defaultTargets = ["StarkLensBridge"]
+defaultTargets = ["SNARKLensBridge"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -12,9 +12,9 @@ name = "verifiableInference"
 path = "../lean"
 
 [[require]]
-name = "starklens"
+name = "snarklens"
 path = "../lean_mi"
 
 [[lean_lib]]
-name = "StarkLensBridge"
+name = "SNARKLensBridge"
 moreLeanArgs = ["--tstack=131072"]

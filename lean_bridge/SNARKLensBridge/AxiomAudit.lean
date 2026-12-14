@@ -1,10 +1,10 @@
--- Copyright 2026 StarkLens Contributors
+-- Copyright 2026 SNARKLens Contributors
 -- SPDX-License-Identifier: Apache-2.0
 /-
-StarkLensBridge/AxiomAudit.lean:
+SNARKLensBridge/AxiomAudit.lean:
 Concrete non-vacuity witnesses, adversarial negative counterexamples, and **100% complete
-`#print axioms` audit of ALL 285 public theorems** (131 Phase 2 `StarkLensBridge.NonZk.*` /
-`StarkLensBridge.Batch.*` + 154 Phase 3 `StarkLensBridge.Link.*`) across all 11 library modules.
+`#print axioms` audit of ALL 285 public theorems** (131 Phase 2 `SNARKLensBridge.NonZk.*` /
+`SNARKLensBridge.Batch.*` + 154 Phase 3 `SNARKLensBridge.Link.*`) across all 11 library modules.
 
 Confirms:
 1. Every headline theorem is concretely satisfiable (non-vacuous), including:
@@ -28,17 +28,17 @@ Confirms:
    `[propext, Classical.choice, Quot.sound]` (zero `sorryAx`, zero `Lean.ofReduceBool`,
    zero custom axioms).
 -/
-import StarkLensBridge.NonZk.Params
-import StarkLensBridge.NonZk.ZeroSaltCoding
-import StarkLensBridge.NonZk.ZeroBlindingRS
-import StarkLensBridge.NonZk.AnchorOnlySound
-import StarkLensBridge.Batch.VerifierQueryBound
-import StarkLensBridge.Batch.BatchMSound
-import StarkLensBridge.Link.FieldIso
-import StarkLensBridge.Link.TranscriptBinding
-import StarkLensBridge.Link.LimbRanges
-import StarkLensBridge.Link.GGroupWire
-import StarkLensBridge.Link.SoundStarkLens
+import SNARKLensBridge.NonZk.Params
+import SNARKLensBridge.NonZk.ZeroSaltCoding
+import SNARKLensBridge.NonZk.ZeroBlindingRS
+import SNARKLensBridge.NonZk.AnchorOnlySound
+import SNARKLensBridge.Batch.VerifierQueryBound
+import SNARKLensBridge.Batch.BatchMSound
+import SNARKLensBridge.Link.FieldIso
+import SNARKLensBridge.Link.TranscriptBinding
+import SNARKLensBridge.Link.LimbRanges
+import SNARKLensBridge.Link.GGroupWire
+import SNARKLensBridge.Link.SoundSNARKLens
 
 set_option autoImplicit false
 set_option relaxedAutoImplicit false
@@ -46,9 +46,9 @@ set_option maxRecDepth 100000
 
 noncomputable section
 
-namespace StarkLensBridge.AxiomAudit
+namespace SNARKLensBridge.AxiomAudit
 
-open StarkLensBridge.NonZk StarkLensBridge.Batch StarkLensBridge.Link
+open SNARKLensBridge.NonZk SNARKLensBridge.Batch SNARKLensBridge.Link
 open TypedOracleCompiler.Iop TypedOracleCompiler.Compile.Batch TypedOracleCompiler.Compile.Batch.Cms
 open _root_.Iop hiding BatchProtocol GrW WireRB RoundsQueryLayout ProtocolQueryLayout QueryLayout
 open Rom ZKCP VerifiableInference
@@ -756,22 +756,22 @@ example (place : ℕ) (reqSeal : Iop.Dig 256) (path : Fin 8 → Iop.Dig 256) :
 Concrete `GoldilocksE ↔ OnBytes.E` canonical round-trip, `okE`, homomorphism (`add`, `mul`, `inv`),
 and `eqVecOnBytesE` vs upstream `OnBytes.eqIndex` agreement! -/
 example :
-    let a : StarkLens.GoldilocksE :=
-      StarkLens.GoldilocksE.mk (StarkLens.intToGoldilocks 3)
-        (StarkLens.intToGoldilocks 5) (StarkLens.intToGoldilocks 7)
-    let b : StarkLens.GoldilocksE :=
-      StarkLens.GoldilocksE.mk (StarkLens.intToGoldilocks 11)
-        (StarkLens.intToGoldilocks 13) (StarkLens.intToGoldilocks 17)
+    let a : SNARKLens.GoldilocksE :=
+      SNARKLens.GoldilocksE.mk (SNARKLens.intToGoldilocks 3)
+        (SNARKLens.intToGoldilocks 5) (SNARKLens.intToGoldilocks 7)
+    let b : SNARKLens.GoldilocksE :=
+      SNARKLens.GoldilocksE.mk (SNARKLens.intToGoldilocks 11)
+        (SNARKLens.intToGoldilocks 13) (SNARKLens.intToGoldilocks 17)
     OnBytes.okE (toOnBytesE a) = true ∧
     ofOnBytesE (toOnBytesE a) = a ∧
     toOnBytesE (a * b) = OnBytes.mulE (toOnBytesE a) (toOnBytesE b) ∧
-    toOnBytesE (StarkLens.Field.inv a) = OnBytes.invE (toOnBytesE a) ∧
+    toOnBytesE (SNARKLens.Field.inv a) = OnBytes.invE (toOnBytesE a) ∧
     OnBytes.Slice.readE (eqVecOnBytesE (n := 1) (fun _ => toOnBytesE a) (fun _ => true)) =
       OnBytes.Slice.readE (OnBytes.eqIndex [toOnBytesE a] 1) := by
   intro a b
   refine ⟨okE_toOnBytesE a, ofOnBytesE_toOnBytesE a, toOnBytesE_mul a b, toOnBytesE_inv a, ?_⟩
   have heq := readE_eqVecOnBytesE_eq_eqIndex 1 (fun _ => toOnBytesE a) (fun _ => true)
-  simpa [StarkLens.boolVecToFin] using heq
+  simpa [SNARKLens.boolVecToFin] using heq
 
 /-- **Phase 3 Negative Counterexample 1 (Forged Tap Coord Caught Under `OnBytes.E`):**
 On a concrete 1-token (`lt = 0`), 1-dim (`siteDim = 1`), 1-row (`R = 1`) instance with
@@ -788,10 +788,10 @@ example :
     (by decide)
     (fun _ _ _ => by dsimp only [V]; omega)
     (fun _ _ _ => by dsimp only [wire]; omega)
-    (fun _ _ => by dsimp only [C_pub]; unfold StarkLens.tapBMax; omega)
+    (fun _ _ => by dsimp only [C_pub]; unfold SNARKLens.tapBMax; omega)
     ⟨⟨0, by decide⟩, ⟨0, by decide⟩, by
       dsimp only [V, wire, C_pub]
-      unfold StarkLens.tapCoordTrueDense StarkLens.sumInt
+      unfold SNARKLens.tapCoordTrueDense SNARKLens.sumInt
       decide⟩
   simpa using h
 
@@ -810,20 +810,20 @@ example (h : List UInt8 → Bytes32) :
       .active 15 0 0 zeroBytes32
     let p₁ := requestHeaderBytesWithMi hdr [tapSlot₁] [steerSlot]
     let p₂ := requestHeaderBytesWithMi hdr [tapSlot₂] [steerSlot]
-    StarkLensStmtTag.slst.label.toBytes16.length = 16 ∧
+    SNARKLensStmtTag.slst.label.toBytes16.length = 16 ∧
     (encodeSltapFrame [tapSlot₁]).length = 117 ∧
     (encodeSlsteerFrame [steerSlot]).length = 59 ∧
-    StarkLensStmtTag.slst.label ≠ StarkLensStmtTag.sltp.label ∧
-    StarkLensStmtTag.slst.label ≠ nonLeafLabel .treeNode 0 0 ∧
-    StarkLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 42 ∧
-    StarkLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 ForkOtherStmtIdx.fpnzseed.idx ∧
-    StarkLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 ForkOtherStmtIdx.jspaceBasis.idx ∧
+    SNARKLensStmtTag.slst.label ≠ SNARKLensStmtTag.sltp.label ∧
+    SNARKLensStmtTag.slst.label ≠ nonLeafLabel .treeNode 0 0 ∧
+    SNARKLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 42 ∧
+    SNARKLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 ForkOtherStmtIdx.fpnzseed.idx ∧
+    SNARKLensStmtTag.slst.label ≠ nonLeafLabel .statement 0 ForkOtherStmtIdx.jspaceBasis.idx ∧
     (h p₁ = h p₂ → p₁ ≠ p₂ ∧ h p₁ = h p₂) := by
   intro hdr tapSlot₁ tapSlot₂ steerSlot p₁ p₂
   refine ⟨HashLabel.toBytes16_length _, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simpa using encodeSltapFrame_length [tapSlot₁]
   · simpa using encodeSlsteerFrame_length [steerSlot]
-  · intro heq; exact absurd (StarkLensStmtTag.label_injective heq) (by decide)
+  · intro heq; exact absurd (SNARKLensStmtTag.label_injective heq) (by decide)
   · exact starkLens_label_ne_other_domain .slst (by decide) (by decide) 0
   · exact starkLens_label_ne_upstream_stmt .slst (by decide)
   · exact starkLens_label_ne_fork_stmt .slst .fpnzseed 0
@@ -852,10 +852,10 @@ example (s : IntegerTransformer.Settings) (p : IntegerTransformer.LayerSettings)
     (tables : IntegerTransformer.Tables) (weights : IntegerTransformer.Weights)
     (w : IntegerTransformer.LayerWeights) (x : IntegerTransformer.Matrix)
     (hwf : IntegerTransformer.wellFormed s tables weights = true) (i j : ℕ) :
-    (StarkLens.tapBMax 4096 32767 2047 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-     256 * StarkLens.MI_STEER_MAX_DELTA < StarkLens.MI_STEER_5LIMB_BOUND) ∧
-    (StarkLens.tapBMax 28672 32767 4095 ≤ StarkLens.MI_TAP_MAX_BMAX ∧
-     28672 ≤ StarkLens.MAX_EXACT_K) ∧
+    (SNARKLens.tapBMax 4096 32767 2047 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+     256 * SNARKLens.MI_STEER_MAX_DELTA < SNARKLens.MI_STEER_5LIMB_BOUND) ∧
+    (SNARKLens.tapBMax 28672 32767 4095 ≤ SNARKLens.MI_TAP_MAX_BMAX ∧
+     28672 ≤ SNARKLens.MAX_EXACT_K) ∧
     (-(2047 : ℤ) ≤ ((IntegerTransformer.attention s p tables w x).mixed.entry i).entry j ∧
      ((IntegerTransformer.attention s p tables w x).mixed.entry i).entry j ≤ 2047) :=
   ⟨⟨llama3_8b_limb_ranges_cert.2.1,
@@ -869,25 +869,25 @@ Without `LimbRanges`'s `FOUR_LIMB_MIN = -2139062144` clamp (`b3 ∈ [-127, 127]`
 `b3 = -128` entry (`-2155905152`) overflows `recombine4x2I64` in signed `int64` arithmetic! -/
 example :
     (let x : Fin 131071 → ℤ := fun _ => -2155905152
-     let w : Fin 131071 → ℤ := fun _ => StarkLens.TWO_LIMB_MIN
-     let x0 := fun k => (StarkLens.split4 (x k)).1
-     let x1 := fun k => (StarkLens.split4 (x k)).2.1
-     let x2 := fun k => (StarkLens.split4 (x k)).2.2.1
-     let x3 := fun k => (StarkLens.split4 (x k)).2.2.2
-     let w0 := fun k => (StarkLens.split2 (w k)).1
-     let w1 := fun k => (StarkLens.split2 (w k)).2
-     StarkLens.recombine4x2I64
-       (StarkLens.wrapI32 (StarkLens.dotInt x0 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x0 w1))
-       (StarkLens.wrapI32 (StarkLens.dotInt x1 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x1 w1))
-       (StarkLens.wrapI32 (StarkLens.dotInt x2 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x2 w1))
-       (StarkLens.wrapI32 (StarkLens.dotInt x3 w0)) (StarkLens.wrapI32 (StarkLens.dotInt x3 w1)) 0 ≠
-     StarkLens.dotInt x w) ∧
-    -2155905152 < StarkLens.FOUR_LIMB_MIN :=
-  ⟨StarkLens.counterexample_recomb4x2_i64_overflow_b3_neg128.2.2.2.2.2.2.2, by decide⟩
+     let w : Fin 131071 → ℤ := fun _ => SNARKLens.TWO_LIMB_MIN
+     let x0 := fun k => (SNARKLens.split4 (x k)).1
+     let x1 := fun k => (SNARKLens.split4 (x k)).2.1
+     let x2 := fun k => (SNARKLens.split4 (x k)).2.2.1
+     let x3 := fun k => (SNARKLens.split4 (x k)).2.2.2
+     let w0 := fun k => (SNARKLens.split2 (w k)).1
+     let w1 := fun k => (SNARKLens.split2 (w k)).2
+     SNARKLens.recombine4x2I64
+       (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x0 w1))
+       (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x1 w1))
+       (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x2 w1))
+       (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w0)) (SNARKLens.wrapI32 (SNARKLens.dotInt x3 w1)) 0 ≠
+     SNARKLens.dotInt x w) ∧
+    -2155905152 < SNARKLens.FOUR_LIMB_MIN :=
+  ⟨SNARKLens.counterexample_recomb4x2_i64_overflow_b3_neg128.2.2.2.2.2.2.2, by decide⟩
 
 /-- **Phase 3 Witness 4 (`Link/GGroupWire.lean` — TRUE Closed-Loop Causal CAST on Non-Empty Schedule):**
 With a concrete **non-empty** 2-slot `ClosedLoopSteerSlot` schedule (explicitly proving
-`StarkLens.isCausal = true` for `(0, .residAttnIn) → (0, .postAttn)` AND `(0, .residMlpIn) → (0, .postFfn)`
+`SNARKLens.isCausal = true` for `(0, .residAttnIn) → (0, .postAttn)` AND `(0, .residMlpIn) → (0, .postFfn)`
 under BOTH `.condGt` and `.condSpanMax`), `closedLoopSteeredModel_benign_cast_eq_unsteered` proves
 the closed-loop steered `IntegerTransformer` forward pass is bit-for-bit identical to unsteered
 `IntegerTransformer.model`! -/
@@ -924,21 +924,21 @@ example (s : IntegerTransformer.Settings) (tables : IntegerTransformer.Tables)
 
 /-- **Phase 3 Negative Counterexample 4 (Non-Causal `MI_STEER` Rejected):**
 Tapping `residMlpIn` (post-attention) in layer 15 to steer `postAttn` in layer 15, OR tapping
-layer 16 to steer layer 15, are BOTH rejected by `StarkLens.isCausal = false`! -/
+layer 16 to steer layer 15, are BOTH rejected by `SNARKLens.isCausal = false`! -/
 example :
-    StarkLens.isCausal 15 .residMlpIn 15 .postAttn = false ∧
-    StarkLens.isCausal 16 .residAttnIn 15 .postFfn = false := by
+    SNARKLens.isCausal 15 .residMlpIn 15 .postAttn = false ∧
+    SNARKLens.isCausal 16 .residAttnIn 15 .postFfn = false := by
   decide
 
-/-- **Phase 3 Witness 5 (`Link/SoundStarkLens.lean` — Closed Concrete Non-Vacuity of
-`sound_of_verify_starklens_coupled` & `sound_of_verify_starklens_at`):**
-Instantiates `StarkLensJointVerifierContract` AND **`sound_of_verify_starklens_coupled`** on
+/-- **Phase 3 Witness 5 (`Link/SoundSNARKLens.lean` — Closed Concrete Non-Vacuity of
+`sound_of_verify_snarklens_coupled` & `sound_of_verify_snarklens_at`):**
+Instantiates `SNARKLensJointVerifierContract` AND **`sound_of_verify_snarklens_coupled`** on
 `witnessAnchorInput` (`depthReq = 8`, `M = 256`, Llama-3-8B `positions = 256, width = 4096`,
 `K_tap = 4, K_steer = 4, lt = 8, lJ = 12, R = 130`), discharging `BcsAtAnchor` via Phase 2's
 `cmsAnchor_bcs`, proving joint satisfiability of EVERY hypothesis, AND verifying `< 2^{-181}` (8B)
 and `< 2^{-173}` (70B-256) aggregate MI soundness error over `OnBytes.E`! -/
 example :
-    ∃ (c : StarkLensJointVerifierContract witnessAnchorInput 0 (fun _ => 0) 0 0 256 4 4 8 12 130
+    ∃ (c : SNARKLensJointVerifierContract witnessAnchorInput 0 (fun _ => 0) 0 0 256 4 4 8 12 130
         (fun _ _ => ∃ _ : Unit, True)),
       Prob.pr c.exp c.jointBadEvent ≤
         starkLensAnchorTotalError witnessAnchorInput 0 (fun _ => 0) 0 0 256 4 4 8 12 130 ∧
@@ -951,7 +951,7 @@ example :
         (fun tC tP N =>
           anchorOnlySoundnessError witnessAnchorInput 0 (fun _ => 0)
             ((tC + tP) + N * qVerAnchor witnessAnchorInput)) ∧
-      StarkLensMiGuarantees 4 4 8 12 130 ∧
+      SNARKLensMiGuarantees 4 4 8 12 130 ∧
       miAggregateError 4 4 8 12 130 < ((2 ^ 181 : ℕ) : ℝ≥0∞)⁻¹ ∧
       miAggregateError 256 256 12 15 1024 < ((2 ^ 173 : ℕ) : ℝ≥0∞)⁻¹ := by
   let ext : ZKCP.Extractor 256 Unit Unit Unit (ZKCP.Digest 256)
@@ -1040,7 +1040,7 @@ example :
       trivial hW
   let llama8bSettings : IntegerTransformer.Settings :=
     { (default : IntegerTransformer.Settings) with positions := 256, width := 4096 }
-  let c : StarkLensJointVerifierContract witnessAnchorInput 0 (fun _ => 0) 0 0 256 4 4 8 12 130
+  let c : SNARKLensJointVerifierContract witnessAnchorInput 0 (fun _ => 0) 0 0 256 4 4 8 12 130
       (fun _ _ => ∃ _ : Unit, True) :=
     { settings := llama8bSettings
       hPositions := by decide
@@ -1056,7 +1056,7 @@ example :
       hBadBasePr := by simp [Prob.pr]
       hBadTapPr := fun _ => by simp [Prob.pr]
       hBadSteerPr := fun _ => by simp [Prob.pr] }
-  have hCoupled := sound_of_verify_starklens_coupled witnessAnchorInput 8 256 rfl (by decide) (by decide)
+  have hCoupled := sound_of_verify_snarklens_coupled witnessAnchorInput 8 256 rfl (by decide) (by decide)
     0 0 4 4 8 12 130 Unit (fun _ _ _ => True) (fun _ _ _ => ()) (0, ()) () 0 (fun _ => 0) ext ()
     hS_T hS_B hSd ⟨by simp, trivial⟩ trivial
     (fun _ _ _ _ _ _ _ _ _ => rfl) (fun _ _ _ _ _ _ _ _ _ => rfl)
@@ -1065,7 +1065,7 @@ example :
   exact ⟨c, hCoupled.1, hCoupled.2.2.1, hCoupled.2.2.2.1, hCoupled.2.2.2.2.1,
     hCoupled.2.2.2.2.2, miAggregateError_llama3_8b_lt, miAggregateError_70b_256_lt⟩
 
-/-- **Phase 3 Parametric Composition Check 6 (`sound_of_verify_starklens_upstream_at`):**
+/-- **Phase 3 Parametric Composition Check 6 (`sound_of_verify_snarklens_upstream_at`):**
 Parametric type-compatibility check against upstream `VerifierAndGoals.AtTheName.sound_of_verify_at`
 taking upstream's 5 public-file hypotheses `(Z, pp, scope, read, exact)`. -/
 example (Z : VerifierAndGoals.PublicFiles) (pp : Inst.Model.ScalesAndPolicy)
@@ -1075,317 +1075,317 @@ example (Z : VerifierAndGoals.PublicFiles) (pp : Inst.Model.ScalesAndPolicy)
       (VerifierAndGoals.systemOfRecord (VerifierAndGoals.atSecondHashFunction VerifierAndGoals.theDescription)
         Z (VerifierAndGoals.settingsOfRead pp))
       (fun t => VerifierAndGoals.soundnessErrorInQueries t 1) ∧
-    StarkLensMiGuarantees 4 4 8 12 130 := by
-  have h := sound_of_verify_starklens_upstream_at Z pp scope read exact 4 4 8 12 130
+    SNARKLensMiGuarantees 4 4 8 12 130 := by
+  have h := sound_of_verify_snarklens_upstream_at Z pp scope read exact 4 4 8 12 130
   exact ⟨h.1, h.2.2.2⟩
 
 /-! ## 6. 100% Complete `#print axioms` Audit of ALL 285 Public Theorems (131 Phase 2 + 154 Phase 3) -/
 
 -- NonZk/Params.lean (19 public theorems)
-#print axioms StarkLensBridge.NonZk.saltLengthAllowed_zk_rejects_zero
-#print axioms StarkLensBridge.NonZk.saltLengthAllowed_non_zk_admits_zero
-#print axioms StarkLensBridge.NonZk.saltLengthAllowed_zero_implies_non_zk
-#print axioms StarkLensBridge.NonZk.saltLengthAllowed_mod8
-#print axioms StarkLensBridge.NonZk.saltLengthAllowed_mono
-#print axioms StarkLensBridge.NonZk.tailFor_non_zk_zero
-#print axioms StarkLensBridge.NonZk.isMiSteerLineBytes_bare_space_false
-#print axioms StarkLensBridge.NonZk.verifyNonZkGate_ok_iff
-#print axioms StarkLensBridge.NonZk.mi_steer_requires_non_zk
-#print axioms StarkLensBridge.NonZk.mi_steer_admitted_implies_non_zk
-#print axioms StarkLensBridge.NonZk.mi_slots_bounded
-#print axioms StarkLensBridge.NonZk.non_zk_requires_opt_in_flag
-#print axioms StarkLensBridge.NonZk.anchor_only_requires_non_zk
-#print axioms StarkLensBridge.NonZk.salt_zero_requires_non_zk
-#print axioms StarkLensBridge.NonZk.parseNonZkTail_sound
-#print axioms StarkLensBridge.NonZk.readLinesNonZk_sound
-#print axioms StarkLensBridge.NonZk.readLinesNonZk_rejects_mi_steer_when_zk
-#print axioms StarkLensBridge.NonZk.configBytes_head_inj
-#print axioms StarkLensBridge.NonZk.non_zk_policy_bytes_domain_separation
+#print axioms SNARKLensBridge.NonZk.saltLengthAllowed_zk_rejects_zero
+#print axioms SNARKLensBridge.NonZk.saltLengthAllowed_non_zk_admits_zero
+#print axioms SNARKLensBridge.NonZk.saltLengthAllowed_zero_implies_non_zk
+#print axioms SNARKLensBridge.NonZk.saltLengthAllowed_mod8
+#print axioms SNARKLensBridge.NonZk.saltLengthAllowed_mono
+#print axioms SNARKLensBridge.NonZk.tailFor_non_zk_zero
+#print axioms SNARKLensBridge.NonZk.isMiSteerLineBytes_bare_space_false
+#print axioms SNARKLensBridge.NonZk.verifyNonZkGate_ok_iff
+#print axioms SNARKLensBridge.NonZk.mi_steer_requires_non_zk
+#print axioms SNARKLensBridge.NonZk.mi_steer_admitted_implies_non_zk
+#print axioms SNARKLensBridge.NonZk.mi_slots_bounded
+#print axioms SNARKLensBridge.NonZk.non_zk_requires_opt_in_flag
+#print axioms SNARKLensBridge.NonZk.anchor_only_requires_non_zk
+#print axioms SNARKLensBridge.NonZk.salt_zero_requires_non_zk
+#print axioms SNARKLensBridge.NonZk.parseNonZkTail_sound
+#print axioms SNARKLensBridge.NonZk.readLinesNonZk_sound
+#print axioms SNARKLensBridge.NonZk.readLinesNonZk_rejects_mi_steer_when_zk
+#print axioms SNARKLensBridge.NonZk.configBytes_head_inj
+#print axioms SNARKLensBridge.NonZk.non_zk_policy_bytes_domain_separation
 
 -- NonZk/ZeroSaltCoding.lean (14 public theorems)
-#print axioms StarkLensBridge.NonZk.HashDomain.code_injective
-#print axioms StarkLensBridge.NonZk.HashDomain.code_lt_65536
-#print axioms StarkLensBridge.NonZk.leafTagWord_toNat
-#print axioms StarkLensBridge.NonZk.nonLeafTagWord_toNat
-#print axioms StarkLensBridge.NonZk.leafTagWord_injective
-#print axioms StarkLensBridge.NonZk.leafTag_injective_at_zero_salt
-#print axioms StarkLensBridge.NonZk.zero_salt_leaf_ne_salted_leaf
-#print axioms StarkLensBridge.NonZk.zero_salt_leaf_ne_non_leaf
-#print axioms StarkLensBridge.NonZk.leafTagWord_decodes_exact
-#print axioms StarkLensBridge.NonZk.leafTagWord_eq_fmt_leafPlace
-#print axioms StarkLensBridge.NonZk.leafBytes_zero_salt
-#print axioms StarkLensBridge.NonZk.sameStoredAt_zero_salt
-#print axioms StarkLensBridge.NonZk.extLeaf_same_zero_salt
-#print axioms StarkLensBridge.NonZk.apartI_zero_salt
+#print axioms SNARKLensBridge.NonZk.HashDomain.code_injective
+#print axioms SNARKLensBridge.NonZk.HashDomain.code_lt_65536
+#print axioms SNARKLensBridge.NonZk.leafTagWord_toNat
+#print axioms SNARKLensBridge.NonZk.nonLeafTagWord_toNat
+#print axioms SNARKLensBridge.NonZk.leafTagWord_injective
+#print axioms SNARKLensBridge.NonZk.leafTag_injective_at_zero_salt
+#print axioms SNARKLensBridge.NonZk.zero_salt_leaf_ne_salted_leaf
+#print axioms SNARKLensBridge.NonZk.zero_salt_leaf_ne_non_leaf
+#print axioms SNARKLensBridge.NonZk.leafTagWord_decodes_exact
+#print axioms SNARKLensBridge.NonZk.leafTagWord_eq_fmt_leafPlace
+#print axioms SNARKLensBridge.NonZk.leafBytes_zero_salt
+#print axioms SNARKLensBridge.NonZk.sameStoredAt_zero_salt
+#print axioms SNARKLensBridge.NonZk.extLeaf_same_zero_salt
+#print axioms SNARKLensBridge.NonZk.apartI_zero_salt
 
 -- NonZk/ZeroBlindingRS.lean (15 public theorems)
-#print axioms StarkLensBridge.NonZk.dropBlinding_a
-#print axioms StarkLensBridge.NonZk.dropBlinding_l
-#print axioms StarkLensBridge.NonZk.dropBlinding_r
-#print axioms StarkLensBridge.NonZk.rs_rate_zero_blinding_le
-#print axioms StarkLensBridge.NonZk.rs_rate_zero_blinding_lt
-#print axioms StarkLensBridge.NonZk.rs_distance_zero_blinding_ge
-#print axioms StarkLensBridge.NonZk.rs_distance_zero_blinding_gt
-#print axioms StarkLensBridge.NonZk.inJohnson_zero_blinding
-#print axioms StarkLensBridge.NonZk.listMax_mono_distance
-#print axioms StarkLensBridge.NonZk.listMax_zero_blinding_le
-#print axioms StarkLensBridge.NonZk.bchksM_zero_blinding_le
-#print axioms StarkLensBridge.NonZk.bchksBound_zero_blinding_ratio
-#print axioms StarkLensBridge.NonZk.onRS_zero_blinding_embeds
-#print axioms StarkLensBridge.NonZk.bchks46_zero_blinding
-#print axioms StarkLensBridge.NonZk.foldErr_ix_zero_blinding
+#print axioms SNARKLensBridge.NonZk.dropBlinding_a
+#print axioms SNARKLensBridge.NonZk.dropBlinding_l
+#print axioms SNARKLensBridge.NonZk.dropBlinding_r
+#print axioms SNARKLensBridge.NonZk.rs_rate_zero_blinding_le
+#print axioms SNARKLensBridge.NonZk.rs_rate_zero_blinding_lt
+#print axioms SNARKLensBridge.NonZk.rs_distance_zero_blinding_ge
+#print axioms SNARKLensBridge.NonZk.rs_distance_zero_blinding_gt
+#print axioms SNARKLensBridge.NonZk.inJohnson_zero_blinding
+#print axioms SNARKLensBridge.NonZk.listMax_mono_distance
+#print axioms SNARKLensBridge.NonZk.listMax_zero_blinding_le
+#print axioms SNARKLensBridge.NonZk.bchksM_zero_blinding_le
+#print axioms SNARKLensBridge.NonZk.bchksBound_zero_blinding_ratio
+#print axioms SNARKLensBridge.NonZk.onRS_zero_blinding_embeds
+#print axioms SNARKLensBridge.NonZk.bchks46_zero_blinding
+#print axioms SNARKLensBridge.NonZk.foldErr_ix_zero_blinding
 
 -- NonZk/AnchorOnlySound.lean (25 public theorems)
-#print axioms StarkLensBridge.NonZk.tVCAnchor_le_tVC
-#print axioms StarkLensBridge.NonZk.detBound_verifyAtAnchorOnly
-#print axioms StarkLensBridge.NonZk.timesShared_zeroErr
-#print axioms StarkLensBridge.NonZk.laneIdleL_ok
-#print axioms StarkLensBridge.NonZk.seedAskedOne_of_ours
-#print axioms StarkLensBridge.NonZk.seedsFirstOne_of_asksFirst
-#print axioms StarkLensBridge.NonZk.detBound_preAtAnchor
-#print axioms StarkLensBridge.NonZk.detBound_preAllAnchor
-#print axioms StarkLensBridge.NonZk.filter_lenBAnchor
-#print axioms StarkLensBridge.NonZk.extEnc_lenBAnchor
-#print axioms StarkLensBridge.NonZk.preAllAnchor_round
-#print axioms StarkLensBridge.NonZk.round_preAllAnchor
-#print axioms StarkLensBridge.NonZk.idle_preAllAnchor
-#print axioms StarkLensBridge.NonZk.cmsAnchor_bcs
-#print axioms StarkLensBridge.NonZk.coreAnchor
-#print axioms StarkLensBridge.NonZk.joinedAnchor_queryBound
-#print axioms StarkLensBridge.NonZk.bindingAnchorAt
-#print axioms StarkLensBridge.NonZk.soundnessBoundAnchorOnly_sum
-#print axioms StarkLensBridge.NonZk.soundnessBoundAnchorOnly_le_threeStage
-#print axioms StarkLensBridge.NonZk.cmsRA_binding_anchor_only_at
-#print axioms StarkLensBridge.NonZk.sound_of_verify_nonzk_anchor_at
-#print axioms StarkLensBridge.NonZk.nonZkTrivialEnv_valid
-#print axioms StarkLensBridge.NonZk.nonZkOneQueryDistinguisher_bound
-#print axioms StarkLensBridge.NonZk.U_collision_prob
-#print axioms StarkLensBridge.NonZk.nonzk_not_index_private
+#print axioms SNARKLensBridge.NonZk.tVCAnchor_le_tVC
+#print axioms SNARKLensBridge.NonZk.detBound_verifyAtAnchorOnly
+#print axioms SNARKLensBridge.NonZk.timesShared_zeroErr
+#print axioms SNARKLensBridge.NonZk.laneIdleL_ok
+#print axioms SNARKLensBridge.NonZk.seedAskedOne_of_ours
+#print axioms SNARKLensBridge.NonZk.seedsFirstOne_of_asksFirst
+#print axioms SNARKLensBridge.NonZk.detBound_preAtAnchor
+#print axioms SNARKLensBridge.NonZk.detBound_preAllAnchor
+#print axioms SNARKLensBridge.NonZk.filter_lenBAnchor
+#print axioms SNARKLensBridge.NonZk.extEnc_lenBAnchor
+#print axioms SNARKLensBridge.NonZk.preAllAnchor_round
+#print axioms SNARKLensBridge.NonZk.round_preAllAnchor
+#print axioms SNARKLensBridge.NonZk.idle_preAllAnchor
+#print axioms SNARKLensBridge.NonZk.cmsAnchor_bcs
+#print axioms SNARKLensBridge.NonZk.coreAnchor
+#print axioms SNARKLensBridge.NonZk.joinedAnchor_queryBound
+#print axioms SNARKLensBridge.NonZk.bindingAnchorAt
+#print axioms SNARKLensBridge.NonZk.soundnessBoundAnchorOnly_sum
+#print axioms SNARKLensBridge.NonZk.soundnessBoundAnchorOnly_le_threeStage
+#print axioms SNARKLensBridge.NonZk.cmsRA_binding_anchor_only_at
+#print axioms SNARKLensBridge.NonZk.sound_of_verify_nonzk_anchor_at
+#print axioms SNARKLensBridge.NonZk.nonZkTrivialEnv_valid
+#print axioms SNARKLensBridge.NonZk.nonZkOneQueryDistinguisher_bound
+#print axioms SNARKLensBridge.NonZk.U_collision_prob
+#print axioms SNARKLensBridge.NonZk.nonzk_not_index_private
 
 -- Batch/VerifierQueryBound.lean (43 public theorems)
-#print axioms StarkLensBridge.Batch.blocks_eq_blk
-#print axioms StarkLensBridge.Batch.blk_le_succ
-#print axioms StarkLensBridge.Batch.blk_le_one_of_not_multiBlock
-#print axioms StarkLensBridge.Batch.blocks_le_succ
-#print axioms StarkLensBridge.Batch.blocks_le_one_of_not_multiBlock
-#print axioms StarkLensBridge.Batch.queryBound_askAll
-#print axioms StarkLensBridge.Batch.queryBound_overOne
-#print axioms StarkLensBridge.Batch.QueryBoundSplit.mono
-#print axioms StarkLensBridge.Batch.QueryBoundSplit.bind
-#print axioms StarkLensBridge.Batch.splitBound_pure
-#print axioms StarkLensBridge.Batch.splitBound_ask_multi
-#print axioms StarkLensBridge.Batch.splitBound_ask_single
-#print axioms StarkLensBridge.Batch.queryBound_overOne_split
-#print axioms StarkLensBridge.Batch.queryBound_deterministicOf
-#print axioms StarkLensBridge.Batch.splitBound_recomputeChain
-#print axioms StarkLensBridge.Batch.splitBound_checkPrunedOpenings
-#print axioms StarkLensBridge.Batch.splitBound_verifyOneProtocol
-#print axioms StarkLensBridge.Batch.tVCFb_add_tVCOne
-#print axioms StarkLensBridge.Batch.tVCAnchorFb_add_tVCAnchorOne
-#print axioms StarkLensBridge.Batch.splitBound_outOfDomainSeedIs
-#print axioms StarkLensBridge.Batch.splitBound_verifyAtKeyRoot
-#print axioms StarkLensBridge.Batch.splitBound_verifyAtAnchorOnly
-#print axioms StarkLensBridge.Batch.queryBound_innerCompiledVerifier_split
-#print axioms StarkLensBridge.Batch.queryBound_innerCompiledVerifier
-#print axioms StarkLensBridge.Batch.queryBound_anchorOnly_verifier_split
-#print axioms StarkLensBridge.Batch.queryBound_anchorOnly_verifier
-#print axioms StarkLensBridge.Batch.queryBound_readConfig
-#print axioms StarkLensBridge.Batch.queryBound_verify_of_split_bounds
-#print axioms StarkLensBridge.Batch.queryBound_verify_of_bounds
-#print axioms StarkLensBridge.Batch.tvcOfFiles_le
-#print axioms StarkLensBridge.Batch.kOfFiles_succ_le
-#print axioms StarkLensBridge.Batch.input_K_eq
-#print axioms StarkLensBridge.Batch.input_tVC_eq
-#print axioms StarkLensBridge.Batch.input_tVCFb_eq
-#print axioms StarkLensBridge.Batch.input_tVCOne_eq
-#print axioms StarkLensBridge.Batch.tvcFbOfFiles_le_tvcOfFiles
-#print axioms StarkLensBridge.Batch.qVerOfFilesSplit_le_unsplit
-#print axioms StarkLensBridge.Batch.qVerOfFiles_le_universal
-#print axioms StarkLensBridge.Batch.qVerOfFilesSplit_le_inScope
-#print axioms StarkLensBridge.Batch.verify_hash_query_bound_split_at
-#print axioms StarkLensBridge.Batch.verify_hash_query_bound_inScope
-#print axioms StarkLensBridge.Batch.verify_hash_query_bound_at
-#print axioms StarkLensBridge.Batch.verify_hash_query_bound_universal
+#print axioms SNARKLensBridge.Batch.blocks_eq_blk
+#print axioms SNARKLensBridge.Batch.blk_le_succ
+#print axioms SNARKLensBridge.Batch.blk_le_one_of_not_multiBlock
+#print axioms SNARKLensBridge.Batch.blocks_le_succ
+#print axioms SNARKLensBridge.Batch.blocks_le_one_of_not_multiBlock
+#print axioms SNARKLensBridge.Batch.queryBound_askAll
+#print axioms SNARKLensBridge.Batch.queryBound_overOne
+#print axioms SNARKLensBridge.Batch.QueryBoundSplit.mono
+#print axioms SNARKLensBridge.Batch.QueryBoundSplit.bind
+#print axioms SNARKLensBridge.Batch.splitBound_pure
+#print axioms SNARKLensBridge.Batch.splitBound_ask_multi
+#print axioms SNARKLensBridge.Batch.splitBound_ask_single
+#print axioms SNARKLensBridge.Batch.queryBound_overOne_split
+#print axioms SNARKLensBridge.Batch.queryBound_deterministicOf
+#print axioms SNARKLensBridge.Batch.splitBound_recomputeChain
+#print axioms SNARKLensBridge.Batch.splitBound_checkPrunedOpenings
+#print axioms SNARKLensBridge.Batch.splitBound_verifyOneProtocol
+#print axioms SNARKLensBridge.Batch.tVCFb_add_tVCOne
+#print axioms SNARKLensBridge.Batch.tVCAnchorFb_add_tVCAnchorOne
+#print axioms SNARKLensBridge.Batch.splitBound_outOfDomainSeedIs
+#print axioms SNARKLensBridge.Batch.splitBound_verifyAtKeyRoot
+#print axioms SNARKLensBridge.Batch.splitBound_verifyAtAnchorOnly
+#print axioms SNARKLensBridge.Batch.queryBound_innerCompiledVerifier_split
+#print axioms SNARKLensBridge.Batch.queryBound_innerCompiledVerifier
+#print axioms SNARKLensBridge.Batch.queryBound_anchorOnly_verifier_split
+#print axioms SNARKLensBridge.Batch.queryBound_anchorOnly_verifier
+#print axioms SNARKLensBridge.Batch.queryBound_readConfig
+#print axioms SNARKLensBridge.Batch.queryBound_verify_of_split_bounds
+#print axioms SNARKLensBridge.Batch.queryBound_verify_of_bounds
+#print axioms SNARKLensBridge.Batch.tvcOfFiles_le
+#print axioms SNARKLensBridge.Batch.kOfFiles_succ_le
+#print axioms SNARKLensBridge.Batch.input_K_eq
+#print axioms SNARKLensBridge.Batch.input_tVC_eq
+#print axioms SNARKLensBridge.Batch.input_tVCFb_eq
+#print axioms SNARKLensBridge.Batch.input_tVCOne_eq
+#print axioms SNARKLensBridge.Batch.tvcFbOfFiles_le_tvcOfFiles
+#print axioms SNARKLensBridge.Batch.qVerOfFilesSplit_le_unsplit
+#print axioms SNARKLensBridge.Batch.qVerOfFiles_le_universal
+#print axioms SNARKLensBridge.Batch.qVerOfFilesSplit_le_inScope
+#print axioms SNARKLensBridge.Batch.verify_hash_query_bound_split_at
+#print axioms SNARKLensBridge.Batch.verify_hash_query_bound_inScope
+#print axioms SNARKLensBridge.Batch.verify_hash_query_bound_at
+#print axioms SNARKLensBridge.Batch.verify_hash_query_bound_universal
 
 -- Batch/BatchMSound.lean (15 public theorems)
-#print axioms StarkLensBridge.Batch.soundManyProofs_tight_of_verify_at
-#print axioms StarkLensBridge.Batch.sessionAugmented_tight_of_verify_at
-#print axioms StarkLensBridge.Batch.soundManyProofs_tight_inScope_of_verify_at
-#print axioms StarkLensBridge.Batch.sessionAugmented_tight_inScope_of_verify_at
-#print axioms StarkLensBridge.Batch.tight_soundnessError_le_union
-#print axioms StarkLensBridge.Batch.batchSizeFits_iff
-#print axioms StarkLensBridge.Batch.batch_overflow_rejected
-#print axioms StarkLensBridge.Batch.batchSizeFits_mono
-#print axioms StarkLensBridge.Batch.linBindingNodePairs_length
-#print axioms StarkLensBridge.Batch.linBindingRootAux_eq_or_collision
-#print axioms StarkLensBridge.Batch.linBinding_slot_binding_or_collision
-#print axioms StarkLensBridge.Batch.linBinding_slot_binding_of_noClash
-#print axioms StarkLensBridge.Batch.soundManyProofs_nonzk_anchor_at
-#print axioms StarkLensBridge.Batch.batch_m_shared_chain_sound
-#print axioms StarkLensBridge.Batch.k14_shared_chain_up_to_64
+#print axioms SNARKLensBridge.Batch.soundManyProofs_tight_of_verify_at
+#print axioms SNARKLensBridge.Batch.sessionAugmented_tight_of_verify_at
+#print axioms SNARKLensBridge.Batch.soundManyProofs_tight_inScope_of_verify_at
+#print axioms SNARKLensBridge.Batch.sessionAugmented_tight_inScope_of_verify_at
+#print axioms SNARKLensBridge.Batch.tight_soundnessError_le_union
+#print axioms SNARKLensBridge.Batch.batchSizeFits_iff
+#print axioms SNARKLensBridge.Batch.batch_overflow_rejected
+#print axioms SNARKLensBridge.Batch.batchSizeFits_mono
+#print axioms SNARKLensBridge.Batch.linBindingNodePairs_length
+#print axioms SNARKLensBridge.Batch.linBindingRootAux_eq_or_collision
+#print axioms SNARKLensBridge.Batch.linBinding_slot_binding_or_collision
+#print axioms SNARKLensBridge.Batch.linBinding_slot_binding_of_noClash
+#print axioms SNARKLensBridge.Batch.soundManyProofs_nonzk_anchor_at
+#print axioms SNARKLensBridge.Batch.batch_m_shared_chain_sound
+#print axioms SNARKLensBridge.Batch.k14_shared_chain_up_to_64
 
 -- Link/FieldIso.lean (82 public theorems)
-#print axioms StarkLensBridge.Link.goldilocks_p_eq_pW
-#print axioms StarkLensBridge.Link.goldilocks_p_eq_pGold
-#print axioms StarkLensBridge.Link.goldilocks_p_lt_2_pow_64
-#print axioms StarkLensBridge.Link.toNat_toOnBytesF
-#print axioms StarkLensBridge.Link.okF_toOnBytesF
-#print axioms StarkLensBridge.Link.okE_toOnBytesE
-#print axioms StarkLensBridge.Link.okF_iff_toNat_lt
-#print axioms StarkLensBridge.Link.okE_iff_coords
-#print axioms StarkLensBridge.Link.normF_of_okF
-#print axioms StarkLensBridge.Link.ofOnBytesF_toOnBytesF
-#print axioms StarkLensBridge.Link.toOnBytesF_ofOnBytesF
-#print axioms StarkLensBridge.Link.toOnBytesF_ofOnBytesF_normF
-#print axioms StarkLensBridge.Link.ofOnBytesE_toOnBytesE
-#print axioms StarkLensBridge.Link.toOnBytesE_ofOnBytesE
-#print axioms StarkLensBridge.Link.toOnBytesF_injective
-#print axioms StarkLensBridge.Link.toOnBytesE_injective
-#print axioms StarkLensBridge.Link.toF_toOnBytesF
-#print axioms StarkLensBridge.Link.readE_toOnBytesE
-#print axioms StarkLensBridge.Link.ofGlF_toGlF
-#print axioms StarkLensBridge.Link.toGlF_ofGlF
-#print axioms StarkLensBridge.Link.ofGlE_toGlE
-#print axioms StarkLensBridge.Link.toGlE_ofGlE
-#print axioms StarkLensBridge.Link.toOnBytesF_zero
-#print axioms StarkLensBridge.Link.toOnBytesF_one
-#print axioms StarkLensBridge.Link.toOnBytesF_two
-#print axioms StarkLensBridge.Link.toOnBytesF_ofNat
-#print axioms StarkLensBridge.Link.toOnBytesF_add
-#print axioms StarkLensBridge.Link.toOnBytesF_neg
-#print axioms StarkLensBridge.Link.toOnBytesF_sub
-#print axioms StarkLensBridge.Link.toOnBytesF_mul
-#print axioms StarkLensBridge.Link.toOnBytesF_twice
-#print axioms StarkLensBridge.Link.toOnBytesF_inv
-#print axioms StarkLensBridge.Link.toOnBytesF_intToGoldilocks
-#print axioms StarkLensBridge.Link.toOnBytesE_zero
-#print axioms StarkLensBridge.Link.toOnBytesE_one
-#print axioms StarkLensBridge.Link.toOnBytesE_ofF
-#print axioms StarkLensBridge.Link.toOnBytesE_intToE
-#print axioms StarkLensBridge.Link.toOnBytesE_add
-#print axioms StarkLensBridge.Link.toOnBytesE_neg
-#print axioms StarkLensBridge.Link.toOnBytesE_sub
-#print axioms StarkLensBridge.Link.toOnBytesE_mul
-#print axioms StarkLensBridge.Link.toOnBytesE_adj
-#print axioms StarkLensBridge.Link.toOnBytesF_norm
-#print axioms StarkLensBridge.Link.toOnBytesE_inv
-#print axioms StarkLensBridge.Link.toOnBytesE_fpow
-#print axioms StarkLensBridge.Link.toGlF_zero
-#print axioms StarkLensBridge.Link.toGlF_one
-#print axioms StarkLensBridge.Link.toGlF_add
-#print axioms StarkLensBridge.Link.toGlF_sub
-#print axioms StarkLensBridge.Link.toGlF_neg
-#print axioms StarkLensBridge.Link.toGlF_mul
-#print axioms StarkLensBridge.Link.toGlF_inv
-#print axioms StarkLensBridge.Link.toGlE_zero
-#print axioms StarkLensBridge.Link.toGlE_one
-#print axioms StarkLensBridge.Link.toGlE_add
-#print axioms StarkLensBridge.Link.toGlE_sub
-#print axioms StarkLensBridge.Link.toGlE_neg
-#print axioms StarkLensBridge.Link.toGlE_mul
-#print axioms StarkLensBridge.Link.toGlE_inv
-#print axioms StarkLensBridge.Link.okE_intToOnBytesE
-#print axioms StarkLensBridge.Link.toOnBytesE_sumField
-#print axioms StarkLensBridge.Link.toOnBytesE_eqVec
-#print axioms StarkLensBridge.Link.readE_eqVecOnBytesE_eq_eqIndex
-#print axioms StarkLensBridge.Link.toOnBytesE_mle
-#print axioms StarkLensBridge.Link.toOnBytesE_batchSumPow
-#print axioms StarkLensBridge.Link.toOnBytesE_tapLhsDenseInt
-#print axioms StarkLensBridge.Link.toOnBytesE_tapLhsSparseInt
-#print axioms StarkLensBridge.Link.toOnBytesE_tapBasisLhsInt
-#print axioms StarkLensBridge.Link.toOnBytesE_tapRhsInt
-#print axioms StarkLensBridge.Link.toOnBytesE_steerEw
-#print axioms StarkLensBridge.Link.toOnBytesE_steerDenseEval2DInt
-#print axioms StarkLensBridge.Link.toOnBytesE_steerRank1DenseInt
-#print axioms StarkLensBridge.Link.allCanonicalE_length
-#print axioms StarkLensBridge.Link.allCanonicalE_okE
-#print axioms StarkLensBridge.Link.allCanonicalE_complete
-#print axioms StarkLensBridge.Link.allCanonicalTuplesE_length
-#print axioms StarkLensBridge.Link.allCanonicalE_nodup
-#print axioms StarkLensBridge.Link.allCanonicalTuplesE_nodup
-#print axioms StarkLensBridge.Link.tap_dense_soundness_OnBytesE
-#print axioms StarkLensBridge.Link.tap_sparse_soundness_OnBytesE
-#print axioms StarkLensBridge.Link.steer_residual_soundness_OnBytesE
-#print axioms StarkLensBridge.Link.steer_closed_loop_shared_zt_soundness_OnBytesE
+#print axioms SNARKLensBridge.Link.goldilocks_p_eq_pW
+#print axioms SNARKLensBridge.Link.goldilocks_p_eq_pGold
+#print axioms SNARKLensBridge.Link.goldilocks_p_lt_2_pow_64
+#print axioms SNARKLensBridge.Link.toNat_toOnBytesF
+#print axioms SNARKLensBridge.Link.okF_toOnBytesF
+#print axioms SNARKLensBridge.Link.okE_toOnBytesE
+#print axioms SNARKLensBridge.Link.okF_iff_toNat_lt
+#print axioms SNARKLensBridge.Link.okE_iff_coords
+#print axioms SNARKLensBridge.Link.normF_of_okF
+#print axioms SNARKLensBridge.Link.ofOnBytesF_toOnBytesF
+#print axioms SNARKLensBridge.Link.toOnBytesF_ofOnBytesF
+#print axioms SNARKLensBridge.Link.toOnBytesF_ofOnBytesF_normF
+#print axioms SNARKLensBridge.Link.ofOnBytesE_toOnBytesE
+#print axioms SNARKLensBridge.Link.toOnBytesE_ofOnBytesE
+#print axioms SNARKLensBridge.Link.toOnBytesF_injective
+#print axioms SNARKLensBridge.Link.toOnBytesE_injective
+#print axioms SNARKLensBridge.Link.toF_toOnBytesF
+#print axioms SNARKLensBridge.Link.readE_toOnBytesE
+#print axioms SNARKLensBridge.Link.ofGlF_toGlF
+#print axioms SNARKLensBridge.Link.toGlF_ofGlF
+#print axioms SNARKLensBridge.Link.ofGlE_toGlE
+#print axioms SNARKLensBridge.Link.toGlE_ofGlE
+#print axioms SNARKLensBridge.Link.toOnBytesF_zero
+#print axioms SNARKLensBridge.Link.toOnBytesF_one
+#print axioms SNARKLensBridge.Link.toOnBytesF_two
+#print axioms SNARKLensBridge.Link.toOnBytesF_ofNat
+#print axioms SNARKLensBridge.Link.toOnBytesF_add
+#print axioms SNARKLensBridge.Link.toOnBytesF_neg
+#print axioms SNARKLensBridge.Link.toOnBytesF_sub
+#print axioms SNARKLensBridge.Link.toOnBytesF_mul
+#print axioms SNARKLensBridge.Link.toOnBytesF_twice
+#print axioms SNARKLensBridge.Link.toOnBytesF_inv
+#print axioms SNARKLensBridge.Link.toOnBytesF_intToGoldilocks
+#print axioms SNARKLensBridge.Link.toOnBytesE_zero
+#print axioms SNARKLensBridge.Link.toOnBytesE_one
+#print axioms SNARKLensBridge.Link.toOnBytesE_ofF
+#print axioms SNARKLensBridge.Link.toOnBytesE_intToE
+#print axioms SNARKLensBridge.Link.toOnBytesE_add
+#print axioms SNARKLensBridge.Link.toOnBytesE_neg
+#print axioms SNARKLensBridge.Link.toOnBytesE_sub
+#print axioms SNARKLensBridge.Link.toOnBytesE_mul
+#print axioms SNARKLensBridge.Link.toOnBytesE_adj
+#print axioms SNARKLensBridge.Link.toOnBytesF_norm
+#print axioms SNARKLensBridge.Link.toOnBytesE_inv
+#print axioms SNARKLensBridge.Link.toOnBytesE_fpow
+#print axioms SNARKLensBridge.Link.toGlF_zero
+#print axioms SNARKLensBridge.Link.toGlF_one
+#print axioms SNARKLensBridge.Link.toGlF_add
+#print axioms SNARKLensBridge.Link.toGlF_sub
+#print axioms SNARKLensBridge.Link.toGlF_neg
+#print axioms SNARKLensBridge.Link.toGlF_mul
+#print axioms SNARKLensBridge.Link.toGlF_inv
+#print axioms SNARKLensBridge.Link.toGlE_zero
+#print axioms SNARKLensBridge.Link.toGlE_one
+#print axioms SNARKLensBridge.Link.toGlE_add
+#print axioms SNARKLensBridge.Link.toGlE_sub
+#print axioms SNARKLensBridge.Link.toGlE_neg
+#print axioms SNARKLensBridge.Link.toGlE_mul
+#print axioms SNARKLensBridge.Link.toGlE_inv
+#print axioms SNARKLensBridge.Link.okE_intToOnBytesE
+#print axioms SNARKLensBridge.Link.toOnBytesE_sumField
+#print axioms SNARKLensBridge.Link.toOnBytesE_eqVec
+#print axioms SNARKLensBridge.Link.readE_eqVecOnBytesE_eq_eqIndex
+#print axioms SNARKLensBridge.Link.toOnBytesE_mle
+#print axioms SNARKLensBridge.Link.toOnBytesE_batchSumPow
+#print axioms SNARKLensBridge.Link.toOnBytesE_tapLhsDenseInt
+#print axioms SNARKLensBridge.Link.toOnBytesE_tapLhsSparseInt
+#print axioms SNARKLensBridge.Link.toOnBytesE_tapBasisLhsInt
+#print axioms SNARKLensBridge.Link.toOnBytesE_tapRhsInt
+#print axioms SNARKLensBridge.Link.toOnBytesE_steerEw
+#print axioms SNARKLensBridge.Link.toOnBytesE_steerDenseEval2DInt
+#print axioms SNARKLensBridge.Link.toOnBytesE_steerRank1DenseInt
+#print axioms SNARKLensBridge.Link.allCanonicalE_length
+#print axioms SNARKLensBridge.Link.allCanonicalE_okE
+#print axioms SNARKLensBridge.Link.allCanonicalE_complete
+#print axioms SNARKLensBridge.Link.allCanonicalTuplesE_length
+#print axioms SNARKLensBridge.Link.allCanonicalE_nodup
+#print axioms SNARKLensBridge.Link.allCanonicalTuplesE_nodup
+#print axioms SNARKLensBridge.Link.tap_dense_soundness_OnBytesE
+#print axioms SNARKLensBridge.Link.tap_sparse_soundness_OnBytesE
+#print axioms SNARKLensBridge.Link.steer_residual_soundness_OnBytesE
+#print axioms SNARKLensBridge.Link.steer_closed_loop_shared_zt_soundness_OnBytesE
 
 -- Link/TranscriptBinding.lean (31 public theorems)
-#print axioms StarkLensBridge.Link.putU64LE_length
-#print axioms StarkLensBridge.Link.putU64LE_injective
-#print axioms StarkLensBridge.Link.HashLabel.toBytes16_length
-#print axioms StarkLensBridge.Link.HashLabel.toBytes16_injective
-#print axioms StarkLensBridge.Link.StarkLensStmtTag.idx_lt_2_pow_63
-#print axioms StarkLensBridge.Link.StarkLensStmtTag.idx_ge_2_pow_46
-#print axioms StarkLensBridge.Link.StarkLensStmtTag.idx_injective
-#print axioms StarkLensBridge.Link.StarkLensStmtTag.label_injective
-#print axioms StarkLensBridge.Link.StarkLensStmtTag.toBytes16_injective
-#print axioms StarkLensBridge.Link.starkLens_label_ne_other_domain
-#print axioms StarkLensBridge.Link.starkLens_label_ne_any_leaf
-#print axioms StarkLensBridge.Link.starkLens_label_ne_upstream_stmt
-#print axioms StarkLensBridge.Link.ForkOtherStmtIdx.idx_lt_2_pow_63
-#print axioms StarkLensBridge.Link.starkLens_label_ne_fork_stmt
-#print axioms StarkLensBridge.Link.putU32LE_length
-#print axioms StarkLensBridge.Link.putU32LE_injective
-#print axioms StarkLensBridge.Link.encodeTapSlot_length
-#print axioms StarkLensBridge.Link.encodeTapSlot_injective
-#print axioms StarkLensBridge.Link.encodeSltapFrame_length
-#print axioms StarkLensBridge.Link.encodeSltapFrame_injective
-#print axioms StarkLensBridge.Link.encodeSteerSlot_length
-#print axioms StarkLensBridge.Link.encodeSteerSlot_injective
-#print axioms StarkLensBridge.Link.encodeSlsteerFrame_length
-#print axioms StarkLensBridge.Link.encodeSlsteerFrame_injective
-#print axioms StarkLensBridge.Link.sltap_prefix_ne_slsteer_prefix
-#print axioms StarkLensBridge.Link.encodeMiBindingTail_injective
-#print axioms StarkLensBridge.Link.requestHeaderBytesWithMi_injective
-#print axioms StarkLensBridge.Link.apartI_starklens
-#print axioms StarkLensBridge.Link.digest_preimage_binding_or_collision
-#print axioms StarkLensBridge.Link.commit_before_challenge_bcsAtA
-#print axioms StarkLensBridge.Link.commit_before_challenge_bcsAtAnchor
+#print axioms SNARKLensBridge.Link.putU64LE_length
+#print axioms SNARKLensBridge.Link.putU64LE_injective
+#print axioms SNARKLensBridge.Link.HashLabel.toBytes16_length
+#print axioms SNARKLensBridge.Link.HashLabel.toBytes16_injective
+#print axioms SNARKLensBridge.Link.SNARKLensStmtTag.idx_lt_2_pow_63
+#print axioms SNARKLensBridge.Link.SNARKLensStmtTag.idx_ge_2_pow_46
+#print axioms SNARKLensBridge.Link.SNARKLensStmtTag.idx_injective
+#print axioms SNARKLensBridge.Link.SNARKLensStmtTag.label_injective
+#print axioms SNARKLensBridge.Link.SNARKLensStmtTag.toBytes16_injective
+#print axioms SNARKLensBridge.Link.starkLens_label_ne_other_domain
+#print axioms SNARKLensBridge.Link.starkLens_label_ne_any_leaf
+#print axioms SNARKLensBridge.Link.starkLens_label_ne_upstream_stmt
+#print axioms SNARKLensBridge.Link.ForkOtherStmtIdx.idx_lt_2_pow_63
+#print axioms SNARKLensBridge.Link.starkLens_label_ne_fork_stmt
+#print axioms SNARKLensBridge.Link.putU32LE_length
+#print axioms SNARKLensBridge.Link.putU32LE_injective
+#print axioms SNARKLensBridge.Link.encodeTapSlot_length
+#print axioms SNARKLensBridge.Link.encodeTapSlot_injective
+#print axioms SNARKLensBridge.Link.encodeSltapFrame_length
+#print axioms SNARKLensBridge.Link.encodeSltapFrame_injective
+#print axioms SNARKLensBridge.Link.encodeSteerSlot_length
+#print axioms SNARKLensBridge.Link.encodeSteerSlot_injective
+#print axioms SNARKLensBridge.Link.encodeSlsteerFrame_length
+#print axioms SNARKLensBridge.Link.encodeSlsteerFrame_injective
+#print axioms SNARKLensBridge.Link.sltap_prefix_ne_slsteer_prefix
+#print axioms SNARKLensBridge.Link.encodeMiBindingTail_injective
+#print axioms SNARKLensBridge.Link.requestHeaderBytesWithMi_injective
+#print axioms SNARKLensBridge.Link.apartI_snarklens
+#print axioms SNARKLensBridge.Link.digest_preimage_binding_or_collision
+#print axioms SNARKLensBridge.Link.commit_before_challenge_bcsAtA
+#print axioms SNARKLensBridge.Link.commit_before_challenge_bcsAtAnchor
 
 -- Link/LimbRanges.lean (15 public theorems)
-#print axioms StarkLensBridge.Link.upstream_activationBound_eq_tap
-#print axioms StarkLensBridge.Link.rmsNorm_out_abs_le_2047
-#print axioms StarkLensBridge.Link.roundedWeightedAvg_abs_le_2047
-#print axioms StarkLensBridge.Link.projections_value_abs_le_2047
-#print axioms StarkLensBridge.Link.attendHead_out_abs_le_2047
-#print axioms StarkLensBridge.Link.attention_mixed_abs_le_2047
-#print axioms StarkLensBridge.Link.upstream_wired_site_tap_nowrap
-#print axioms StarkLensBridge.Link.five_limb_residual_lt_condition8
-#print axioms StarkLensBridge.Link.residual_diff_of_5limb_bounds
-#print axioms StarkLensBridge.Link.cumulative_256_slot_steer_fits_5limb
-#print axioms StarkLensBridge.Link.two_limb_contains_upstream_bounds
-#print axioms StarkLensBridge.Link.limbInt8_2x2_exact_on_upstream_clamped
-#print axioms StarkLensBridge.Link.limbInt8_4x2_exact_on_downSum_product
-#print axioms StarkLensBridge.Link.llama3_8b_limb_ranges_cert
-#print axioms StarkLensBridge.Link.llama70b_limb_ranges_cert
+#print axioms SNARKLensBridge.Link.upstream_activationBound_eq_tap
+#print axioms SNARKLensBridge.Link.rmsNorm_out_abs_le_2047
+#print axioms SNARKLensBridge.Link.roundedWeightedAvg_abs_le_2047
+#print axioms SNARKLensBridge.Link.projections_value_abs_le_2047
+#print axioms SNARKLensBridge.Link.attendHead_out_abs_le_2047
+#print axioms SNARKLensBridge.Link.attention_mixed_abs_le_2047
+#print axioms SNARKLensBridge.Link.upstream_wired_site_tap_nowrap
+#print axioms SNARKLensBridge.Link.five_limb_residual_lt_condition8
+#print axioms SNARKLensBridge.Link.residual_diff_of_5limb_bounds
+#print axioms SNARKLensBridge.Link.cumulative_256_slot_steer_fits_5limb
+#print axioms SNARKLensBridge.Link.two_limb_contains_upstream_bounds
+#print axioms SNARKLensBridge.Link.limbInt8_2x2_exact_on_upstream_clamped
+#print axioms SNARKLensBridge.Link.limbInt8_4x2_exact_on_downSum_product
+#print axioms SNARKLensBridge.Link.llama3_8b_limb_ranges_cert
+#print axioms SNARKLensBridge.Link.llama70b_limb_ranges_cert
 
 -- Link/GGroupWire.lean (10 public theorems)
-#print axioms StarkLensBridge.Link.gGroup_residual_line_eq_delta_OnBytesE
-#print axioms StarkLensBridge.Link.gGroup_multislot_superposition_OnBytesE
-#print axioms StarkLensBridge.Link.gGroup_shared_zt_joint_soundness_OnBytesE
-#print axioms StarkLensBridge.Link.productLimbInt8_eq_upstream_product
-#print axioms StarkLensBridge.Link.downSumLimbInt8_eq_upstream_downSum
-#print axioms StarkLensBridge.Link.steeredTrace_benign_cast_eq_unsteered
-#print axioms StarkLensBridge.Link.steeredModel_benign_cast_eq_unsteered
-#print axioms StarkLensBridge.Link.steeredModel_empty_eq_unsteered
-#print axioms StarkLensBridge.Link.closedLoopSteeredTrace_benign_cast_eq_unsteered
-#print axioms StarkLensBridge.Link.closedLoopSteeredModel_benign_cast_eq_unsteered
+#print axioms SNARKLensBridge.Link.gGroup_residual_line_eq_delta_OnBytesE
+#print axioms SNARKLensBridge.Link.gGroup_multislot_superposition_OnBytesE
+#print axioms SNARKLensBridge.Link.gGroup_shared_zt_joint_soundness_OnBytesE
+#print axioms SNARKLensBridge.Link.productLimbInt8_eq_upstream_product
+#print axioms SNARKLensBridge.Link.downSumLimbInt8_eq_upstream_downSum
+#print axioms SNARKLensBridge.Link.steeredTrace_benign_cast_eq_unsteered
+#print axioms SNARKLensBridge.Link.steeredModel_benign_cast_eq_unsteered
+#print axioms SNARKLensBridge.Link.steeredModel_empty_eq_unsteered
+#print axioms SNARKLensBridge.Link.closedLoopSteeredTrace_benign_cast_eq_unsteered
+#print axioms SNARKLensBridge.Link.closedLoopSteeredModel_benign_cast_eq_unsteered
 
--- Link/SoundStarkLens.lean (16 public theorems)
-#print axioms StarkLensBridge.Link.goldilocksExtSize_pos
-#print axioms StarkLensBridge.Link.goldilocksExtSize_ne_zero_ennreal
-#print axioms StarkLensBridge.Link.miAggregateError_eq_unionNum
-#print axioms StarkLensBridge.Link.miSharedZtSlotError_le_add
-#print axioms StarkLensBridge.Link.miSharedZtSlotError_le_aggregate
-#print axioms StarkLensBridge.Link.div_goldilocksExtSize_lt_inv_pow2
-#print axioms StarkLensBridge.Link.miAggregateError_llama3_8b_lt
-#print axioms StarkLensBridge.Link.miAggregateError_70b_256_lt
-#print axioms StarkLensBridge.Link.tap_cheating_fraction_le_miTapSlotError
-#print axioms StarkLensBridge.Link.steer_cheating_fraction_le_miSteerSlotError
-#print axioms StarkLensBridge.Link.closedLoop_cheating_fraction_le_miSharedZtSlotError
-#print axioms StarkLensBridge.Link.starkLensMiGuarantees_holds
-#print axioms StarkLensBridge.Link.pr_jointBadEvent_le
-#print axioms StarkLensBridge.Link.sound_of_verify_starklens_coupled
-#print axioms StarkLensBridge.Link.sound_of_verify_starklens_at
-#print axioms StarkLensBridge.Link.sound_of_verify_starklens_upstream_at
+-- Link/SoundSNARKLens.lean (16 public theorems)
+#print axioms SNARKLensBridge.Link.goldilocksExtSize_pos
+#print axioms SNARKLensBridge.Link.goldilocksExtSize_ne_zero_ennreal
+#print axioms SNARKLensBridge.Link.miAggregateError_eq_unionNum
+#print axioms SNARKLensBridge.Link.miSharedZtSlotError_le_add
+#print axioms SNARKLensBridge.Link.miSharedZtSlotError_le_aggregate
+#print axioms SNARKLensBridge.Link.div_goldilocksExtSize_lt_inv_pow2
+#print axioms SNARKLensBridge.Link.miAggregateError_llama3_8b_lt
+#print axioms SNARKLensBridge.Link.miAggregateError_70b_256_lt
+#print axioms SNARKLensBridge.Link.tap_cheating_fraction_le_miTapSlotError
+#print axioms SNARKLensBridge.Link.steer_cheating_fraction_le_miSteerSlotError
+#print axioms SNARKLensBridge.Link.closedLoop_cheating_fraction_le_miSharedZtSlotError
+#print axioms SNARKLensBridge.Link.starkLensMiGuarantees_holds
+#print axioms SNARKLensBridge.Link.pr_jointBadEvent_le
+#print axioms SNARKLensBridge.Link.sound_of_verify_snarklens_coupled
+#print axioms SNARKLensBridge.Link.sound_of_verify_snarklens_at
+#print axioms SNARKLensBridge.Link.sound_of_verify_snarklens_upstream_at
 
-end StarkLensBridge.AxiomAudit
+end SNARKLensBridge.AxiomAudit

@@ -37,6 +37,8 @@
 #include "common/code_layers.cuh"
 #include "hiding/lost_coins_door.cuh"
 #include "hiding/lost_copies_door.cuh"
+#include <cerrno>
+#include <pthread.h>
 #include <sys/mman.h>
 #ifndef CUDA_API_PER_THREAD_DEFAULT_STREAM
 #error "compile with --default-stream per-thread: the coins' guard asks about the stream the library launches into"
@@ -167,8 +169,16 @@ static void (*refusal_is_told_to)(const char *sentence) = nullptr;
 static volatile u32 *own_process_() {
   static volatile u32 *word = [] {
     void *page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (page == MAP_FAILED || madvise(page, 4096, MADV_WIPEONFORK))
+    if (page == MAP_FAILED)
       key_refuse("the operating system gave no memory page that a fork wipes: mmap() or madvise(MADV_WIPEONFORK) failed; the latter needs Linux 4.14 or later");
+    if (madvise(page, 4096, MADV_WIPEONFORK) != 0) {
+      if (errno != EINVAL && errno != ENOSYS)
+        key_refuse("the operating system gave no memory page that a fork wipes: mmap() or madvise(MADV_WIPEONFORK) failed; the latter needs Linux 4.14 or later");
+      static volatile u32 *atfork_page = nullptr;
+      atfork_page = (volatile u32 *)page;
+      if (pthread_atfork(nullptr, nullptr, [] { if (atfork_page) *atfork_page = 0; }) != 0)
+        key_refuse("the operating system gave no memory page that a fork wipes: pthread_atfork() fallback failed");
+    }
     return (volatile u32 *)page;
   }();
   return word;

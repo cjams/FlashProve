@@ -1,5 +1,5 @@
-import StarkLens.Constants
-import StarkLens.Polynomials
+import SNARKLens.Constants
+import SNARKLens.Polynomials
 
 /-!
 # Concrete Goldilocks Fields `F_p` (`GoldilocksF`) and `E = F_p[X] / (X^3 - 2)` (`GoldilocksE`)
@@ -17,7 +17,7 @@ This guarantees 100% non-vacuity of `FiniteField` and instantiates Theorems 2 & 
 FlashProve's actual 192-bit cubic Goldilocks extension field `E`.
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-! ### Elementary Primality, Bézout's Identity, & Fermat's Little Theorem -/
 
@@ -1536,4 +1536,4 @@ theorem fieldCard_GoldilocksE : fieldCard GoldilocksE = GOLDILOCKS_P ^ 3 :=
 
 end GoldilocksE
 
-end StarkLens
+end SNARKLens

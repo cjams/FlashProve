@@ -1,11 +1,11 @@
-import StarkLens.Constants
-import StarkLens.NoWrap
-import StarkLens.Polynomials
-import StarkLens.Booleanity
-import StarkLens.CrossLink
-import StarkLens.GoldilocksField
-import StarkLens.JSpace
-import StarkLens.Tap
+import SNARKLens.Constants
+import SNARKLens.NoWrap
+import SNARKLens.Polynomials
+import SNARKLens.Booleanity
+import SNARKLens.CrossLink
+import SNARKLens.GoldilocksField
+import SNARKLens.JSpace
+import SNARKLens.Tap
 
 /-!
 # Formal Verification of `MI_STEER` (`mi_steer <W>`, magic `SLST`)
@@ -90,7 +90,7 @@ The theorems in this module assume the following runtime checks enforced by `cp_
   bound over up to `S` tap slots and `W` steer slots scales the error numerator linearly.
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-! ### `MI_STEER` (`SLST`) Protocol Constants & Enums -/
 
@@ -118,8 +118,8 @@ def MI_STEER_MAX_SHIFT : Nat := 48
 /-- Flag bit 0 (`MI_STEER_FLAG_REPLY_SPAN = 1`): apply steer over request reply span `[r, e)`. -/
 def MI_STEER_FLAG_REPLY_SPAN : Nat := 1
 
-/-- BLAKE2b domain tag `MI_STEER_HASH_SPEC = 0x5354455200000001` (`"STER" || 1`). -/
-def MI_STEER_HASH_SPEC : Nat := 0x5354455200000001
+/-- BLAKE2b domain tag `MI_STEER_HASH_SPEC = 0x534c53540001` (`"SLST" || 1`, matching `plan_rounds.h`). -/
+def MI_STEER_HASH_SPEC : Nat := 0x534c53540001
 
 /-- 4-limb balanced base-256 residual stream bound: `127 * (1 + 256 + 256^2 + 256^3) = 2,139,062,143`. -/
 def MI_STEER_4LIMB_BOUND : Nat := 2139062143
@@ -3202,4 +3202,4 @@ theorem steerVerifySlot_complete_sparse
     simp [Array.getD, ht]
   rw [hget, steerEvalGates_getElem p (2 ^ lt) reqR reqE srcTapRows C_pub (boolVecToFin x).val (boolVecToFin x).isLt]
 
-end StarkLens
+end SNARKLens

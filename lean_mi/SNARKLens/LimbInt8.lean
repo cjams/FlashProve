@@ -1,4 +1,4 @@
-import StarkLens.NoWrap
+import SNARKLens.NoWrap
 
 /-!
 # Exact Limb-INT8 → INT32 → INT64 Arithmetic Formalization
@@ -28,7 +28,7 @@ Pure Lean 4 core — zero Mathlib, completely proved, standard Lean kernel axiom
 6. **Adversarial Negative Boundary Counterexamples** proving sharpness of every single bound.
 -/
 
-namespace StarkLens
+namespace SNARKLens
 
 /-! ### Exact Constants (`_int_gemm.py:29-35`, `int_gemm_cuda.cu:1010,1051`) -/
 
@@ -2751,4 +2751,4 @@ theorem counterexample_warp_skewed_lane31_overflow :
     exact hnot_i32 h5
   · unfold warpSumI32 warpShflDownStepI32 wrapI32; decide
 
-end StarkLens
+end SNARKLens

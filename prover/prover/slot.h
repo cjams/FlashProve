@@ -101,7 +101,7 @@ struct Slot {
   std::vector<std::vector<blk::E>> mi_jspace_w_host;   // per-slot folded w[0..d-1] in blk::E
   std::vector<std::vector<int64_t>> mi_tap_coords;     // precomputed [slot][t*R+m] exact coords for MI_TAP
   std::vector<mi::MITapSlot> mi_tap_slots;             // finalized per-request MI_TAP slots
-  std::vector<blk::u8> mi_tap_bytes;                   // serialized SLTC bytes for <id>.tap
+  std::vector<blk::u8> mi_tap_bytes;                   // serialized SLTC bytes for <id>.tapout
   std::vector<std::vector<blk::E>> mi_tap_w_host;      // per-slot folded w[0..site_dim-1] in blk::E
 };
 
