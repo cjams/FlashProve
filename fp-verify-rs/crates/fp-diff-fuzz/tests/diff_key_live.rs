@@ -91,6 +91,6 @@ fn verify_live_key_dir(dir: &str) {
 
 #[test]
 fn live_verify_llama3_key_files() {
-    verify_live_key_dir("/home/cjams/llama3-8b-run/starklens_scale256");
-    verify_live_key_dir("/home/cjams/llama3-8b-run/starklens_v1");
+    verify_live_key_dir("./work/llama3-8b-run/starklens_scale256");
+    verify_live_key_dir("./work/llama3-8b-run/starklens_v1");
 }

@@ -1,7 +1,7 @@
 //! Live StarkLens white-box MI differential tests verifying 100% bit-for-bit parity
 //! against C++ `FlashProve/prover/mi/plan_rounds.h` on REAL live artifacts:
-//! - `/home/cjams/llama3-8b-run/starklens_v1/` (6 `.tapbasis`, 5 `.steer`, 3 live `.tap` + `.req`)
-//! - `/home/cjams/llama3-8b-run/starklens_scale256/` (256 `.tapbasis` + 256 `.steer` = 512 real hooks + live 256-slot `req.tap`!)
+//! - `./work/llama3-8b-run/starklens_v1/` (6 `.tapbasis`, 5 `.steer`, 3 live `.tap` + `.req`)
+//! - `./work/llama3-8b-run/starklens_scale256/` (256 `.tapbasis` + 256 `.steer` = 512 real hooks + live 256-slot `req.tap`!)
 
 use std::fs;
 use std::path::Path;
@@ -88,7 +88,7 @@ fn read_req_re(path: &Path) -> (u32, u32) {
 
 #[test]
 fn diff_live_starklens_v1_taps_steers_and_cast() {
-    let v1_dir = Path::new("/home/cjams/llama3-8b-run/starklens_v1");
+    let v1_dir = Path::new("./work/llama3-8b-run/starklens_v1");
     if !v1_dir.exists() {
         eprintln!("SKIP: starklens_v1 directory not present on this host");
         return;
@@ -373,7 +373,7 @@ fn diff_live_starklens_v1_taps_steers_and_cast() {
 
 #[test]
 fn diff_live_starklens_scale256_512_hooks() {
-    let s256 = Path::new("/home/cjams/llama3-8b-run/starklens_scale256");
+    let s256 = Path::new("./work/llama3-8b-run/starklens_scale256");
     if !s256.exists() {
         eprintln!("SKIP: starklens_scale256 directory not present on this host");
         return;

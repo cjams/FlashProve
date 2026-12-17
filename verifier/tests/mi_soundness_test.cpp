@@ -3132,9 +3132,10 @@ int main(int argc, char **argv) {
       }
     }
 
-    // (p11) Real packaged .tapbasis files on disk parse cleanly in C++
+    // (p11) Real packaged .tap files on disk parse cleanly in C++
     {
-      const std::string taps_dir = "/home/cjams/llama3-8b-run/starklens_v1/taps";
+      const char *env_dir = std::getenv("SNARKLENS_PROBES_DIR");
+      const std::string taps_dir = env_dir ? std::string(env_dir) : std::string("../probes");
       struct ExpectFile {
         const char *name;
         uint32_t layer;
@@ -3143,12 +3144,12 @@ int main(int argc, char **argv) {
         uint32_t rows;
       };
       const ExpectFile files[] = {
-          {"tap_L4_eval_awareness.tapbasis", 4u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
-          {"tap_L10_deception.tapbasis", 10u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
-          {"tap_L13_srh.tapbasis", 13u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
-          {"tap_L15_stacked.tapbasis", 15u, 0u, mi::MI_TAP_REPR_DENSE, 130u},
-          {"tap_L20_jpp.tapbasis", 20u, 0u, mi::MI_TAP_REPR_DENSE, 128u},
-          {"tap_L15_sparse_neurons.tapbasis", 15u, 1u, mi::MI_TAP_REPR_SPARSE, 32u},
+          {"tap_L4_eval_awareness.tap", 4u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L10_deception.tap", 10u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L13_srh.tap", 13u, 0u, mi::MI_TAP_REPR_DENSE, 1u},
+          {"tap_L15_stacked.tap", 15u, 0u, mi::MI_TAP_REPR_DENSE, 130u},
+          {"tap_L20_jpp.tap", 20u, 0u, mi::MI_TAP_REPR_DENSE, 128u},
+          {"tap_L15_sparse_neurons.tap", 15u, 1u, mi::MI_TAP_REPR_SPARSE, 32u},
       };
       bool all_ok = true;
       for (const auto &ef : files) {
@@ -3162,7 +3163,7 @@ int main(int argc, char **argv) {
           all_ok = false;
         }
       }
-      check_bool("p11_packaged_tapbasis_files_parse_cpp", all_ok);
+      check_bool("p11_packaged_tap_files_parse_cpp", all_ok);
     }
 
     // (p12) Site 2 (attn_out "o") uses model_dq (H * dh) rather than model_d when dq != d

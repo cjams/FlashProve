@@ -55,12 +55,12 @@ _PROOF_SYSTEM_VALUE = re.compile(r"0|[1-9][0-9]{0,14}")
 # The names of the value lines that follow, in their fixed order. Names ending in "?" are optional.
 # nminH is optional too, and may appear only right after lidb, where _read_lines inserts it.
 _LINE_ORDER = (
-    "prof lt L ll d H G dh f fe NE V eps1_lo eps1_hi eps2_lo eps2_hi cs theta0_lo "
+    "non_zk? prof lt L ll d H G dh f fe NE V eps1_lo eps1_hi eps2_lo eps2_hi cs theta0_lo "
     "theta0_hi hq hv ho hgD huD hdD hr ut la nmin D tau lmaf NAf lmad NAd lmar lmb lmq lmx wb_qk "
     "wb_v wb_o wb_g wb_u wb_gs wb_us wb_gr wb_ur wb_dn wb_dnr wb_r iota_0 iota_1 iota_2 iota_3 "
     "iota_4 iota_5 iota_6 iota_7 seed_lo seed_hi lB S rx kFM kFD lmS NAs lmh lmo lmbA iotaA_0 MF "
     "KF epsF_lo epsF_hi toksrc lmhf NHf lmhd lmhr lmbH wb_emb wb_head iotaH_0 iotaH_1 iotaH_2 "
-    "iotaH_3 iotaH_4 iotaH_5 C theta cap s sh sT F lidb? eg? smax? rcl? gcl? xl? "
+    "iotaH_3 iotaH_4 iotaH_5 C theta cap s sh sT F lidb? eg? smax? rcl? gcl? xl? mi_tap? mi_steer? "
 ).split()
 _LINE_ORDER += [f"{name}{i}" for name in _TABLE_DIGEST_LINES for i in range(8)]
 # Lines that allow one value only. An optional line must not give its default value. wb_emb is a
@@ -74,7 +74,7 @@ _ONLY_VALUE = {
 }  # fmt: skip
 # An optional line that only concerns the proof: the smallest and largest allowed value. Its default
 # is one below the smallest value.
-_RANGE_IF_PRESENT = {"lidb": (23, 30)}
+_RANGE_IF_PRESENT = {"lidb": (23, 30), "non_zk": (0, 1), "mi_tap": (1, 256), "mi_steer": (1, 256)}
 _MOST_CALL_LINES = {"call": 8, "callH": 6}
 _NO_EXPERTS = (
     "NE is 0, a model without routed experts. A parameter file for such a model cannot carry the "

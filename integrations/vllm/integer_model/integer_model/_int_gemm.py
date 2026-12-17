@@ -54,12 +54,16 @@ _LIB_LOAD_ERROR: str | None = None
 
 
 def _find_cuda_home() -> Path | None:
-    """Locate the CUDA toolkit matching PyTorch's CUDA version (preferring CUDA 13.2 on GB10)."""
+    """Locate the CUDA toolkit matching PyTorch's CUDA version."""
+    import shutil
+
     candidates: list[Path] = []
     env_home = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
     if env_home:
         candidates.append(Path(env_home))
-    candidates.append(Path("/home/cjams/cuda-13.2.86/nvidia/cu13"))
+    nvcc_bin = shutil.which("nvcc")
+    if nvcc_bin:
+        candidates.append(Path(nvcc_bin).resolve().parent.parent)
     candidates.append(Path("/usr/local/cuda"))
     for path in candidates:
         if (path / "bin" / "nvcc").is_file() and (path / "include" / "cublasLt.h").is_file():

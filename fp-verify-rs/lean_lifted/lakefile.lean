@@ -2,12 +2,12 @@ import Lake
 open Lake DSL
 
 package «fp_verify_lifted» where
-  packagesDir := "/home/cjams/.gemini/antigravity/brain/da0dbd17-2df5-4717-a661-efe79a227e5d/scratch/aeneas_spike/aeneas-lean-v4291/.lake/packages"
   leanOptions := #[
     ⟨`weak.linter.dupNamespace, false⟩
   ]
 
-require aeneas from "/home/cjams/.gemini/antigravity/brain/da0dbd17-2df5-4717-a661-efe79a227e5d/scratch/aeneas_spike/aeneas-lean-v4291"
+-- Point to a local checkout of Aeneas Lean 4 standard library (v4.29.1)
+require aeneas from "./vendor/aeneas-lean"
 
 @[default_target]
 lean_lib «FpCore» where

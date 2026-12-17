@@ -105,13 +105,13 @@ def blk_blake2b(domain: int, index: int, data: bytes, tree: int = 0) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# SLTP (.tapbasis) parser & exact evaluator
+# SLTP (.tap) parser & exact evaluator
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class TapBasisSpec:
-    """Parsed `SLTP` (`.tapbasis`) specification."""
+    """Parsed `SLTP` (`.tap`) specification."""
 
     layer: int
     site_id: int

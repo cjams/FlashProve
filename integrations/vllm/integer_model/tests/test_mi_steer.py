@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import unittest
 from pathlib import Path
@@ -298,18 +299,22 @@ def test_gate_modes_exact() -> None:
     assert w_chunks == list(w_full)
 
 
-def test_real_tapbasis_manifest_digests() -> None:
-    manifest_path = Path("/home/cjams/llama3-8b-run/starklens_v1/taps/taps_manifest.json")
+def test_real_tap_manifest_digests() -> None:
+    probes_dir = Path(os.environ.get("SNARKLENS_PROBES_DIR", str(Path(__file__).resolve().parents[5] / "probes")))
+    manifest_path = probes_dir / "taps_manifest.json"
     if not manifest_path.exists():
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for fname, info in manifest["taps"].items():
-        spec = parse_tap_basis(info["path"], num_layers=32, model_d=4096, model_dq=4096, model_f=14336)
+        tap_path = Path(info["path"])
+        if not tap_path.is_absolute():
+            tap_path = probes_dir.parent / tap_path
+        spec = parse_tap_basis(tap_path, num_layers=32, model_d=4096, model_dq=4096, model_f=14336)
         assert spec.digest_hex == info["basis_digest"], f"Digest mismatch for {fname}"
 
 
 def test_integer_model_steer_synthetic_parity() -> None:
-    policy = Path("/home/cjams/dev/legilimen/FlashProve/prover/examples/target_small_f2/policy.txt")
+    policy = Path(__file__).resolve().parents[4] / "prover" / "examples" / "target_small_f2" / "policy.txt"
     if not policy.exists():
         return
     p = Parameters.read(policy)

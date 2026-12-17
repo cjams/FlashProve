@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const CP_VERIFY_BIN: &str = "/home/cjams/dev/legilimen/FlashProve/bin/cp_verify";
-const V1_DIR: &str = "/home/cjams/llama3-8b-run/starklens_v1";
+const CP_VERIFY_BIN: &str = "../bin/cp_verify";
+const V1_DIR: &str = "./work/llama3-8b-run/starklens_v1";
 const V1_CID: &str = "12b5b2d2d237bb2d7f93123bfc372a31511fdc6e0957d295e2f00a6b2e4d6ec9";
-const SCALE256_DIR: &str = "/home/cjams/llama3-8b-run/starklens_scale256";
+const SCALE256_DIR: &str = "./work/llama3-8b-run/starklens_scale256";
 const SCALE256_CID: &str = "ca1e136ec4353bce452d8b9e146c65da34bc61a25967d9f4b4f6f6990552bef8";
-const SEQ_DIR: &str = "/home/cjams/llama3-8b-run/starklens_seq_sweep";
+const SEQ_DIR: &str = "./work/llama3-8b-run/starklens_seq_sweep";
 
 fn fp_cli_bin() -> PathBuf {
     if let Ok(p) = std::env::var("CARGO_BIN_EXE_fp-cli") {
@@ -372,7 +372,7 @@ fn live_e2e_adversarial_tamper_parity() {
         return;
     }
     let tmp_dir = PathBuf::from(
-        "/home/cjams/.gemini/antigravity/brain/da0dbd17-2df5-4717-a661-efe79a227e5d/scratch/fp_verify_rs/tamper_live",
+        "/tmp/fp_verify_rs/tamper_live",
     );
     fs::create_dir_all(&tmp_dir).expect("create tamper scratch dir");
 

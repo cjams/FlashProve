@@ -22,8 +22,8 @@ use fp_core::plan::{
     summarize_accounting, CountSource, ErrorKind, PlanRoundSummary, RoundKind,
 };
 
-const CP_VERIFY_BIN: &str = "/home/cjams/dev/legilimen/FlashProve/bin/cp_verify";
-const RUN_ROOT: &str = "/home/cjams/llama3-8b-run";
+const CP_VERIFY_BIN: &str = "../bin/cp_verify";
+const RUN_ROOT: &str = "./work/llama3-8b-run";
 
 fn run_cpp_plan_id(config_dir: &str, key_path: &str) -> (i32, String) {
     let out = Command::new(CP_VERIFY_BIN)

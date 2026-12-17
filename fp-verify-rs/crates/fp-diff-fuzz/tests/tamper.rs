@@ -460,7 +460,7 @@ use fp_core::params::{
 };
 
 fn load_starklens_v1_files() -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let base = "/home/cjams/llama3-8b-run/starklens_v1";
+    let base = "./work/llama3-8b-run/starklens_v1";
     let pol = std::fs::read_to_string(format!("{}/config/policy.txt", base)).unwrap();
     let lay = std::fs::read(format!("{}/config/layout.txt", base)).unwrap();
     let kl = std::fs::read(format!("{}/config/KL.bin", base)).unwrap();
@@ -469,7 +469,7 @@ fn load_starklens_v1_files() -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn load_zk_config3_files() -> (String, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let base = "/home/cjams/llama3-8b-run";
+    let base = "./work/llama3-8b-run";
     let pol = std::fs::read_to_string(format!("{}/config3/policy.txt", base)).unwrap();
     let lay = std::fs::read(format!("{}/config3/layout.txt", base)).unwrap();
     let kl = std::fs::read(format!("{}/config3/KL.bin", base)).unwrap();
@@ -960,8 +960,8 @@ fn tamper_audit_regression_cli_high2_med1_med2_med5_low1() {
     };
     assert!(Command::new("cargo").args(&profile_flag).status().unwrap().success());
 
-    let base_cfg = "/home/cjams/llama3-8b-run/starklens_v1/config";
-    let base_key = "/home/cjams/llama3-8b-run/starklens_v1/ivk/key.bin";
+    let base_cfg = "./work/llama3-8b-run/starklens_v1/config";
+    let base_key = "./work/llama3-8b-run/starklens_v1/ivk/key.bin";
     let good_cid_upper = "12B5B2D2D237BB2D7F93123BFC372A31511FDC6E0957D295E2F00A6B2E4D6EC9";
     let bad_cid = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -998,7 +998,7 @@ fn tamper_audit_regression_cli_high2_med1_med2_med5_low1() {
     // MEDIUM-2 & LOW-1: missing layout.txt -> exit 1 (`NO: plan-layout`), empty layout.txt -> exit 1,
     // broken symlink layout.txt -> exit 2 without echoing untrusted path!
     let scratch_root = std::path::Path::new(
-        "/home/cjams/.gemini/antigravity/brain/da0dbd17-2df5-4717-a661-efe79a227e5d/scratch/fp_verify_rs/cli_audit_tmp",
+        "/tmp/fp_verify_rs/cli_audit_tmp",
     );
     let _ = std::fs::remove_dir_all(scratch_root);
     let missing_dir = scratch_root.join("missing_layout_SECRET_TOKEN");
@@ -2360,7 +2360,7 @@ fn phase4d_remediation_unit_regressions() {
             moe: vec![],
             h_kv: fp_core::hash::Digest::zero(),
         };
-        let pol_bytes = std::fs::read("/home/cjams/llama3-8b-run/starklens_v1/config/policy.txt")
+        let pol_bytes = std::fs::read("./work/llama3-8b-run/starklens_v1/config/policy.txt")
             .expect("read starklens_v1 policy.txt");
         let par = parse_parameters(&pol_bytes).expect("parse params");
         let mp = parse_model_policy(&pol_bytes, &par).expect("parse model policy");
@@ -2432,7 +2432,7 @@ fn phase4d_remediation_unit_regressions() {
         assert_eq!(rem, Big::from_u64(42));
 
         // plan_lookup_wf with huge d = 8200 refuses cleanly
-        let pol_bytes = std::fs::read("/home/cjams/llama3-8b-run/starklens_v1/config/policy.txt").unwrap();
+        let pol_bytes = std::fs::read("./work/llama3-8b-run/starklens_v1/config/policy.txt").unwrap();
         let par = parse_parameters(&pol_bytes).unwrap();
         let mut p = Plan::new(Setting::from_parameters(&par), Scope::Once);
         plan_lookup_wf(&mut p, 8200, 1, 0, &[4]);

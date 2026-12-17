@@ -1,7 +1,7 @@
 # StarkLens Lean 4 & `fp-verify-rs` Handoff Status
 
 **Paused date:** 2026-12-08  
-**Branch:** `non-zk-assured` (in `/home/cjams/dev/legilimen/FlashProve/`, strictly local commits, not pushed; `gb10-port` and upstream `FlashProve/lean/` untouched).
+**Branch:** `non-zk-assured` (local experimental prototype; upstream `FlashProve/lean/` untouched).
 
 This note captures the exact verified state of the Lean 4 formalization (`lean_mi/`, `lean_bridge/`) and pure-safe Rust verifier (`fp-verify-rs/`) so work can resume cleanly later (deferred to follow-on work beyond the current paper).
 
